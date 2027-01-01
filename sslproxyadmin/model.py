@@ -220,9 +220,9 @@ def passing(files: dict) -> dict:
     ch = {}
     if "$pass_net" not in files.get(BLOCK, ""):
         ch[BLOCK] = block_write(block_read(files), allow_read(files))
-    for p, a, b in ((GEO, 'map "$trusted_net$', 'map "$pass_net$'), (LIMITS, "map $trusted_net $limit_key", "map $pass_net $limit_key"), (CONF + "/04-shield.conf", 'map "$trusted_net|', 'map "$pass_net|')):
+    for p, a, b in ((GEO, 'map "$trusted_net$', 'map "$pass_net$'), (LIMITS, "map $trusted_net $limit_key", "map $pass_net $limit_key"), (CONF + "/04-shield.conf", 'map "$trusted_net|', 'map "$pass_net|'), (CONF + "/04-shield.conf", "(bot|crawl|spider", "(bot|crawl|crawler|spider")):
         if a in files.get(p, ""):
-            ch[p] = files[p].replace(a, b)
+            ch[p] = ch.get(p, files[p]).replace(a, b)
     return ch
 
 

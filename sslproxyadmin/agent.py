@@ -407,6 +407,11 @@ def op_events(a):
     return COL.events(int(a.get("hours", 24)), str(a.get("site") or ""), str(a.get("ip") or ""), r, str(a.get("q") or "")[:200], a.get("blocked"), int(a.get("before") or 0), min(200, int(a.get("limit") or 60)), max(0, int(a.get("offset") or 0)))
 
 
+def op_robots(a):
+    s = lambda k: str(a.get(k) or "")[:300]
+    return COL.robots(min(720, int(a.get("hours") or 24)), s("site"), s("kind"), s("act"), s("ip"), s("name"), s("path"), s("q"), min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
+
+
 def op_event(a):
     r = COL.q("SELECT * FROM waf WHERE id=?", int(a["id"]))
     need(r, "this record is not stored any more")
@@ -2005,9 +2010,13 @@ def op_advice(a):
 # ------------------------------------------------------------- background
 
 def watch_logs():
-    n = 0
+    n, robots_at = 0, None
     while True:
         try:
+            m = os.stat(shield.SHIELD).st_mtime if os.path.exists(shield.SHIELD) else 0
+            if m != robots_at:
+                robots_at = m
+                COL.classify = shield.classify(shield.read({shield.SHIELD: read(shield.SHIELD)}) if m else shield.read({}))
             ev = COL.step()
             if ev or COL.acts or acts:
                 auto_ban(ev)

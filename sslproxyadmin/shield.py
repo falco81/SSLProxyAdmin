@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import functools
 import json
 import re
 import tarfile
@@ -59,6 +60,23 @@ def _rx(s: str) -> str:
     return s if re.search(r"[\\^$|?]", s) else re.sub(r"([.()\[\]+*])", r"\\\1", s)
 
 
+def classify(d: dict):
+    """A function that says for a program its kind and name, the same way as the map in nginx. People have no kind."""
+    rx = [("friend", _rx(a)) for a in d["allow"]] + [(f"own{i}", _rx(x["agent"])) for i, x in enumerate(d["own"])] + [(k, _rx(x)) for k, l in BOTS.items() for x in l]
+    rx = [(k, re.compile(x, re.I)) for k, x in rx] + [("other", re.compile(r"[\w.-]*(?:bot|crawl|crawler|spider|scrape|slurp|archiver)\b", re.I))]
+
+    @functools.lru_cache(4096)
+    def find(ua: str) -> tuple:
+        if ua in ("", "-"):
+            return "empty", ""
+        for k, r in rx:
+            m = r.search(ua)
+            if m:
+                return ("own" if k.startswith("own") else k), m[0].strip("/ ;-")[:60]
+        return "", ""
+    return find
+
+
 def write(files: dict, d: dict, secret: str) -> dict:
     """d: bots {kind: action}, own [{agent, action}], sites {host: {kind: action, all: 0|1}}, feeds, traps, allow (agents), robots, noai, rate, free (paths without a challenge)."""
     b = {k: d["bots"].get(k, "allow") for k in KINDS}
@@ -94,7 +112,7 @@ def write(files: dict, d: dict, secret: str) -> dict:
         t += f"    {q('~*' + _rx(x['agent']))} own{i};\n"
     for k, l in BOTS.items():
         t += "".join(f"    {q('~*' + _rx(x))} {k};\n" for x in l)
-    t += '    "~*(bot|crawl|spider|scrape|slurp|archiver)\\b" other;\n}\n'
+    t += '    "~*(bot|crawl|crawler|spider|scrape|slurp|archiver)\\b" other;\n}\n'
     sites = list(conf["sites"])
     t += "map $host $bot_site {\n    hostnames;\n    default  s;\n" + "".join(f"    {h}  s{i};\n" for i, h in enumerate(sites)) + "}\n"
     t += "map \"$bot_site:$bot_kind\" $bot_act {\n    default  \"\";\n"

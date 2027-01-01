@@ -36,13 +36,13 @@ function Dots({ l, mid }) {
     ${p && html`<div class="tip" style=${`top:0;${x(p[0]) > w / 2 ? `right:${w - x(p[0]) + 12}px` : `left:${x(p[0]) + 12}px`}`}><div class="faint">${hm(p[0])}</div><div><${Status} s=${p[3]}/> <b class="num">${ms(p[1])}</b></div>${p[2] != null && html`<div>${t("backend")} <b class="num">${ms(p[2])}</b></div>`}</div>`}</div>`;
 }
 /** Blocked and recorded requests over time. */
-export function Columns({ d }) {
+export function Columns({ d, names = [t("blocked"), t("recorded")], good }) {
   const [ref, w] = useWidth(), [at, sa] = useState(null), H = 96, B = 18, n = Math.max(2, Math.floor((d.now - d.since) / d.step) + 1), by = Object.fromEntries(d.series.map(x => [x.t, x])), l = Array.from({ length: n }, (_, i) => by[d.since + i * d.step] || { t: d.since + i * d.step, stop: 0, pass: 0 }), max = Math.max(3, ...l.map(x => x.stop + x.pass)), bw = w / n, h = v => (H - B) * v / max, p = at != null && l[at];
   const lab = s => dt(s, d.step >= 10800 ? { day: "numeric", month: "numeric" } : { hour: "2-digit", minute: "2-digit" });
   return html`<div class="dots" ref=${ref} onMouseMove=${e => { const i = Math.floor((e.clientX - ref.current.getBoundingClientRect().left) / bw); sa(i >= 0 && i < n ? i : null); }} onMouseLeave=${() => sa(null)}><svg height=${H} viewBox=${`0 0 ${w} ${H}`} role="img" aria-label=${t("Events over time")}><line class="gl" x1="0" x2=${w} y1=${H - B} y2=${H - B}/>
-    ${l.map((x, i) => html`${i === at && html`<rect class="hv" x=${i * bw} width=${bw} y="0" height=${H - B}/>`}${x.stop > 0 && html`<rect class="sx" x=${i * bw + bw * .14} width=${bw * .72} y=${H - B - h(x.stop)} height=${Math.max(2, h(x.stop))} rx="2"/>`}${x.pass > 0 && html`<rect class="s4" x=${i * bw + bw * .14} width=${bw * .72} y=${H - B - h(x.stop + x.pass) - 1} height=${Math.max(2, h(x.pass))} rx="2"/>`}`)}
+    ${l.map((x, i) => html`${i === at && html`<rect class="hv" x=${i * bw} width=${bw} y="0" height=${H - B}/>`}${x.stop > 0 && html`<rect class="sx" x=${i * bw + bw * .14} width=${bw * .72} y=${H - B - h(x.stop)} height=${Math.max(2, h(x.stop))} rx="2"/>`}${x.pass > 0 && html`<rect class=${good ? "s2" : "s4"} x=${i * bw + bw * .14} width=${bw * .72} y=${H - B - h(x.stop + x.pass) - 1} height=${Math.max(2, h(x.pass))} rx="2"/>`}`)}
     <text x="0" y=${H - 3}>${lab(l[0].t)}</text><text x=${w} y=${H - 3} text-anchor="end">${lab(d.now)}</text></svg>
-    ${p && html`<div class="tip" style=${`top:0;${at > n / 2 ? `right:${w - at * bw + 8}px` : `left:${(at + 1) * bw + 8}px`}`}><div class="faint">${dt(p.t)}</div><div>${t("blocked")} <b class="num">${nf(p.stop)}</b></div><div>${t("recorded")} <b class="num">${nf(p.pass)}</b></div></div>`}</div>`;
+    ${p && html`<div class="tip" style=${`top:0;${at > n / 2 ? `right:${w - at * bw + 8}px` : `left:${(at + 1) * bw + 8}px`}`}><div class="faint">${dt(p.t)}</div><div>${names[0]} <b class="num">${nf(p.stop)}</b></div><div>${names[1]} <b class="num">${nf(p.pass)}</b></div></div>`}</div>`;
 }
 const WHY = () => ({ waf: [t("WAF"), "bad"], geo: [t("country or block"), "bad"], bots: [t("robot"), "warn"], limited: [t("limit"), "warn"], other: [t("unknown name"), ""] });
 

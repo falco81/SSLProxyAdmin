@@ -1,4 +1,18 @@
 {
+  "1.10.0": {
+    "en": [
+      "Robots and AI have a log: which robots came, what they opened and whether they were refused, slowed down, verified or let through. It can be filtered by kind, program, address, path and site, for an hour up to a month. Records from the present logs are added after the upgrade.",
+      "Traps are in the same log, so it is visible who opened them and which path it was.",
+      "On the overview a click on a part of the picture opens the log of what was refused there, not the settings. Names are above the part they belong to.",
+      "Programs that call themselves a crawler are recognized as robots."
+    ],
+    "cs": [
+      "Roboti a AI mají záznamy: kteří roboti přišli, co otevřeli a jestli byli odmítnuti, zpomaleni, ověřeni nebo vpuštěni. Filtrovat jde podle druhu, programu, adresy, cesty a webu, za hodinu až měsíc. Po aktualizaci se doplní i to, co je v současných lozích.",
+      "Pasti jsou ve stejných záznamech, takže je vidět, kdo je otevřel a která cesta to byla.",
+      "Na přehledu otevře klik na část obrázku záznamy toho, co se tam odmítlo, ne nastavení. Popisky jsou nad částí, ke které patří.",
+      "Programy, které se nazývají crawler, se poznají jako roboti."
+    ]
+  },
   "1.9.0": {
     "en": [
       "New log of requests: every request shows how long the backend worked and how long the proxy and the way to the visitor took. A chart shows the times, and the sites, the most active addresses and the slowest pages are in a column next to the log.",

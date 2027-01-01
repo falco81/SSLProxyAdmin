@@ -74,6 +74,23 @@ def test_times_in_log():
     assert "ci=$ssl_cipher'" in n["/etc/nginx/nginx.conf"] and model.timings(n) == {}
 
 
+def test_robots_log():
+    import tempfile
+    import time
+    f = shield.classify({"allow": ["GoodBot"], "own": [{"agent": "acme-sync", "action": "block"}]})
+    assert [f(x)[0] for x in ("-", "GoodBot/1", "acme-sync 2", "x (compatible; GPTBot/1.2)", "my-crawler/1", "Mozilla/5.0 (Windows NT 10.0) Chrome/140.0")] == ["empty", "friend", "own", "ai", "other", ""]
+    with tempfile.TemporaryDirectory() as d:
+        c = collect.Collector(d + "/s.db")
+        line = '192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0000] "GET %s HTTP/2.0" %s 10 "-" "%s" TLSv1.3 rt=0.5 up=- us=- sh=%s id=ab12-cd34-ef56'
+        get = lambda *a: c.robot(r := collect.parse_access(line % a), "a.example.com", collect.kind(r, "a.example.com"))
+        assert get("/", 200, "Mozilla/5.0 Chrome/140.0", "") is None
+        assert [get(*a)[6] for a in (("/", 403, "GPTBot", "bot"), ("/.env", 404, "Mozilla/5.0", "trap"), ("/", 200, "bingbot/2", ""), ("/", 403, "bingbot/2", ""))] == ["block", "trap", "allow", "else"]
+        x = get("/.env", 404, "GPTBot", "trap")
+        c.db.execute("INSERT INTO bot(t,site,ip,cc,kind,name,act,path,req) VALUES(?,?,?,?,?,?,?,?,?)", (int(time.time()), *x[1:]))
+        r = c.robots(act="stop", kind="ai")
+        assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(act="allow")["total"] == 0
+
+
 def test_geo_and_blocks():
     g = {"db": "/a.mmdb", "trusted": [{"net": "10.0.0.0/8", "note": "office"}], "admin": [{"net": "10.1.0.0/16", "note": ""}], "mode": "block", "countries": ["CN", "RU"], "sites": {"a.example.com": {"mode": "off", "countries": []}, "b.example.com": {"mode": "allow", "countries": ["CZ"]}}}
     r = model.geo_read({model.GEO: model.geo_write(g)})

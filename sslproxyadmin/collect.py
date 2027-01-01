@@ -1,6 +1,7 @@
 """Reads the logs of nginx and ModSecurity as they grow and keeps statistics in SQLite. Runs inside the root helper."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -8,6 +9,8 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
+
+from . import shield
 
 LOGS = "/var/log/nginx"
 AUDIT = LOGS + "/modsec/audit.log"
@@ -24,6 +27,8 @@ CREATE TABLE IF NOT EXISTS dim(t INTEGER, site TEXT, kind TEXT, k TEXT, n INTEGE
 CREATE TABLE IF NOT EXISTS waf(id INTEGER PRIMARY KEY, t INTEGER, site TEXT, ip TEXT, cc TEXT, method TEXT, uri TEXT, code INTEGER, score INTEGER, blocked INTEGER, uid TEXT, rules TEXT, head TEXT);
 CREATE INDEX IF NOT EXISTS waf_t ON waf(t);
 CREATE INDEX IF NOT EXISTS waf_ip ON waf(ip, t);
+CREATE TABLE IF NOT EXISTS bot(id INTEGER PRIMARY KEY, t INTEGER, site TEXT, ip TEXT, cc TEXT, kind TEXT, name TEXT, act TEXT, path TEXT, req TEXT);
+CREATE INDEX IF NOT EXISTS bot_t ON bot(t);
 CREATE TABLE IF NOT EXISTS sys(t INTEGER PRIMARY KEY, cpu REAL, mem REAL, rx INTEGER, tx INTEGER);
 """.format(c=", ".join(f"{c} INTEGER DEFAULT 0" for c in COLS))
 
@@ -170,6 +175,8 @@ class Collector:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
         self.lock = threading.Lock()
+        self.filled = False
+        self.classify = shield.classify(shield.read({}))        # replaced when the settings of robots change
         for tab in ("minute", "hour"):                          # columns added by newer versions
             have = {r[1] for r in self.db.execute(f"PRAGMA table_info({tab})")}
             for c in COLS:
@@ -204,7 +211,7 @@ class Collector:
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
-                    for t in ("minute", "hour", "dim", "waf", "sys"):
+                    for t in ("minute", "hour", "dim", "waf", "bot", "sys"):
                         if t in have:
                             cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
                             there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
@@ -253,6 +260,33 @@ class Collector:
                 self.db.executemany("INSERT OR REPLACE INTO pos VALUES(?,?,?)", [(p, *x) for p, x in self.moved.items()])
             raise
 
+    def robot(self, r: dict, site: str, k: str) -> tuple | None:
+        """A record of a robot, a trap or a bad address; None for people."""
+        kd, name = self.classify(r["ua"])
+        sh = r["sh"]
+        if not kd and not sh:
+            return None
+        act = {"rep": "rep", "trap": "trap", "bot": "block", "ask": "challenge"}.get(sh) or ("limit" if r["status"] == 429 else "else" if k in ("geo", "waf", "other") else "allow")
+        return r["t"], site, r["ip"], r["cc"], kd, name, act, r["uri"].split("?")[0][:200], json.dumps({**r, "ua": r["ua"][:400], "uri": r["uri"][:600], "site": site, "kind": k}, ensure_ascii=False)
+
+    def fill(self, names: list[str]) -> list[tuple]:
+        """After an upgrade the list of robots starts with what the logs still have."""
+        out = []
+        for name in names:
+            p = self.q("SELECT off FROM pos WHERE path=?", f"{LOGS}/{name}")
+            if not p:
+                continue
+            site = "" if name == "access.log" else name[:-4]
+            with open(f"{LOGS}/{name}", "rb") as f:
+                f.seek(max(0, p[0]["off"] - (16 << 20)))
+                b = f.read(p[0]["off"] - f.tell()) if p[0]["off"] > f.tell() else b""
+            for l in b.decode("utf-8", "replace").splitlines():
+                r = parse_access(l)
+                x = r and self.robot(r, site, kind(r, site))
+                if x:
+                    out.append(x)
+        return sorted(out)[-100000:]
+
     def _step(self):
         self.acts = []                                          # (ip, what, program) for automatic blocking
         mins: dict = {}
@@ -261,6 +295,11 @@ class Collector:
             names = sorted(x for x in os.listdir(LOGS) if x.endswith(".log") and x not in ("error.log", "stream.log"))
         except OSError:
             names = []
+        bots = []
+        if not self.filled:
+            self.filled = True
+            with contextlib.suppress(OSError):
+                bots = [] if self.q("SELECT 1 FROM bot LIMIT 1") else self.fill(names)
         for name in names:
             site = "" if name == "access.log" else name[:-4]
             for l in self._new(f"{LOGS}/{name}"):
@@ -268,6 +307,9 @@ class Collector:
                 if not r:
                     continue
                 k = kind(r, site)
+                x = self.robot(r, site, k)
+                if x:
+                    bots.append(x)
                 if r["t"] > time.time() - 900:
                     w = "trap" if r["sh"] == "trap" else "bot" if k == "bots" and r["sh"] == "bot" else "limit" if k == "limited" else "missing" if r["status"] == 404 and site else "fake" if SEARCH.search(r["ua"]) and r["status"] != 444 else ""
                     if w:
@@ -310,6 +352,7 @@ class Collector:
                         key = "…"
                     s.add(key)
                     c.execute("INSERT INTO dim VALUES(?,?,?,?,?,?) ON CONFLICT(t, kind, site, k) DO UPDATE SET n=n+excluded.n, bad=bad+excluded.bad", (h, site, kd, key, n, bad))
+                c.executemany("INSERT INTO bot(t,site,ip,cc,kind,name,act,path,req) VALUES(?,?,?,?,?,?,?,?,?)", bots)
                 for e in ev:
                     e["cc"] = self.country(e["ip"])
                     c.execute("INSERT INTO waf(t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -330,6 +373,7 @@ class Collector:
             self.db.execute("DELETE FROM hour WHERE t<?", (now - 400 * 86400,))
             self.db.execute("DELETE FROM dim WHERE t<?", (now - days * 86400,))
             self.db.execute("DELETE FROM waf WHERE t<? OR id<(SELECT MAX(id) FROM waf)-200000", (now - days * 86400,))
+            self.db.execute("DELETE FROM bot WHERE t<? OR id<(SELECT MAX(id) FROM bot)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM sys WHERE t<?", (now - 8 * 86400,))
         for k in [k for k in self.seen if k[0] < now - 7200]:
             del self.seen[k]
@@ -407,6 +451,24 @@ class Collector:
             out.update(now=now, step=step, since=(now - hours * 3600) // step * step, series=self.q(f"SELECT t/{step}*{step} t, SUM(blocked) stop, SUM(1-blocked) pass FROM waf WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
                        sites=self.q("SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE t>=? GROUP BY site ORDER BY n DESC LIMIT 40", now - hours * 3600))
         return out
+
+    def robots(self, hours=24, site="", kind="", act="", ip="", name="", path="", q="", limit=50, offset=0) -> dict:
+        now = int(time.time())
+        w, a = ["t>=?"], [now - hours * 3600]
+        for c, v in (("site=?", site), ("kind=?", "" if kind == "none" else kind), ("ip=?", ip), ("name=?", name), ("path=?", path), ("act=?", act if act != "stop" else ""), ("(req LIKE ? OR path LIKE ?)", f"%{q}%" if q else "")):
+            if v or c == "kind=?" and kind == "none":
+                w.append(c)
+                a += [v] * c.count("?")
+        if act == "stop":
+            w.append("act<>'allow'")
+        cond = " AND ".join(w)
+        top = lambda c, n, more="": self.q(f"SELECT {c} k, COUNT(*) n, SUM(act<>'allow') stop, MAX(t) last{more} FROM bot WHERE {cond} GROUP BY {c} ORDER BY n DESC LIMIT {n}", *a)
+        step = 60 if hours <= 1 else 1800 if hours <= 24 else 3 * 3600 if hours <= 168 else 86400
+        rows = self.q(f"SELECT id, kind, name, act, req FROM bot WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
+        return {"rows": [{**json.loads(r["req"]), "id": r["id"], "bot": r["kind"], "name": r["name"], "act": r["act"]} for r in rows], "total": self.q(f"SELECT COUNT(*) n FROM bot WHERE {cond}", *a)[0]["n"],
+                "kinds": top("kind", 20), "names": [x for x in top("name", 13, ", MAX(kind) kind") if x["k"]], "acts": top("act", 10), "ips": top("ip", 10, ", MAX(cc) cc"), "paths": top("path", 10),
+                "sites": self.q("SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE t>=? GROUP BY site ORDER BY n DESC LIMIT 40", now - hours * 3600),
+                "now": now, "step": step, "since": (now - hours * 3600) // step * step, "series": self.q(f"SELECT t/{step}*{step} t, SUM(act<>'allow') stop, SUM(act='allow') pass FROM bot WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
 
     def rule_hits(self, days: int = 30) -> dict:
         """Number of recorded requests for each rule."""
