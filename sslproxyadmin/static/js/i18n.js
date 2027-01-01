@@ -22,8 +22,14 @@ export const nf = (n, o) => new Intl.NumberFormat(L, o).format(n);
 export const short = n => n < 10000 ? nf(n) : nf(n, { notation: "compact", maximumFractionDigits: 1 });
 /** Number with the right form of the word. */
 export const tn = (n, w) => `${nf(n)} ${L === "cs" ? CS_N[w][n === 1 ? 0 : n > 1 && n < 5 ? 1 : 2] : EN_N[w][n === 1 ? 0 : 1]}`;
-export const dt = (s, o) => new Date(s * 1000).toLocaleString(L, o || { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
-export const hm = s => new Date(s * 1000).toLocaleTimeString(L, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// The clock of the application: one zone and format for everybody, set in Settings. The browser knows summer and winter time of the zone.
+let C = { zone: "Europe/Prague", h12: false };
+export const clock = () => C;
+export const setClock = c => { try { new Intl.DateTimeFormat("en", { timeZone: c.zone }); C = c; } catch { C = { ...C, h12: !!c?.h12 }; } };
+export const dt = (s, o) => new Date(s * 1000).toLocaleString(L, { timeZone: C.zone, hourCycle: C.h12 ? "h12" : "h23", ...(o || { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) });
+export const hm = s => dt(s, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+/** "21:05" of the server in the chosen format. */
+export const hhmm = s => /^\d\d:\d\d$/.test(s || "") ? dt(Date.UTC(2024, 0, 1, +s.slice(0, 2), +s.slice(3)) / 1000, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) : s;
 const unit = d => d < 90 ? [Math.round(d), "second"] : d < 5400 ? [Math.round(d / 60), "minute"] : d < 129600 ? [Math.round(d / 3600), "hour"] : [Math.round(d / 86400), "day"];
 export const ago = s => { const d = Date.now() / 1000 - s, [n, u] = unit(Math.abs(d)); return new Intl.RelativeTimeFormat(L, { numeric: "auto" }).format(d < 0 ? n : -n, u); };
 export const dur = d => { const [n, u] = unit(d); return new Intl.NumberFormat(L, { style: "unit", unit: u, unitDisplay: "long" }).format(n); };

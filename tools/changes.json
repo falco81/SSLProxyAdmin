@@ -1,4 +1,12 @@
 {
+  "1.14.0": {
+    "en": [
+      "Settings have a new tab Time: 24 or 12 hours and the time zone for the whole application. The default is 24 hours and Europe/Prague, summer and winter time change by themselves. Times of schedules are chosen in the same format."
+    ],
+    "cs": [
+      "V Nastavení je nová karta Čas: 24 nebo 12 hodin a časové pásmo pro celou aplikaci. Výchozí je 24 hodin a Europe/Prague, letní a zimní čas se střídá sám. Časy v plánech se vybírají ve stejném formátu."
+    ]
+  },
   "1.13.2": {
     "en": [
       "The test of a UDP port uses ping again instead of TCP ports. Ping is optional: without an answer the test goes on and shows no warning. A service that does not reply is described as \"sent, no reply\", which is normal for UDP."

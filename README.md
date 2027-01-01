@@ -75,9 +75,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.13.2.tar.gz
-tar xzf sslproxyadmin-1.13.2.tar.gz
-bash sslproxyadmin-1.13.2/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.14.0.tar.gz
+tar xzf sslproxyadmin-1.14.0.tar.gz
+bash sslproxyadmin-1.14.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -110,6 +110,8 @@ Settings, accounts, statistics and the configuration of nginx stay.
 Modules of nginx are built on the server, which takes several minutes and ends with a restart of nginx. It happens only when something newer exists, and the previous state comes back when nginx does not start. A `crs-setup.conf` edited by hand stays. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
 
 ## Backups
+
+**Settings, Time** sets how times are shown to everybody: 24 or 12 hours and the time zone, by default 24 hours and Europe/Prague. Summer and winter time change by themselves. Schedules run by the clock of the server.
 
 **Settings, Backups** makes one file with everything a new server needs, and sends it to other places. The file is always locked with the password of the backups (AES-256, PBKDF2). Nobody can open it without that password, so keep it outside this server too. No backup is made until the password and at least one place are set.
 

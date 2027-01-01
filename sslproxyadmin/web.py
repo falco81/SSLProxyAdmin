@@ -185,8 +185,13 @@ def login(r, d):
     return public(u)
 
 
+def clock() -> dict:
+    """How times are shown to everybody. The zone is a name, so summer and winter time change by themselves."""
+    return {"zone": setting("clock.zone") or "Europe/Prague", "h12": setting("clock.h12") == "1"}
+
+
 def public(u):
-    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else "", "backup": u["role"] == "admin" and remote.trouble()}
+    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "clock": clock(), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else "", "backup": u["role"] == "admin" and remote.trouble()}
 
 
 @route("POST", "/logout")
@@ -1046,6 +1051,17 @@ def app_update_set(r, d):
         setting("update.auto", "1" if d["auto"] else "0")
     r.audit("update.settings")
     return {"ok": True}
+
+
+@route("POST", "/app/clock", "admin")
+def app_clock(r, d):
+    zone = str(d["zone"])
+    if not re.fullmatch(r"[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}", zone) or not os.path.isfile("/usr/share/zoneinfo/" + zone):
+        raise ApiError("unknown time zone")
+    setting("clock.zone", zone)
+    setting("clock.h12", "1" if d.get("h12") else "0")
+    r.audit("clock", f"{zone}, {12 if d.get('h12') else 24} h")
+    return {"ok": True, "clock": clock()}
 
 
 @route("POST", "/app/update/install", "admin")                # without the password: only a signed package can be installed

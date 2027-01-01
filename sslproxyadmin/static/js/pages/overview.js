@@ -1,7 +1,7 @@
 import { html, useState, Ico, Btn, Note, Head, Panel, CC, Seg, Empty, Meter, State, useApi, Chart, Bars } from "../ui.js";
 import { World } from "../map.js";
 import { ADV } from "./system.js";
-import { t, tn, nf, short, ago, dur, size, land } from "../i18n.js";
+import { t, tn, nf, short, ago, dur, size, land, dt } from "../i18n.js";
 import { api, qs, can, go } from "../state.js";
 
 /** One stream of requests; every layer of protection turns a part of it away. */
@@ -23,7 +23,7 @@ export function Passage({ d, hours, h: H24 = 24 }) {
     ${cut.map((c, i) => html`<line class="gate" x1=${c.x} x2=${c.x} y1=${TOP - 12} y2=${TOP + main + sum + 12}/><a href=${c.u}><text class="lb" x=${c.x + 71} y=${TOP - 24} text-anchor="middle">${c.l}</text><text class="mid num" x=${c.x + 71} y=${H - 34} text-anchor="middle">${short(c.n)}</text><text class="lb" x=${c.x + 71} y=${H - 13} text-anchor="middle">${t("refused")}</text></a>`)}
   </svg></div></section>`;
 }
-export const Event = ({ e, open }) => html`<button class="ev" onClick=${open}><span class="num dim" title=${new Date(e.t * 1000).toLocaleString()}>${ago(e.t)}</span><span class="row"><${CC} c=${e.cc}/><span class="mono cut">${e.ip}</span></span><span class="cut mono what"><b>${e.method}</b> ${e.site}${e.uri}</span><span class=${"tag " + (e.blocked ? "bad" : "warn")}>${e.blocked ? t("blocked") : t("recorded")}</span><span class="why cut">${[...new Set(e.rules.filter(r => ![949110, 959100, 980170].includes(r.id)).map(r => r.msg))].slice(0, 3).join(", ")}</span></button>`;
+export const Event = ({ e, open }) => html`<button class="ev" onClick=${open}><span class="num dim" title=${dt(e.t)}>${ago(e.t)}</span><span class="row"><${CC} c=${e.cc}/><span class="mono cut">${e.ip}</span></span><span class="cut mono what"><b>${e.method}</b> ${e.site}${e.uri}</span><span class=${"tag " + (e.blocked ? "bad" : "warn")}>${e.blocked ? t("blocked") : t("recorded")}</span><span class="why cut">${[...new Set(e.rules.filter(r => ![949110, 959100, 980170].includes(r.id)).map(r => r.msg))].slice(0, 3).join(", ")}</span></button>`;
 
 export function problems(o) {
   const l = [], c = o.cert?.[0]; if (o.nginx !== "active") l.push(["bad", t("nginx is not running, all sites are down."), "/system?tab=services"]);

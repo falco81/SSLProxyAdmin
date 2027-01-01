@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useMemo, useRef, useErrorBoundary, Ico, Btn, Layer, Toasts, Dialogs, askPassword, toast, fail, Load, Empty, A, Field, In } from "./ui.js";
 import { S, set, subscribe, api, loc, go, can, setTheme, onSudo, refresh } from "./state.js";
-import { t, lang, setLang, nf } from "./i18n.js";
+import { t, lang, setLang, nf, setClock } from "./i18n.js";
 import { World } from "./map.js";
 import { Overview, problems } from "./pages/overview.js";
 import { Sites, Site } from "./pages/sites.js";
@@ -50,7 +50,7 @@ function Login() {
   const ok = async ev => { ev.preventDefault(); sb(true); se(""); try { start(await api("/login", f)); } catch (x) { if (x.code === "totp") { const first = !two; st(true); if (!first) se(x.message); } else se(x.message); } sb(false); };
   return html`<main class="login"><${World} state=${() => ""} tip=${false}/><div class="lang"><${Btn} kind="quiet" cls="s" icon="languages" onClick=${() => { setLang(lang() === "cs" ? "en" : "cs"); try { localStorage.lang = lang(); } catch { } set({}); }}>${lang() === "cs" ? "English" : "Čeština"}</${Btn}></div><form onSubmit=${ok}><img src="/static/icon.svg" alt="" width="52" height="52"/><div><h1>SSLProxyAdmin</h1></div>${two ? html`<${Field} label=${t("Code from the authenticator")}><input class="in" key="c" autofocus inputmode="numeric" autocomplete="one-time-code" value=${f.code} onInput=${x => up({ code: x.target.value })}/></${Field}>` : html`<${Field} label=${t("Name")}><input class="in" autofocus autocomplete="username" autocapitalize="off" spellcheck="false" value=${f.name} onInput=${x => up({ name: x.target.value })}/></${Field}><${Field} label=${t("Password")}><input class="in" type="password" autocomplete="current-password" value=${f.password} onInput=${x => up({ password: x.target.value })}/></${Field}>`}${e && html`<p class="bad" role="alert">${e}</p>`}<${Btn} type="submit" kind="primary" busy=${b} disabled=${!f.name || !f.password || two && !f.code}>${t("Sign in")}</${Btn}></form></main>`;
 }
-function start(me) { if (me.prefs.lang && me.prefs.lang !== lang()) setLang(me.prefs.lang); if (me.prefs.theme) setTheme(me.prefs.theme); set({ me }); refresh(); }
+function start(me) { if (me.clock) setClock(me.clock); if (me.prefs.lang && me.prefs.lang !== lang()) setLang(me.prefs.lang); if (me.prefs.theme) setTheme(me.prefs.theme); set({ me }); refresh(); }
 function App() {
   const [, tick] = useState(0); useEffect(() => subscribe(() => tick(x => x + 1)), []);
   useEffect(() => { api("/me").then(start, e => set({ me: e.status === 401 ? null : undefined, err: e.message })); const i = setInterval(() => !document.hidden && refresh(), 30000), k = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && S.me) { e.preventDefault(); set({ palette: !S.palette }); } }; addEventListener("keydown", k); return () => { clearInterval(i); removeEventListener("keydown", k); }; }, []);

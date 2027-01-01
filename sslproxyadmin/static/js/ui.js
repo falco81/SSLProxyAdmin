@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary } from "../vendor/preact-htm.js";
 import { ICONS } from "./icons.js";
-import { t, te, nf, dt, land } from "./i18n.js";
+import { t, te, nf, dt, land, clock } from "./i18n.js";
 import { api, set, S } from "./state.js";
 export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary };
 export const Ico = ({ n, cls = "" }) => html`<svg class=${"ico " + cls} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[n] || "" }}></svg>`;
@@ -21,6 +21,11 @@ export const In = ({ v, set, mono, ...p }) => html`<input class=${"in" + (mono ?
 export const Num = ({ v, set, ...p }) => html`<input class="in" type="number" value=${v ?? ""} onInput=${e => set(e.target.value === "" ? "" : +e.target.value)} ...${p}/>`;
 export const Area = ({ v, set, mono, ...p }) => html`<textarea class=${"in" + (mono ? " mono" : "")} value=${v ?? ""} onInput=${e => set(e.target.value)} spellcheck="false" ...${p}></textarea>`;
 export const Sel = ({ v, set, opts, cls = "", ...p }) => html`<select class=${"in " + cls} value=${String(v ?? "")} onChange=${e => set(e.target.value)} ...${p}>${opts.map(o => { const [k, l] = Array.isArray(o) ? o : [o, o]; return html`<option value=${String(k)} selected=${String(k) === String(v ?? "")}>${l}</option>`; })}</select>`;
+/** Time of day as HH:MM. The field of the browser would show it in the format of the computer, not in the chosen one. */
+export function Time({ v, set, id, ...p }) {
+  const [h, m] = (v || "00:00").split(":"), two = n => String(n).padStart(2, "0"), hour = x => clock().h12 ? `${x % 12 || 12} ${x < 12 ? "AM" : "PM"}` : two(x);
+  return html`<div class="time" role="group"><${Sel} id=${id} aria-label=${t("Hour")} v=${h} set=${x => set(`${x}:${m}`)} opts=${[...Array(24)].map((_, i) => [two(i), hour(i)])} ...${p}/><b>:</b><${Sel} aria-label=${t("Minute")} v=${m} set=${x => set(`${h}:${x}`)} opts=${[...Array(60)].map((_, i) => two(i))}/></div>`;
+}
 export const Switch = ({ v, set, label, hint, ...p }) => html`<label class="sw"><input type="checkbox" role="switch" checked=${!!v} onChange=${e => { const x = e.target.checked; e.target.checked = !!v; set(x); }} ...${p}/><span>${label && html`<b>${label}</b>`}${hint && html`<span class="hint">${hint}</span>`}</span></label>`;
 export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role="group" aria-label=${label}>${opts.map(([k, l, c]) => html`<button type="button" class=${c || ""} aria-pressed=${String(v === k)} onClick=${() => set(k)} ...${p}>${l}</button>`)}</div>`;
 export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">${tabs.filter(Boolean).map(([k, l]) => html`<button type="button" role="tab" aria-selected=${String(v === k)} onClick=${() => set(k)}>${l}</button>`)}</div>`;

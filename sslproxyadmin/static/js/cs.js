@@ -2324,5 +2324,13 @@ export const CS = {
   "Many services answer only to their own clients. If port {port} were closed, the server would usually say so, unless a firewall drops it.": "Mnoho služeb odpovídá jen vlastním klientům. Kdyby byl port {port} zavřený, server by to obvykle oznámil, pokud to nezahodí firewall.",
   "Many services answer only to their own clients. Without ping the test cannot tell it from a server that is off or from a firewall that drops packets.": "Mnoho služeb odpovídá jen vlastním klientům. Bez pingu to test nerozezná od vypnutého serveru ani od firewallu, který pakety zahazuje.",
   "The port is not refused": "Port není odmítnutý",
+  "Minute": "Minuta",
+  "Format": "Formát",
+  "24 hours": "24 hodin",
+  "12 hours": "12 hodin",
+  "Summer and winter time change by themselves.": "Letní a zimní čas se střídá sám.",
+  "The server itself has the zone {z}. Schedules of updates and backups run by its clock.": "Samotný server má pásmo {z}. Plány aktualizací a záloh se řídí jeho hodinami.",
+  "Time zone of the server": "Časové pásmo serveru",
+  "changed the format of time": "změna zobrazení času",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };

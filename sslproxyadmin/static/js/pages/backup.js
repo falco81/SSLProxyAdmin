@@ -1,6 +1,6 @@
 // Backups: whole backups sent to places, their schedule, test, and restore.
-import { html, useState, useEffect, useRef, Ico, Btn, In, Area, Sel, Layer, Note, Empty, State, Field as Plain, useApi, toast, fail, confirm, copy, pickFile } from "../ui.js";
-import { t, te, lang, nf, dt as at } from "../i18n.js";
+import { html, useState, useEffect, useRef, Ico, Btn, In, Area, Sel, Time, Layer, Note, Empty, State, Field as Plain, useApi, toast, fail, confirm, copy, pickFile } from "../ui.js";
+import { t, te, lang, nf, hhmm, dt as at } from "../i18n.js";
 import { S, api, set } from "../state.js";
 
 const dt = s => at(new Date(s) / 1000);
@@ -21,7 +21,7 @@ const CHECK = () => ({ fetch: t("Fetched from the place"), open: t("The password
 const TRIED = () => ({ open: t("signing in"), write: t("writing"), list: t("listing"), read: t("reading"), delete: t("removing") });
 const DAYS = () => [...Array(7)].map((_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(lang(), { weekday: "long" }));
 const size = n => n < 1024 ? `${nf(n)} B` : n < 1048576 ? `${nf(Math.ceil(n / 1024))} kB` : n < 1073741824 ? `${nf(Math.round(n / 104857.6) / 10)} MB` : `${nf(Math.round(n / 107374182.4) / 10)} GB`;
-const when = s => dt(s * 1000), day = d => new Date(d).toLocaleDateString(lang());
+const when = s => dt(s * 1000), day = d => at(new Date(d) / 1000, { day: "numeric", month: "numeric", year: "numeric" });
 const PORT = { sftp: 22, scp: 22, ftps: 21, ftp: 21, smb: 445 };
 const where = x => { if (x.kind === "local" || x.kind === "folder") return x.path; const port = x.port === PORT[x.kind] ? "" : ":" + x.port; return x.kind === "smb" ? `\\\\${x.host}${port}\\${x.share}${x.path ? "\\" + x.path.replace(/^[/\\]+/, "").replaceAll("/", "\\") : ""}` : `${x.user ? x.user + "@" : ""}${x.host}${port}${x.path ? (x.path[0] === "/" ? "" : "/") + x.path : ""}`; };
 const rb = (act, d = {}) => api("/rbackup/" + act, d);
@@ -103,7 +103,7 @@ function Plan({ d, reload, ask }) {
   return html`<section class="panel"><div class="ph"><h2>${t("When, how many and the password")}</h2></div><div class="pb fields3">
     <${Field} label=${t("How often")} hint=${t("A backup to every place that is switched on.")}><${Sel} v=${every} set=${v => change(v === "off" ? { enabled: false } : { enabled: true, weekday: v === "day" ? -1 : Math.max(0, c.weekday) })} opts=${[["off", t("Never")], ["day", t("Every day")], ["week", t("Every week")]]}/></${Field}>
     ${every === "week" && html`<${Field} label=${t("Day")}><${Sel} v=${c.weekday} set=${v => change({ weekday: +v })} opts=${DAYS().map((n, i) => [i, n])}/></${Field}>`}
-    ${every !== "off" && html`<${Field} label=${t("Time")} hint=${t("Time of the server, it is {a} there now ({b}).", { a: d.now, b: d.zone })}><input class="in" type="time" required value=${c.time} onChange=${e => e.target.value && change({ time: e.target.value.slice(0, 5) })}/></${Field}>`}
+    ${every !== "off" && html`<${Field} label=${t("Time")} hint=${t("Time of the server, it is {a} there now ({b}).", { a: hhmm(d.now), b: d.zone })}><${Time} v=${c.time} set=${v => change({ time: v })}/></${Field}>`}
     <${Field} label=${t("Backups kept at each place")} hint=${t("The oldest ones go first, the newest one never.")}>${num("keep", 1, 1000)}</${Field}>
     <${Field} label=${t("And none older than (days)")} hint=${t("0: only the number decides.")}>${num("keep_days", 0, 3650)}</${Field}>
     <${Field} label=${t("Try backups")} hint=${t("Fetches the newest backup and checks that it can be restored. Nothing is changed.")}><${Sel} v=${c.verify} set=${v => change({ verify: v })} opts=${[["off", t("Never")], ["after", t("After every backup")], ["weekly", t("Once a week")]]}/></${Field}>
