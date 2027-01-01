@@ -288,6 +288,7 @@ class Collector:
         return sorted(out)[-100000:]
 
     def _step(self):
+        self.reqs = []                                          # (ip, what, program, site) for the address list of a router
         self.acts = []                                          # (ip, what, program) for automatic blocking
         mins: dict = {}
         dims: dict = {}
@@ -314,6 +315,9 @@ class Collector:
                     w = "trap" if r["sh"] == "trap" else "bot" if k == "bots" and r["sh"] == "bot" else "limit" if k == "limited" else "missing" if r["status"] == 404 and site else "fake" if SEARCH.search(r["ua"]) and r["status"] != 444 else ""
                     if w:
                         self.acts.append((r["ip"], w, r["ua"]))
+                    w = w if w and w != "missing" else "noname" if k == "other" else "country" if k == "geo" else "auth" if r["status"] == 401 and site else w
+                    if w:
+                        self.reqs.append((r["ip"], w, r["ua"], site))
                 d = mins.setdefault((r["t"] // 60 * 60, site), dict.fromkeys(COLS, 0))
                 d["total"] += 1
                 d[k] += 1

@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, fw, model, ngx, plan, release, remote, shield, store, targets
+from . import __version__, agent, balance, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -478,14 +478,14 @@ def pool_save(r, d):
     return change(r, f, ch, "group " + (f"{d['delete']} deleted" if d.get("delete") else d["pool"]["name"]), d)
 
 
-def port_open(p: dict) -> list:
-    """Versions of IP for which the firewall would stop connections to a published port."""
-    st, out = agent.call("fw"), []
+def port_rules(p: dict | None, name: str = "") -> dict:
+    """{v4, v6}: rules of the firewall with what a published port needs; empty when nothing has to change. Without a port its rules are removed."""
+    st, out = agent.call("fw"), {}
+    nets = {"own": [x["net"] for x in model.geo_read(files()["files"])["trusted"]], "nets": p.get("nets") or []}.get(p["access"], [""]) if p else []
     for v in (4, 6):
-        for n in {balance.port_list(p["listen"])[0], balance.port_list(p["listen"])[-1]}:
-            # an address nobody has, it only matches rules for everybody
-            if not fw.passes(st[f"v{v}"]["text"], "198.51.100.1" if v == 4 else "2001:db8:ffff::1", n, p["proto"]) and v not in out:
-                out.append(v)
+        new = fw.for_port(st[f"v{v}"]["text"], v, f"published port {p['id'] if p else name}", p and p["proto"], p and p["listen"], nets)
+        if new is not None:
+            out[f"v{v}"] = new
     return out
 
 
@@ -494,26 +494,21 @@ def port_save(r, d):
     """Publishes a port in nginx. The firewall is a separate step with its own confirmation."""
     f = files()
     if d.get("delete"):
-        return change(r, f, balance.port_delete(f["files"], d["delete"]), f"port {d['delete']} deleted", d)
+        return {**change(r, f, balance.port_delete(f["files"], d["delete"]), f"port {d['delete']} deleted", d), "extra": list(port_rules(None, d["delete"]))}
     ch = balance.port_save(f["files"], d.get("old"), d["port"], agent.call("shield_info")["geo_module"])
-    return {**change(r, f, ch, f"port {d['port']['name']}", d), "closed": port_open(d["port"])}
+    return {**change(r, f, ch, f"port {d['port']['name']}", d), "closed": list(port_rules({**d["port"], "id": d["port"]["name"]}))}
 
 
 @route("POST", "/ports/open", "admin")
 def port_firewall(r, d):
     """Lets a published port through the firewall, on trial like every other change of it."""
     p = next((p for p in balance.ports(files()["files"]) if p["id"] == d["id"]), None)
-    if not p:
+    if not p and not d.get("close"):
         raise ApiError("this port does not exist any more", 404)
-    st, a = agent.call("fw"), {}
-    for v in port_open(p):
-        rules = st[f"v{v}"]["rules"]
-        new = {"simple": True, "action": "ACCEPT", "proto": p["proto"], "ports": p["listen"].replace("-", ":"), "source": "", "comment": f"published port {p['id']}"}
-        at = next((i for i, x in enumerate(rules) if x["simple"] and x["action"] != "ACCEPT"), len(rules))
-        a[f"v{v}"] = [*rules[:at], new, *rules[at:]]
+    a = port_rules(p, str(d["id"]))
     if not a:
         return {"changed": []}
-    r.audit("firewall", f"port {p['listen']}/{p['proto']}")
+    r.audit("firewall", f"port {p['listen']}/{p['proto']}" if p else f"port {d['id']} closed")
     return agent.call("fw_apply", **a, user=r.name, client=r.ip, dry=bool(d.get("dry")))
 
 
@@ -795,7 +790,7 @@ def proxy(method, path, op, role="viewer", sudo=False, keys=(), note=None):
         return res
 
 
-USERS = {"fw_apply", "history_back", "job_start", "machine", "ssh_set"}
+USERS = {"mikrotik_ban", "fw_apply", "history_back", "job_start", "machine", "ssh_set"}
 proxy("GET", "/advice", "advice", keys=("now",))
 proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note="feeds")
 proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
@@ -803,6 +798,12 @@ proxy("GET", "/overview", "overview")
 proxy("GET", "/stats", "stats", keys=("hours", "site"))
 proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "pages", "sum", "limit", "after", "unit", "priority"))
 proxy("GET", "/robots", "robots", keys=("hours", "site", "kind", "act", "ip", "name", "path", "q", "limit", "offset"))
+ROUTER = (*mikrotik.BASE, "modules")
+proxy("GET", "/mikrotik", "mikrotik", "admin", keys=("module", "q", "limit", "offset"))
+proxy("POST", "/mikrotik", "mikrotik_set", "admin", keys=ROUTER, note="mikrotik")
+proxy("POST", "/mikrotik/try", "mikrotik_try", "admin", keys=ROUTER)
+proxy("POST", "/mikrotik/do", "mikrotik_do", "admin", keys=("what",), note="mikrotik")
+proxy("POST", "/mikrotik/ban", "mikrotik_ban", "admin", keys=("net", "hours", "note", "remove"), note="mikrotik")
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))

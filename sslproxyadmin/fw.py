@@ -129,6 +129,24 @@ def write(text: str, rules: list, v6: bool) -> str:
     return "\n".join([*head, *new, *(x for x in l[first:] if not x.startswith("-A INPUT "))]) + "\n"
 
 
+def for_port(text: str, v: int, note: str, proto: str | None, listen: str | None, nets: list[str]) -> list | None:
+    """Rules with the ones a published port needs, found again by their comment. None when nothing has to change; no networks remove them."""
+    rules = read(text)["rules"]
+    mine = [r for r in rules if r["simple"] and r["comment"] == note]
+    # for everybody an address is tried that nobody has, so that only rules for everybody match
+    want = [n for n in nets if not n or (":" in n) == (v == 6)]
+    first = {n: str(ipaddress.ip_network(n, strict=False)[1 if "/" in n and not n.endswith(("/32", "/128")) else 0]) if n else "198.51.100.1" if v == 4 else "2001:db8:ffff::1" for n in want}
+    want = [n for n in want if not ipaddress.ip_address(first[n]).is_loopback]
+    ports = (listen or "").replace("-", ":")
+    if not mine and all(passes(text, first[n], int(p), proto) for n in want for p in ports.split(":")):
+        return None
+    if [(r["source"] and str(ipaddress.ip_network(r["source"], strict=False)), r["proto"], r["ports"], r["action"]) for r in mine] == [(n and str(ipaddress.ip_network(n, strict=False)), proto, ports, "ACCEPT") for n in want]:
+        return None
+    rest = [r for r in rules if r not in mine]
+    at = next((i for i, x in enumerate(rest) if x["simple"] and x["action"] != "ACCEPT"), len(rest))
+    return [*rest[:at], *({"simple": True, "action": "ACCEPT", "proto": proto, "ports": ports, "source": n, "comment": note} for n in want), *rest[at:]]
+
+
 def passes(text: str, ip: str, port: int, proto="tcp") -> bool:
     """Would a new TCP connection from this address get through? Only for warnings."""
     try:

@@ -1,4 +1,20 @@
 {
+  "1.11.0": {
+    "en": [
+      "New in Settings: MikroTik. Attackers are sent to an address list of the router over its API and a rule of the router can drop them. Ten reasons can be switched on separately, each with its own number, period and time of blocking. It is separate from Blocked addresses.",
+      "The application only reads the router, adds into its own list and removes its own entries. A list that belongs to someone else or is used by a rule that lets connections in is refused.",
+      "One encrypted connection stays open, more addresses go at once, and after a restart of the router the whole list is sent again. There are buttons for a full sync and for clearing the list, addresses that are never sent, and a mode that only records.",
+      "The title and tabs stay at the same place on every page, also while scrolling.",
+      "A published port for own or chosen networks gets a rule of the firewall only for them. When a port is deleted, the application offers to remove its rule too."
+    ],
+    "cs": [
+      "Nově v Nastavení: MikroTik. Útočníci se přes API posílají do address listu routeru a pravidlo na routeru je může zahazovat. Deset důvodů jde zapnout zvlášť, každý s vlastním počtem, obdobím a dobou blokování. S Blokovanými adresami to není propojené.",
+      "Aplikace router jen čte, přidává do svého seznamu a odebírá vlastní položky. Seznam, který patří někomu jinému nebo ho používá pravidlo pouštějící spojení dovnitř, odmítne.",
+      "Jedno šifrované spojení zůstává otevřené, víc adres jde najednou a po restartu routeru se pošle celý seznam znovu. Jsou tu tlačítka pro úplnou synchronizaci a vymazání seznamu, adresy, které se nikdy neposílají, a režim, který jen zaznamenává.",
+      "Nadpis a karty zůstávají na všech stránkách na stejném místě, i při posouvání.",
+      "Publikovaný port pro vlastní nebo vybrané sítě dostane ve firewallu pravidlo jen pro ně. Při smazání portu aplikace nabídne odebrat i jeho pravidlo."
+    ]
+  },
   "1.10.1": {
     "en": [
       "The warning about failing backends is shown only while the errors last. It says which site it is, and it disappears half an hour after the last error. Errors repaired long ago are not counted.",

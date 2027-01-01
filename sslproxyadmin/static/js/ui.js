@@ -88,9 +88,9 @@ export function Dialogs() {
   const [l, sl] = useState([]); ask = o => sl(x => [...x, { ...o, id: ++uid }]); const o = l[l.length - 1]; if (!o) return null;
   const done = v => { sl(x => x.filter(y => y !== o)); o.r(v); };
   if (o.kind === "pw") return html`<${Password} key=${o.id} done=${done}/>`;
-  const foot = html`<span class="grow"></span><${Btn} onClick=${() => done(false)}>${t("Cancel")}</${Btn}><${Btn} kind=${o.danger ? "danger" : "primary"} data-focus onClick=${() => done(true)}>${o.yes || t("Apply")}</${Btn}>`;
+  const foot = html`<span class="grow"></span><${Btn} onClick=${() => done(false)}>${o.no || t("Cancel")}</${Btn}><${Btn} kind=${o.danger ? "danger" : "primary"} data-focus onClick=${() => done(true)}>${o.yes || t("Apply")}</${Btn}>`;
   if (o.kind === "diff") return html`<${Layer} key=${o.id} title=${o.title || t("Check the change")} width=${980} close=${() => done(false)} foot=${foot}><p class="dim">${o.text || t("nginx has already tried this on a copy and accepts it. The sites keep running while it is loaded.")}</p>${o.extra}<${Changes} l=${o.res.changed}/></${Layer}>`;
-  return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><p class="dim">${o.text}</p></${Layer}>`;
+  return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><p class="dim any" style="white-space:pre-line">${o.text}</p></${Layer}>`;
 }
 export const Diff = ({ text }) => html`<div class="diff" tabindex="0">${(text || "").split("\n").slice(2).map(l => html`<div class=${l[0] === "+" ? "a" : l[0] === "-" ? "d" : l[0] === "@" ? "h" : ""}>${l || " "}</div>`)}</div>`;
 export const Changes = ({ l }) => l.map(x => html`<div class="stack-s" key=${x.path}><div class="row"><b class="mono any">${x.path}</b>${x.state !== "changed" && html`<span class=${"tag " + (x.state === "new" ? "good" : "bad")}>${x.state === "new" ? t("new file") : t("deleted file")}</span>`}</div><${Diff} text=${x.diff}/></div>`);

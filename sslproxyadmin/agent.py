@@ -31,7 +31,7 @@ import time
 import zlib
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, collect, fw, model, plan, release, shield
+from . import __version__, backtest, balance, collect, fw, mikrotik, model, plan, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -1465,6 +1465,71 @@ def auto_ban(events: list[dict]) -> None:
         blocklist(add, "auto", "automatic block: " + ", ".join(ip for ip, _ in bad)[:200])
 
 
+# ------------------------------------- address list of a MikroTik router
+
+ROUTER: mikrotik.Router | None = None
+own_ips: dict = {"at": 0.0, "l": []}
+
+
+def router_skip(allowed: bool) -> list[str]:
+    """Networks that are never sent to the router: own ones, addresses of this server and, when asked, the allowed addresses."""
+    if time.time() - own_ips["at"] > 60:
+        with contextlib.suppress(ValueError, KeyError):
+            own_ips.update(at=time.time(), l=[a["local"] for x in json.loads(run("ip", "-j", "addr")[1]) for a in x.get("addr_info", []) if "local" in a])
+    g = model.geo_read({model.GEO: read(model.GEO)})
+    return own_ips["l"] + [x["net"] for x in g["trusted"] + g["admin"] + (model.allow_read({model.BLOCK: read(model.BLOCK)}) if allowed else [])]
+
+
+def real_engine(ip: str, ua: str) -> bool:
+    return any(k in ua.lower() for k in ENGINES) and not fake_engine(ip, ua)
+
+
+def asked(f, *a):
+    try:
+        return f(*a)
+    except mikrotik.RouterError as e:
+        raise AgentError(str(e)) from None
+
+
+def op_mikrotik(a):
+    router_skip(False)
+    return {**ROUTER.show(a), "ips": [x for x in dict.fromkeys(own_ips["l"]) if not ipaddress.ip_address(x).is_loopback and not ipaddress.ip_address(x).is_link_local][:4]}
+
+
+def op_mikrotik_set(a):
+    old = mikrotik.settings(config().get("mikrotik"))
+    new = asked(mikrotik.check, a, old)
+    if old["mode"] == "on" and ROUTER.api and any(new[k] != old[k] for k in ("host", "list4", "list6")):
+        with contextlib.suppress(mikrotik.RouterError):      # what stays there expires by itself
+            ROUTER.do("leave")
+    config(mikrotik=new)
+    ROUTER.poke(dirty=True)
+    if new["mode"] == "on":
+        ROUTER.again()
+    return {"ok": True}
+
+
+def op_mikrotik_try(a):
+    old = mikrotik.settings(config().get("mikrotik"))
+    return asked(lambda: ROUTER.attempt(mikrotik.check({**a, "mode": "off"}, old)))
+
+
+def op_mikrotik_do(a):
+    need(a.get("what") in ("clear", "sync"), "unknown action")
+    if a["what"] == "clear":
+        return asked(ROUTER.empty)
+    need(mikrotik.settings(config().get("mikrotik"))["mode"] == "on", "sending to the router is off")
+    return asked(ROUTER.do, "sync")
+
+
+def op_mikrotik_ban(a):
+    if a.get("remove"):
+        ROUTER.drop([str(x) for x in a["remove"]])
+    if a.get("net"):
+        asked(ROUTER.hand, str(a["net"]), int(a.get("hours") or 24), str(a.get("note") or ""), str(a.get("user") or "admin"))
+    return {"ok": True}
+
+
 # ------------------------------------------------- whole backups and restores
 
 CERTS = (model.ETC + "/cert/", model.ETC + "/client-ca/")
@@ -2027,6 +2092,8 @@ def watch_logs():
             ev = COL.step()
             if ev or COL.acts or acts:
                 auto_ban(ev)
+            if ROUTER and (ev or COL.reqs):
+                ROUTER.feed(ev, [x for x in COL.reqs if x[1] != "fake" or fake_engine(x[0], x[2])])
             n += 1
             if n % 2 == 1:
                 live.update(COL.sample())
@@ -2122,12 +2189,13 @@ def call(op: str, _timeout=330, **args):
 
 
 def main():
-    global COL
+    global COL, ROUTER
     for d in (STATE, HIST, JOBS):
         os.makedirs(d, mode=0o700, exist_ok=True)
     lock = open(STATE + "/lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     COL = collect.Collector(STATE + "/stats.db", country)
+    ROUTER = mikrotik.Router(STATE + "/mikrotik.db", lambda: config().get("mikrotik"), country, router_skip, real_engine)
     with contextlib.suppress(OSError):
         arrange(shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
     u = pwd.getpwnam(USER)
@@ -2137,7 +2205,7 @@ def main():
     srv = Server(SOCK, Handler)
     os.chown(SOCK, 0, u.pw_gid)
     os.chmod(SOCK, 0o660)
-    for f in (watch_logs, watch_server):
+    for f in (watch_logs, watch_server, ROUTER.run):
         threading.Thread(target=f, daemon=True).start()
     srv.serve_forever()
 

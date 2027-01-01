@@ -97,6 +97,19 @@ def test_robots_log():
         assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(act="allow")["total"] == 0
 
 
+def test_firewall_of_ports():
+    t = "*filter\n:INPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT\n-A INPUT -s 192.168.0.0/16 -p tcp --dport 22 -j ACCEPT\nCOMMIT\n"
+    f = lambda text, nets, listen="993", v=4: fw.for_port(text, v, "published port mail", "tcp", listen, nets)
+    last = lambda l: [(r["source"], r["ports"]) for r in l if r["comment"] == "published port mail"]
+    assert last(f(t, [""])) == [("", "993")] and f(t, [""], "443") is None
+    own = f(t, ["192.168.0.0/16", "127.0.0.0/8", "fd00::/8"])
+    assert last(own) == [("192.168.0.0/16", "993")] and f(t, ["192.168.0.0/16"], "22") is None
+    done = fw.write(t, own, False)
+    assert f(done, ["192.168.0.0/16"]) is None and last(f(done, [""], "1000-1005")) == [("", "1000:1005")]      # the old rule is replaced
+    gone = fw.for_port(done, 4, "published port mail", None, None, [])
+    assert not last(gone) and len(gone) == 3 and fw.for_port(t, 4, "published port mail", None, None, []) is None
+
+
 def test_geo_and_blocks():
     g = {"db": "/a.mmdb", "trusted": [{"net": "10.0.0.0/8", "note": "office"}], "admin": [{"net": "10.1.0.0/16", "note": ""}], "mode": "block", "countries": ["CN", "RU"], "sites": {"a.example.com": {"mode": "off", "countries": []}, "b.example.com": {"mode": "allow", "countries": ["CZ"]}}}
     r = model.geo_read({model.GEO: model.geo_write(g)})
