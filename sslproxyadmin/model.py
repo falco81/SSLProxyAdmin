@@ -346,12 +346,20 @@ def _hides(n: Node) -> bool:
 def _unhide(n: Node) -> None:
     for k in HIDE:
         n.remove(k)
+    for x in n.all("if"):
+        if x.args[:2] == ["($request_uri", "~"] and [y.name for y in x.block] == ["return"]:
+            n.drop(x)
 
 
 def _hide(server: Node, n: Node, path: str) -> None:
     """A page of an application in /mail/ has links that start with /mail/; they are changed to the path of the site."""
     p = urlsplit(n.get("proxy_pass")[0]).path
     need(p.endswith("/") and path.endswith("/") and p != path, "to hide a path, the address of the backend and the path of the site must end with / and differ")
+    if p.startswith(path):
+        # old addresses with the hidden path lead to the new ones; the "?" makes it another address than the one
+        # for which a browser may remember a permanent redirect back, so they cannot go round
+        r = n.add("if", "($request_uri", "~", "^" + re.escape(p) + r"(?![/\\])([^?]*)(?:[?](.*))?$", ")", block=[], before=["proxy_pass"])
+        r.add("return", "302", path + "$1?$2")
     n.add("proxy_redirect", "default")
     n.add("proxy_redirect", p, path)
     n.add("proxy_cookie_path", p, path)

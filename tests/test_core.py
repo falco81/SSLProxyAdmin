@@ -344,7 +344,9 @@ def test_hide():
     t = a[model.CONF + "/20-w.conf"]
     assert "proxy_redirect /mail/ /;" in t and "Accept-Encoding" in t and model.sites(a)[0]["locations"][0]["hide"] is True, t
     assert save(a, True)[model.CONF + "/20-w.conf"] == t
-    assert "sub_filter" not in save(a, False)[model.CONF + "/20-w.conf"]
+    assert "return 302 /$1?$2;" in t and t.index("return 302") < t.index("proxy_pass")      # old addresses with /mail/
+    b = save(a, False)[model.CONF + "/20-w.conf"]
+    assert "sub_filter" not in b and "if (" not in b
 
 
 def test_lists():

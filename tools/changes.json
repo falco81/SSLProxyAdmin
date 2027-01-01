@@ -1,4 +1,14 @@
 {
+  "1.12.1": {
+    "en": [
+      "A hidden path of a backend, for example /mail/: old addresses and bookmarks with it lead to the right page instead of 404.",
+      "A new redirect is temporary by default, because browsers remember a permanent one even after it is changed."
+    ],
+    "cs": [
+      "Skrytá cesta backendu, například /mail/: staré adresy a záložky s ní vedou na správnou stránku místo 404.",
+      "Nové přesměrování je výchozí jako dočasné, protože trvalé si prohlížeče pamatují i po změně."
+    ]
+  },
   "1.12.0": {
     "en": [
       "Sites with a client certificate: public links of ownCloud can work without it. Signing in and everything else still need the certificate.",
