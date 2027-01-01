@@ -19,6 +19,8 @@
 - **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
 - **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
 - **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
+- **Measures every request**: the log shows how long the backend worked and how long the way to the visitor took, for every site. Events of the WAF have the same view.
+- **Blocked and allowed addresses**: an allowed address passes from any country, has no limits and is never blocked.
 - **Checks security of sites** and explains and fixes what is missing: headers, cookies, hidden files, methods, TLS.
 - **Lets in only chosen countries**, for all sites or differently for each one, on a map.
 - **Everything about nginx.** A form for the whole server, the structure of any file with a catalogue of all 589 directives, and plain text. Diffie-Hellman parameters too.
@@ -66,9 +68,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.8.0.tar.gz
-tar xzf sslproxyadmin-1.8.0.tar.gz
-bash sslproxyadmin-1.8.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.9.0.tar.gz
+tar xzf sslproxyadmin-1.9.0.tar.gz
+bash sslproxyadmin-1.9.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

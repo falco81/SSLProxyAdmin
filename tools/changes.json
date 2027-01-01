@@ -1,4 +1,22 @@
 {
+  "1.9.0": {
+    "en": [
+      "New log of requests: every request shows how long the backend worked and how long the proxy and the way to the visitor took. A chart shows the times, and the sites, the most active addresses and the slowest pages are in a column next to the log.",
+      "The detail of a request explains where the time went. Older records have only the total time.",
+      "Events of the WAF have the same view: a chart in time, sites, rules and addresses next to the list, the program of the visitor and the times of the request.",
+      "Allowed addresses: they pass from any country, have no limits and are never blocked, automatically or by lists. The WAF can be switched off for them too. They are on the page of blocked addresses, and an address can be added from the log and from an event of the WAF.",
+      "An IPv6 address can be allowed together with its whole connection, because computers change their address often.",
+      "Changing the rule of countries there and back does not delete the chosen countries. Sites with their own rule have a link to their settings."
+    ],
+    "cs": [
+      "Nový log požadavků: u každého je vidět, jak dlouho pracoval backend a jak dlouho trvala proxy s cestou k návštěvníkovi. Časy ukazuje graf a vedle logu je sloupec s weby, nejaktivnějšími adresami a nejpomalejšími stránkami.",
+      "Detail požadavku vysvětlí, kam se poděl čas. Starší záznamy mají jen celkový čas.",
+      "Události WAF mají stejný vzhled: graf v čase, weby, pravidla a adresy vedle seznamu, program návštěvníka a časy požadavku.",
+      "Povolené adresy: projdou z kterékoli země, nemají limity a nikdy se nezablokují, ani automaticky, ani podle seznamů. Lze pro ně vypnout i WAF. Najdete je na stránce blokovaných adres a přidat je jde i z logu a z události WAF.",
+      "IPv6 adresu lze povolit i s celým připojením, protože počítače svou adresu často mění.",
+      "Přepnutí pravidla zemí tam a zpět už nesmaže vybrané země. Weby s vlastním pravidlem mají odkaz na své nastavení."
+    ]
+  },
   "1.8.0": {
     "en": [
       "Sites, published ports and load balancing have the same two buttons: a wizard and the advanced form.",

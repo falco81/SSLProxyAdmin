@@ -61,13 +61,31 @@ def test_sites():
         assert refuses(model.site_save, f, None, {**new, "locations": [{"path": bad, "kind": "return", "code": "404"}]}), bad
 
 
+def test_times_in_log():
+    line = '192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0000] "GET /a?b=1 HTTP/2.0" 200 10 "-" "curl/8 ut=9" TLSv1.3 rt=0.500 up=192.0.2.9:80, 192.0.2.8:80 us=502, 200 sh= id=ab12-cd34-ef56'
+    r = collect.parse_access(line)
+    assert r["ms"] == 500 and r["back"] is None and r["uid"] == "ab12-cd34-ef56"
+    r = collect.parse_access(line + " ts=1798797600.123 vh=a.example.com rq=120 rtt=12000 uc=0.001, 0.002 uh=-, 0.100 ut=0.001, 0.300 ci=AES")
+    assert (r["conn"], r["head"], r["back"], r["rtt"], r["host"], r["ts"]) == (3, 100, 301, 12.0, "a.example.com", 1798797600.123)
+    s = collect.summary([{**r, "site": "a"}])
+    assert s["back"]["p50"] == 301 and s["front"]["p50"] == 199 and s["slow"][0]["uri"] == "/a"
+    f = {"/etc/nginx/nginx.conf": "log_format main 'x sh=$shield id=$spa_id';\n"}
+    n = model.timings(f)
+    assert "ci=$ssl_cipher'" in n["/etc/nginx/nginx.conf"] and model.timings(n) == {}
+
+
 def test_geo_and_blocks():
     g = {"db": "/a.mmdb", "trusted": [{"net": "10.0.0.0/8", "note": "office"}], "admin": [{"net": "10.1.0.0/16", "note": ""}], "mode": "block", "countries": ["CN", "RU"], "sites": {"a.example.com": {"mode": "off", "countries": []}, "b.example.com": {"mode": "allow", "countries": ["CZ"]}}}
     r = model.geo_read({model.GEO: model.geo_write(g)})
     assert r["mode"] == "block" and r["countries"] == ["CN", "RU"] and r["sites"] == g["sites"] and {"net": "10.0.0.0/8", "note": "office"} in r["trusted"]
-    l = model.block_read({model.BLOCK: model.block_write([{"net": "192.0.2.1", "note": 'x "y" }', "until": 5, "by": "me", "at": 1}])})
+    l = model.block_read({model.BLOCK: model.block_write([{"net": "192.0.2.1", "note": 'x "y" }', "until": 5, "by": "me", "at": 1}], [])})
     assert l == [{"net": "192.0.2.1/32", "note": 'x "y" }', "until": 5, "by": "me", "at": 1}]
-    assert refuses(model.block_write, [{"net": "0.0.0.0/0"}])
+    assert refuses(model.block_write, [{"net": "0.0.0.0/0"}], [])
+    f = {model.BLOCK: model.block_write(l, []), model.WAF + "/base.conf": "x\n", model.LIMITS: "map $trusted_net $limit_key {\n"}
+    f.update(model.allow_write(f, [{"net": "192.0.2.0/24", "waf": True}, {"net": "2001:db8::/64"}]))
+    assert model.block_read(f) == [] and [(x["net"], x["waf"]) for x in model.allow_read(f)] == [("192.0.2.0/24", True), ("2001:db8::/64", False)]
+    assert "@ipMatch 192.0.2.0/24" in f[model.ALLOWED] and "2001" not in f[model.ALLOWED] and model.ALLOWED in f[model.WAF + "/base.conf"]
+    assert list(model.passing(f)) == [model.LIMITS]
 
 
 def test_waf():

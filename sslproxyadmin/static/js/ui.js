@@ -27,7 +27,7 @@ export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">
 export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
 export const Find = ({ v, set, ph }) => html`<div class="find"><${Ico} n="search"/><${In} v=${v} set=${set} placeholder=${ph} aria-label=${ph} type="search"/></div>`;
 /** A list: the filters above and the pages below stay in place, only the rows scroll. */
-export const List = ({ bar, foot, split, children }) => html`<section class=${"list" + (split ? " duo" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;
+export const List = ({ bar, foot, split, rail, children }) => html`<section class=${"list" + (split ? " duo" : rail ? " railed" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;
 const SIZES = [25, 50, 100, 200];
 /** State of pages. It returns to the first one when the key (the filters) changes. */
 export function usePages(key) {

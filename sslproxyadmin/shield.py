@@ -110,7 +110,7 @@ def write(files: dict, d: dict, secret: str) -> dict:
     1        1;
 }
 # own network | bad address | trap | action for the robot | the whole site asks | already verified
-map "$trusted_net|$bad_net|$trap|$bot_act|$bot_all$no_challenge|$human" $shield {
+map "$pass_net|$bad_net|$trap|$bot_act|$bot_all$no_challenge|$human" $shield {
     default                        "";
     "~^1"                          "";
     "~^0\\\\|1"                      rep;

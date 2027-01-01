@@ -302,6 +302,8 @@ def op_apply(a):
         for p in ch:
             if p in base and base[p] != (sha(now[p]) if p in now else None):
                 raise AgentError(f"conflict: {p} was changed in the meantime, load the page again")
+        if any("$pass_net" in (t or "") for p, t in ch.items() if p != model.BLOCK) and "$pass_net" not in (ch.get(model.BLOCK) or now.get(model.BLOCK, "")):
+            ch = {**ch, model.BLOCK: model.passing({**now, **ch})[model.BLOCK]}      # the list is from an older version
         ch = {p: t for p, t in ch.items() if now.get(p) != t}
         out = {"changed": [{"path": p, "diff": diff(now.get(p), t, p), "state": "new" if p not in now else "deleted" if t is None else "changed"} for p, t in sorted(ch.items())]}
         if not ch:
@@ -408,7 +410,9 @@ def op_events(a):
 def op_event(a):
     r = COL.q("SELECT * FROM waf WHERE id=?", int(a["id"]))
     need(r, "this record is not stored any more")
-    return {**r[0], "rules": json.loads(r[0]["rules"])}
+    e, p = r[0], f"{collect.LOGS}/{os.path.basename(r[0]['site'])}.log"
+    log = tail_lines(p, lambda l: collect.parse_access(l) if f" id={e['uid']}" in l else None, 1, 16 << 20) if e["uid"] else []
+    return {**e, "rules": json.loads(e["rules"]), "req": log[0] if log else None}       # the same request with its times
 
 
 def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
@@ -441,8 +445,8 @@ def op_log(a):
     """access: requests of sites. error: messages of nginx. journal: messages of the system."""
     kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
     if kind == "access":
-        site, st, after = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0)
-        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if not p.endswith("/error.log")]
+        site, st, after, pages = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0), bool(a.get("pages"))
+        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log")]
         names = sorted(os.path.basename(p)[:-4] for p in paths)
         if site:
             need(site in names, "there is no such log")
@@ -456,12 +460,14 @@ def op_log(a):
                 if not r or q and q not in l.lower():
                     return None
                 r["site"], r["kind"] = s, collect.kind(r, s)
-                if st and not (st == r["kind"] or str(r["status"]).startswith(st.rstrip("x"))):
+                if st and not (r["ms"] >= 1000 if st == "slow" else st == r["kind"] or str(r["status"]).startswith(st.rstrip("x"))):
+                    return None
+                if pages and collect.FILES.search(r["uri"].split("?")[0]):
                     return None
                 return r
-            rows += tail_lines(p, want, limit)
-        rows.sort(key=lambda r: -r["t"])
-        return {"rows": [r for r in rows[:limit] if r["t"] > after], "logs": names}
+            rows += tail_lines(p, want, max(limit, 1000) if a.get("sum") else limit)
+        rows.sort(key=lambda r: -r["ts"])
+        return {"rows": [r for r in rows[:limit] if r["t"] > after], "logs": names, **({"sum": collect.summary(rows[:1000])} if a.get("sum") else {})}
     if kind == "error":
         def want(l):
             m = re.match(r"(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(\w+)\] \S+ (.*)", l)
@@ -1418,18 +1424,19 @@ def behaviour(b: dict, now: int) -> list:
 def blocklist(changes, user: str, note: str) -> None:
     """changes(list) edits the list of blocked addresses in place."""
     with apply_lock:
-        l = model.block_read({model.BLOCK: read(model.BLOCK)})
+        f = {model.BLOCK: read(model.BLOCK)}
+        l = model.block_read(f)
         before = json.dumps(l)
         l = changes(l)
         if json.dumps(l) != before:
-            r = op_apply({"changes": {model.BLOCK: model.block_write(l)}, "user": user, "note": note})
+            r = op_apply({"changes": {model.BLOCK: model.block_write(l, model.allow_read(f))}, "user": user, "note": note})
             need(r["ok"], r.get("error", ""))
 
 
 def trusted(ip: str) -> bool:
     g = model.geo_read({model.GEO: read(model.GEO)})
     a = ipaddress.ip_address(ip)
-    return a.is_loopback or any(a in ipaddress.ip_network(x["net"], strict=False) for x in g["trusted"] + g["admin"])
+    return a.is_loopback or any(a in ipaddress.ip_network(x["net"], strict=False) for x in g["trusted"] + g["admin"] + model.allow_read({model.BLOCK: read(model.BLOCK)}))
 
 
 def auto_ban(events: list[dict]) -> None:

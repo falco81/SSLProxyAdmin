@@ -372,7 +372,7 @@ def file_save(r, d):
 @route("GET", "/geo")
 def geo(r, d):
     f = files()["files"]
-    return {**model.geo_read(f), "blocked": model.block_read(f), "db": agent.call("geo_db"), "sitenames": [n for s in model.sites(f) if not s["admin"] for n in s["names"]]}
+    return {**model.geo_read(f), "blocked": model.block_read(f), "db": agent.call("geo_db"), "siteids": {n: s["id"] for s in model.sites(f) for n in s["names"]}, "sitenames": [n for s in model.sites(f) if not s["admin"] for n in s["names"]]}
 
 
 @route("POST", "/geo", "operator")
@@ -407,6 +407,9 @@ def block(r, d):
             o = ipaddress.ip_network(model.network(t["net"]))
             if o.version == net.version and o.overlaps(net):
                 raise ApiError(f"{n} belongs to your own network {o}")
+        for t in model.allow_read(f["files"]):
+            if model.inside(n, t["net"]):
+                raise ApiError(f"{n} is on the list of allowed addresses, remove it from there first")
         h = int(x.get("hours") or 0)
         l = [y for y in l if y["net"] != n] + [{"net": n, "note": x.get("note", ""), "until": int(time.time()) + h * 3600 if h else 0, "by": r.name, "at": int(time.time())}]
         note = f"blocked {n}"
@@ -414,13 +417,32 @@ def block(r, d):
         rm = set(d["remove"])
         l = [y for y in l if y["net"] not in rm]
         note = "unblocked " + ", ".join(sorted(rm))[:200]
-    return change(r, f, {model.BLOCK: model.block_write(l)}, note, d)
+    return change(r, f, {model.BLOCK: model.block_write(l, model.allow_read(f["files"]))}, note, d)
+
+
+@route("POST", "/allow", "operator")
+def allow(r, d):
+    """add: {net, note, waf}, old: the changed network; or remove: [networks]."""
+    f = files()
+    l = model.allow_read(f["files"])
+    if d.get("add"):
+        x = d["add"]
+        n = model.network(x["net"])
+        if ipaddress.ip_network(n).prefixlen < (8 if ":" not in n else 32):
+            raise ApiError(f"{n} is too large")
+        l = [y for y in l if y["net"] not in (n, d.get("old"))] + [{"net": n, "note": x.get("note", ""), "waf": bool(x.get("waf")), "by": r.name, "at": int(time.time())}]
+        note = f"always allowed {n}"
+    else:
+        rm = set(d["remove"])
+        l = [y for y in l if y["net"] not in rm]
+        note = "no longer always allowed " + ", ".join(sorted(rm))[:200]
+    return change(r, f, model.allow_write(f["files"], l), note, d)
 
 
 @route("GET", "/security")
 def security(r, d):
     f = files()["files"]
-    return {"limits": model.limits_read(f), "tls": model.tls_read(f), "ban": agent.call("ban_config"), "blocked": model.block_read(f)}
+    return {"limits": model.limits_read(f), "tls": model.tls_read(f), "ban": agent.call("ban_config"), "blocked": model.block_read(f), "allowed": model.allow_read(f)}
 
 
 @route("POST", "/security", "operator")
@@ -779,7 +801,7 @@ proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note=
 proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
 proxy("GET", "/overview", "overview")
 proxy("GET", "/stats", "stats", keys=("hours", "site"))
-proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "limit", "after", "unit", "priority"))
+proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "pages", "sum", "limit", "after", "unit", "priority"))
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))

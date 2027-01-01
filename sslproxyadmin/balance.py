@@ -160,7 +160,7 @@ def stream_common(files: dict, geo_module: bool) -> str:
         t += "map $remote_addr $l4_cc { default --; }\n"
     t += (nets.group(0) if nets else "geo $trusted_net { default 0; }") + "\n"
     t += "map $l4_cc $l4_cc_ok {" + (cc.group(1) if cc and geo_module else " default 0; ") + "}\n"
-    t += f"include {model.BLOCK};\n" if model.BLOCK in files else "geo $blocked_ip { default 0; }\n"
+    t += f"include {model.BLOCK};\n" if model.BLOCK in files else "geo $blocked_ip { default 0; }\nmap $trusted_net $pass_net { default $trusted_net; }\n"
     return t + f"""limit_conn_zone $binary_remote_addr zone=l4_conn:10m;
 {LOG}
 access_log  /var/log/nginx/stream.log  l4;
@@ -218,7 +218,7 @@ def _port_text(d: dict, v6: bool) -> str:
         maps += f"\nmap $l4_cc ${i}_cc {{\n    default  {0 if ok else 1};\n" + "".join(f"    {c}       {1 if ok else 0};\n" for c in d["countries"]) + "}"
     if a == "nets":
         maps += f"\ngeo ${i}_net {{\n    default                      0;\n" + "".join(f"    {n:<28} 1;\n" for n in d["nets"]) + "}"
-    var = {"own": "$trusted_net", "same": "$trusted_net$l4_cc_ok", "allow": f"$trusted_net${i}_cc", "block": f"$trusted_net${i}_cc", "nets": f"${i}_net", "any": "1"}[a]
+    var = {"own": "$trusted_net", "same": "$pass_net$l4_cc_ok", "allow": f"$pass_net${i}_cc", "block": f"$pass_net${i}_cc", "nets": f"${i}_net", "any": "1"}[a]
     maps += f"\nmap \"$blocked_ip:{var}\" ${i}_go {{\n    default     l4_refuse;\n    \"~^.:.*1\"  {target};\n}}"
     u = d["proto"] == "udp"
     s = Node("server", [], [], "\n")

@@ -11,9 +11,11 @@ from datetime import datetime
 
 LOGS = "/var/log/nginx"
 AUDIT = LOGS + "/modsec/audit.log"
-LINE = re.compile(r'(\S+) \[([A-Z-]{2})\] - (\S+) \[([^\]]+)\] "((?:\\.|[^"\\])*)" (\d{3}) (\d+) "((?:\\.|[^"\\])*)" "((?:\\.|[^"\\])*)" (\S+) rt=(\S+) up=(.*?) us=(.*?)(?: sh=(\S*))?(?: id=(\S*))?$')
+LINE = re.compile(r'(\S+) \[([A-Z-]{2})\] - (\S+) \[([^\]]+)\] "((?:\\.|[^"\\])*)" (\d{3}) (\d+) "((?:\\.|[^"\\])*)" "((?:\\.|[^"\\])*)" (\S+) rt=(\S+) up=(.*?) us=(.*?)(?: sh=(\S*))?(?: id=(\S*))?(?: (ts=.*))?$')
+MORE = re.compile(r"(\w+)=(.*?)(?= \w+=|$)")
+FILES = re.compile(r"\.(?:m?js|css|map|json|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|wasm)$", re.I)
 UID = re.compile(r"([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})")          # the number on the page for refused visitors
-COLS = ("total", "ok", "redirect", "client", "server", "geo", "limited", "waf", "bots", "other", "bytes", "ms")
+COLS = ("total", "ok", "redirect", "client", "server", "geo", "limited", "waf", "bots", "other", "bytes", "ms", "back_n", "back_ms", "slow")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pos(path TEXT PRIMARY KEY, inode INTEGER, off INTEGER);
 CREATE TABLE IF NOT EXISTS minute(t INTEGER, site TEXT, {c}, PRIMARY KEY(t, site)) WITHOUT ROWID;
@@ -30,15 +32,44 @@ def parse_access(line: str) -> dict | None:
     m = LINE.match(line)
     if not m:
         return None
-    ip, cc, user, t, req, status, size, ref, ua, tls, rt, up, us, sh, uid = m.groups()
+    ip, cc, user, t, req, status, size, ref, ua, tls, rt, up, us, sh, uid, more = m.groups()
     try:
         ts = int(datetime.strptime(t, "%d/%b/%Y:%H:%M:%S %z").timestamp())
         ms = int(float(rt) * 1000)
     except ValueError:
         return None
     p = req.split(" ")
+    x = dict(MORE.findall(more or ""))
+    num = lambda k: float(x[k]) if re.fullmatch(r"[\d.]+", x.get(k, "")) else None
+    conn, head, back = (_times(x.get(k)) for k in ("uc", "uh", "ut"))
     return {"t": ts, "ip": ip, "cc": cc, "user": user, "method": p[0][:20] if len(p) > 1 else "", "uri": p[1] if len(p) > 1 else req, "proto": p[2] if len(p) > 2 else "",
-            "status": int(status), "size": int(size), "ref": ref, "ua": ua, "tls": tls, "ms": ms, "up": up.strip(), "us": us.strip(), "sh": sh or "", "uid": uid or ""}
+            "status": int(status), "size": int(size), "ref": ref, "ua": ua, "tls": tls, "ms": ms, "up": up.strip(), "us": us.strip(), "sh": sh or "", "uid": uid or "",
+            "ts": num("ts") or float(ts), "host": x.get("vh", ""), "sent": int(num("rq") or 0), "rtt": None if num("rtt") is None else round(num("rtt") / 1000, 1), "conn": conn, "head": head, "back": back, "cipher": x.get("ci", "").strip("-")}
+
+
+def _times(v: str | None) -> int | None:
+    """Milliseconds from "0.001, 0.002 : 0.003": nginx lists every server that it asked."""
+    l = re.findall(r"\d+\.\d+", v or "")
+    return round(sum(float(x) for x in l) * 1000) if l else None
+
+
+def summary(rows: list[dict]) -> dict:
+    """Times and the most frequent things in the newest requests."""
+    def mid(l):
+        l = sorted(l)
+        return {"n": len(l), "p50": l[len(l) // 2], "p95": l[min(len(l) - 1, int(len(l) * .95))], "max": l[-1]} if l else None
+
+    def top(key, n):
+        c: dict = {}
+        for r in rows:
+            x = c.setdefault(key(r), {"k": key(r), "n": 0, "cc": r["cc"]})
+            x["n"] += 1
+        return sorted(c.values(), key=lambda x: -x["n"])[:n]
+    back = [r for r in rows if r["back"] is not None]
+    step = max(1, len(rows) // 500)
+    return {"n": len(rows), "since": rows[-1]["ts"] if rows else 0, "back": mid([r["back"] for r in back]), "front": mid([max(0, r["ms"] - r["back"]) for r in back]), "all": mid([r["ms"] for r in rows if r["status"] != 444]), "rtt": mid([r["rtt"] for r in rows if r["rtt"]]),
+            "ips": top(lambda r: r["ip"], 8), "slow": sorted(({"uri": r["uri"].split("?")[0], "site": r["site"], "ms": r["ms"]} for r in {(r["site"], r["uri"].split("?")[0]): r for r in sorted(rows, key=lambda r: r["ms"])}.values() if r["ms"] >= 300), key=lambda x: -x["ms"])[:6],
+            "points": [[round(r["ts"], 2), r["ms"], r["back"], r["status"]] for r in rows[::step]]}
 
 
 SEARCH = re.compile(r"Googlebot|bingbot|Applebot/|SeznamBot|YandexBot|Baiduspider|DuckDuckBot", re.I)
@@ -139,6 +170,11 @@ class Collector:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
         self.lock = threading.Lock()
+        for tab in ("minute", "hour"):                          # columns added by newer versions
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({tab})")}
+            for c in COLS:
+                if c not in have:
+                    self.db.execute(f"ALTER TABLE {tab} ADD COLUMN {c} INTEGER DEFAULT 0")
         # versions before 1.4.4 moved in the logs but stored nothing on SQLite 3.34 of AlmaLinux 9: what is still in the logs is read again
         if not self.db.execute("SELECT 1 FROM hour LIMIT 1").fetchone() and not self.db.execute("SELECT 1 FROM waf LIMIT 1").fetchone():
             self.db.execute("DELETE FROM pos")
@@ -241,6 +277,10 @@ class Collector:
                 d[k] += 1
                 d["bytes"] += r["size"]
                 d["ms"] += r["ms"]
+                d["slow"] += r["ms"] >= 1000
+                if r["back"] is not None:
+                    d["back_n"] += 1
+                    d["back_ms"] += r["back"]
                 bad, h = int(k in ("geo", "waf", "limited", "bots", "other")), r["t"] // 3600 * 3600
                 for kd, key in (("cc", r["cc"]), ("ip", r["ip"]), ("path", r["uri"].split("?")[0][:120]), ("status", str(r["status"]))):
                     x = dims.setdefault((h, site, kd, key), [0, 0])
@@ -335,6 +375,7 @@ class Collector:
                 "countries": top("cc", 250), "ips": top("ip", 15), "paths": top("path", 15), "status": top("status", 40)}
 
     def events(self, hours=24, site="", ip="", rule="", q="", blocked=None, before=0, limit=60, offset=0) -> dict:
+        hours = int(hours)
         w, a = ["t>=?"], [int(time.time()) - int(hours) * 3600]
         m = UID.fullmatch(q.strip().lower())
         if m:                                                   # a number from a visitor: when it happened does not matter
@@ -347,9 +388,11 @@ class Collector:
             w.append("blocked=?")
             a.append(int(blocked))
         cond = " AND ".join(w)
-        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,rules FROM waf WHERE {cond} {'AND id<' + str(int(before)) if before else ''} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
+        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head FROM waf WHERE {cond} {'AND id<' + str(int(before)) if before else ''} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         for r in rows:
             r["rules"] = [x for x in json.loads(r["rules"])]
+            m = re.search(r"(?im)^user-agent:\s*(.*)$", r.pop("head") or "")
+            r["ua"] = m[1].strip()[:400] if m else ""
         out = {"events": rows, "total": self.q(f"SELECT COUNT(*) n FROM waf WHERE {cond}", *a)[0]["n"]}
         if not before:
             cnt: dict = {}
@@ -360,6 +403,9 @@ class Collector:
                         c["n"] += 1
             out["rules"] = sorted(cnt.values(), key=lambda c: -c["n"])[:12]
             out["ips"] = self.q(f"SELECT ip, cc, COUNT(*) n, MAX(t) last FROM waf WHERE {cond} GROUP BY ip ORDER BY n DESC LIMIT 12", *a)
+            now, step = int(time.time()), 60 if hours <= 1 else 1800 if hours <= 24 else 3 * 3600 if hours <= 168 else 86400
+            out.update(now=now, step=step, since=(now - hours * 3600) // step * step, series=self.q(f"SELECT t/{step}*{step} t, SUM(blocked) stop, SUM(1-blocked) pass FROM waf WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
+                       sites=self.q("SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE t>=? GROUP BY site ORDER BY n DESC LIMIT 40", now - hours * 3600))
         return out
 
     def rule_hits(self, days: int = 30) -> dict:

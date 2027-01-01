@@ -156,7 +156,7 @@ map $host $geo_site {{
 """ + "".join(f"    {v:<7}  $geo_{v};\n" for v in groups.values()) + """}
 
 # 1 = refuse
-map "$trusted_net$geo_ok" $geo_block {
+map "$pass_net$geo_ok" $geo_block {
     default  0;
     "00"     1;
 }
@@ -166,19 +166,71 @@ map "$trusted_net$geo_ok" $geo_block {
 # -------------------------------------------------------- blocked addresses
 
 def block_read(files: dict) -> list[dict]:
+    return _addresses(files, "blocked_ip")
+
+
+def allow_read(files: dict) -> list[dict]:
+    """Addresses that are never blocked."""
+    return _addresses(files, "allowed_ip")
+
+
+def _addresses(files: dict, var: str) -> list[dict]:
     out = []
-    for line in files.get(BLOCK, "").splitlines():
+    sec = re.search(r"^geo\s+\$" + var + r"\s*\{(.*?)^\}", files.get(BLOCK, ""), re.S | re.M)
+    for line in (sec.group(1) if sec else "").splitlines():
         m = re.match(r"\s*(\S+)\s+1;\s*(?:#@\s*(\{.*\}))?", line)
         if m and m.group(1) != "default":
             try:
                 d = json.loads(m.group(2) or "{}")
             except ValueError:
                 d = {}
-            out.append({"net": m.group(1), "note": str(d.get("note", "")), "until": int(d.get("until") or 0), "by": str(d.get("by", "")), "at": int(d.get("at") or 0)})
+            out.append({"net": m.group(1), "note": str(d.get("note", "")), "until": int(d.get("until") or 0), "by": str(d.get("by", "")), "at": int(d.get("at") or 0), **({"waf": bool(d.get("waf"))} if var == "allowed_ip" else {})})
     return out
 
 
-def block_write(items: list[dict]) -> str:
+ALLOWED = WAF + "/allowed.conf"
+PASS = """
+# own networks and allowed addresses: every country, no limits, no blocking
+map "$trusted_net$allowed_ip" $pass_net {
+    default  1;
+    "00"     0;
+}
+"""
+
+
+def allow_write(files: dict, items: list[dict]) -> dict:
+    """Allowed addresses; those with waf=True are not checked by the WAF either."""
+    free = [network(x["net"]) for x in items if x.get("waf")]
+    ch = {BLOCK: block_write([b for b in block_read(files) if not any(inside(b["net"], x["net"]) for x in items)], items),
+          ALLOWED: "# ALLOWED ADDRESSES - written by SSLProxyAdmin. The WAF does not check them.\n" + "".join(f'SecRule REMOTE_ADDR "@ipMatch {n}" "id:{19000 + i},phase:1,pass,nolog,t:none,ctl:ruleEngine=Off"\n' for i, n in enumerate(dict.fromkeys(free)))}
+    need(len(free) < 900, "too many addresses")
+    b = files.get(WAF + "/base.conf", "")
+    if free and ALLOWED not in b:
+        ch[WAF + "/base.conf"] = b.rstrip("\n") + f"\n# Allowed addresses\nInclude {ALLOWED}\n"
+    return ch
+
+
+def inside(net: str, big: str) -> bool:
+    a, b = ipaddress.ip_network(network(net)), ipaddress.ip_network(network(big))
+    return a.version == b.version and a.subnet_of(b)
+
+
+def passing(files: dict) -> dict:
+    """Older files know only own networks; here they learn about allowed addresses."""
+    ch = {}
+    if "$pass_net" not in files.get(BLOCK, ""):
+        ch[BLOCK] = block_write(block_read(files), allow_read(files))
+    for p, a, b in ((GEO, 'map "$trusted_net$', 'map "$pass_net$'), (LIMITS, "map $trusted_net $limit_key", "map $pass_net $limit_key"), (CONF + "/04-shield.conf", 'map "$trusted_net|', 'map "$pass_net|')):
+        if a in files.get(p, ""):
+            ch[p] = files[p].replace(a, b)
+    return ch
+
+
+def block_write(items: list[dict], allowed: list[dict]) -> str:
+    return "# BLOCKED ADDRESSES - written by SSLProxyAdmin. They are refused by all sites.\ngeo $blocked_ip {\n    default 0;\n" + _lines(items) + "}\n\n# ALLOWED ADDRESSES, they are never blocked\ngeo $allowed_ip {\n    default 0;\n" + _lines(allowed) + "}\n" + PASS
+
+
+def _lines(items: list[dict]) -> str:
     out, seen = "", set()
     for x in items:
         n = network(x["net"])
@@ -186,8 +238,8 @@ def block_write(items: list[dict]) -> str:
         if n in seen:
             continue
         seen.add(n)
-        out += f"    {n:<28} 1;  #@ " + json.dumps({"note": note(x.get("note")), "until": int(x.get("until") or 0), "by": note(x.get("by")), "at": int(x.get("at") or time.time())}, ensure_ascii=False) + "\n"
-    return "# BLOCKED ADDRESSES - written by SSLProxyAdmin. They are refused by all sites.\ngeo $blocked_ip {\n    default 0;\n" + out + "}\n"
+        out += f"    {n:<28} 1;  #@ " + json.dumps({"note": note(x.get("note")), "until": int(x.get("until") or 0), "by": note(x.get("by")), "at": int(x.get("at") or time.time()), **({"waf": True} if x.get("waf") else {})}, ensure_ascii=False) + "\n"
+    return out
 
 
 # ------------------------------------------------------------- limits, TLS
@@ -740,6 +792,17 @@ map $http_accept_language $spa_lang {
         if n != m:
             out["/etc/nginx/nginx.conf"] = n
     return {p: x for p, x in out.items() if files.get(p) != x}
+
+
+TIMES = " ts=$msec vh=$host rq=$request_length rtt=$tcpinfo_rtt uc=$upstream_connect_time uh=$upstream_header_time ut=$upstream_response_time ci=$ssl_cipher"
+
+
+def timings(files: dict) -> dict:
+    """The log of requests also says how long the backend needed, apart from the whole answer to the visitor."""
+    p = "/etc/nginx/nginx.conf"
+    m = files.get(p, "")
+    n = m if "ut=$upstream_response_time" in m else re.sub(r"( id=\$spa_id)'", lambda x: x[1] + TIMES + "'", m, count=1)
+    return {p: n} if n != m else {}
 
 
 def waf_global(files: dict) -> dict:
