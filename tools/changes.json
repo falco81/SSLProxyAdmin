@@ -1,4 +1,12 @@
 {
+  "1.14.1": {
+    "en": [
+      "Nothing shows through between the pinned title and the tabs while a page scrolls, and the tabs stay in place. The bar of the firewall on trial no longer covers the title of a page."
+    ],
+    "cs": [
+      "Mezi ukotveným nadpisem a záložkami už při posouvání stránky neprosvítá obsah a záložky zůstávají na místě. Lišta se zkušebními pravidly firewallu už nezakrývá nadpis stránky."
+    ]
+  },
   "1.14.0": {
     "en": [
       "Settings have a new tab Time: 24 or 12 hours and the time zone for the whole application. The default is 24 hours and Europe/Prague, summer and winter time change by themselves. Times of schedules are chosen in the same format."

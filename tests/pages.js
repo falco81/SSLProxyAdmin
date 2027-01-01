@@ -10,12 +10,17 @@ const { chromium } = require("playwright");
   p.on("pageerror", e => fail(e.message)); p.on("console", m => m.type() === "error" && !/status of (401|4\d\d)/.test(m.text()) && fail(m.text())); p.on("response", r => r.status() >= 400 && r.status() !== 401 && fail(`${r.status()} ${r.url()}`));
   await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a"); await p.waitForTimeout(600);
   const look = async () => { views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); };
+  // Pinned parts have to touch each other: nothing may show through between the title and the tabs while the page scrolls.
+  const pinned = async () => { const e = await p.evaluate(async () => {
+    const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t) return ""; let r = "", t0;
+    for (let y = 0; y < 200 && !r; y += 7) { scrollTo(0, y); await new Promise(requestAnimationFrame); const a = h.getBoundingClientRect(), b = t.getBoundingClientRect(); t0 ??= b.top; if (a.bottom < b.top + 2) r = `a gap of ${(b.top - a.bottom).toFixed(1)} px under the title at ${y}`; else if (Math.abs(b.top - t0) > 1) r = `the tabs moved by ${(b.top - t0).toFixed(1)} px`; }
+    scrollTo(0, 0); return r; }); if (e) fail(e); };
   const links = [...new Set(await p.$$eval("aside a[href^='/']", l => l.map(a => a.getAttribute("href"))))].filter((_, i) => i % of === n - 1);
   const seen = new Set(links.concat(await p.$$eval("aside a[href^='/']", l => l.map(a => a.getAttribute("href")))));
   for (const u of links) {                                       // the list grows: pages of sites and other details are opened too
     at = u; await p.goto(B + u); await p.waitForTimeout(450); await look(); for (const x of await p.$$eval("main a[href^='/']", l => l.map(a => a.getAttribute("href")))) if (!x.includes("?") && !seen.has(x)) { seen.add(x); links.push(x); }
     const tabs = p.locator(".tabs button, .tabs a"), k = await tabs.count();
-    for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); }
+    for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); await pinned(); }
   }
   console.log(`${views} views, ${bad} problems`); await b.close(); process.exit(bad ? 1 : 0);
 })().catch(e => { console.log(e.message); process.exit(1); });
