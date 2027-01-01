@@ -31,7 +31,7 @@ export function Mikrotik({ q }) {
   const V = { "": Addresses, what: What, never: Never, router: RouterForm }[view] || Addresses, P = { d, f, up, put, q, pg, s, store, b, run };
   return html`<div class="mkbar"><${Seg} label=${t("Part of the settings")} v=${view} set=${v => go("/settings" + qs({ tab: "mikrotik", view: v }), true)} opts=${VIEWS()}/><span class="grow"></span><${Seg} label=${t("Sending")} v=${d.settings.mode} set=${m => m !== d.settings.mode && mode(m)()} disabled=${!!b} opts=${[["off", t("Off")], ["watch", t("Only record")], ["on", t("Send")]]}/></div>
   <${Wire} d=${d}/><${V} ...${P}/>
-  ${dirty && view && html`<div class="savebar"><span class="grow">${t("Changes are not saved yet.")}</span><${Btn} onClick=${() => sf(saved)}>${t("Discard")}</${Btn}><${Btn} kind="primary" icon="save" busy=${b === "s"} onClick=${run("s", () => store({}))}>${t("Save")}</${Btn}></div>`}`;
+  ${dirty && view && html`<div class="savebar row"><${Btn} kind="primary" icon="save" busy=${b === "s"} onClick=${run("s", () => store({}))}>${t("Save")}</${Btn}><${Btn} onClick=${() => sf(saved)}>${t("Discard")}</${Btn}><span class="dim">${t("Changes are not saved yet.")}</span></div>`}`;
 }
 
 /** The way of an address: this server, the router, the list, the rule. */

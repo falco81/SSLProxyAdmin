@@ -2283,5 +2283,8 @@ export const CS = {
   "{n}× a failed sign-in": "{n}× neúspěšné přihlášení",
   "Close the port in the firewall too?": "Zavřít port i ve firewallu?",
   "Close the port": "Zavřít port",
+  "Public links of ownCloud without the certificate": "Veřejné odkazy ownCloudu bez certifikátu",
+  "People who get a shared link open only what it shares. Signing in and everything else still needs the certificate. For ownCloud Infinite Scale.": "Kdo dostane sdílený odkaz, otevře jen to, co sdílí. Přihlášení a všechno ostatní dál vyžaduje certifikát. Pro ownCloud Infinite Scale.",
+  "snippets/mtls.conf was changed by hand in a way this application does not know": "snippets/mtls.conf někdo ručně upravil tak, že mu aplikace nerozumí",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };

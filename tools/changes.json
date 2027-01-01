@@ -1,4 +1,18 @@
 {
+  "1.12.0": {
+    "en": [
+      "Sites with a client certificate: public links of ownCloud can work without it. Signing in and everything else still need the certificate.",
+      "Messages at the bottom have a line that shows how long they stay. The time stops under the mouse.",
+      "MikroTik: Save and Discard are aligned.",
+      "The command sslproxyadmin never loads code from the folder in which it was started."
+    ],
+    "cs": [
+      "Weby s klientským certifikátem: veřejné odkazy ownCloudu mohou fungovat bez něj. Přihlášení a vše ostatní certifikát dál vyžaduje.",
+      "Oznámení dole mají proužek, který ukazuje, jak dlouho ještě zůstanou. Pod myší se čas zastaví.",
+      "MikroTik: tlačítka Uložit a Zahodit jsou zarovnaná.",
+      "Příkaz sslproxyadmin už nikdy nenačte kód ze složky, ve které byl spuštěn."
+    ]
+  },
   "1.11.0": {
     "en": [
       "New in Settings: MikroTik. Attackers are sent to an address list of the router over its API and a rule of the router can drop them. Ten reasons can be switched on separately, each with its own number, period and time of blocking. It is separate from Blocked addresses.",

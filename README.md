@@ -62,6 +62,10 @@ The installer asks for the name, your networks, countries, certificate and firew
 
 On a server that already has nginx in the same layout (see `stack/base` and `tests/nginx`) it only adds the application and keeps the sites. Any other configuration of nginx is moved to `/root/nginx-before-…` and its sites have to be entered again.
 
+## ownCloud: links for everybody, the rest with a certificate
+
+A site can require a client certificate (page of the site, *Access*). With *Public links of ownCloud without the certificate* a shared link of ownCloud Infinite Scale opens in any browser, including its password, upload and download. The sign-in page, files of users and all other interfaces stay closed without the certificate, even for somebody who knows the password of an account. Give links a password and an expiry date. The rules are written to `snippets/mtls-links.conf`.
+
 ## Updates
 
 ### The application
@@ -71,9 +75,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.11.0.tar.gz
-tar xzf sslproxyadmin-1.11.0.tar.gz
-bash sslproxyadmin-1.11.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.12.0.tar.gz
+tar xzf sslproxyadmin-1.12.0.tar.gz
+bash sslproxyadmin-1.12.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

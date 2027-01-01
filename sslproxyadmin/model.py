@@ -401,11 +401,40 @@ def sites(files: dict) -> list[dict]:
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
             out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
-                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": "snippets/mtls.conf" in inc, "common": "snippets/site-common.conf" in inc,
+                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": "snippets/mtls.conf" in inc or LINKS in inc, "links": LINKS in inc, "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
                         "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
     return out
+
+
+# a client certificate for everything except links that were shared with the public
+LINKS = "snippets/mtls-links.conf"
+OPEN = r"""# ownCloud Infinite Scale: what a shared link opens, nothing else. Signing in, files of users and all other interfaces need the certificate.
+if ($uri ~ "^/(?:s|files/link/public|files/upload|(?:text-editor|preview|pdf-viewer|epub-reader|draw-io|external|external-[a-z0-9-]+)/public)/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
+if ($uri ~ "^/(?:js|css|assets|fonts|icons|images|img|themes|branding)/[A-Za-z0-9_@.+/ -]+$") { set $without_cert 1; }
+if ($uri ~ "^/(?:config\.json|favicon\.ico|manifest\.json|robots\.txt|app/list|app/open|app/open-with-web|app/new|ocs/v[12]\.php/cloud/capabilities)$") { set $without_cert 1; }
+if ($uri ~ "^/ocs/v[12]\.php/apps/files_sharing/api/v1/tokeninfo/(?:un)?protected/[A-Za-z0-9]+$") { set $without_cert 1; }
+if ($uri ~ "^/(?:remote\.php/)?dav/public-files/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
+if ($uri ~ "^/data/[A-Za-z0-9_.-]+$") { set $without_cert 1; }
+if ($request_uri ~ "^/archiver\?(?:.*&)?public-token=[A-Za-z0-9]+(?:&|$)") { set $without_cert 1; }
+# the backend gets the address as it was written, so a written way around is refused
+if ($request_uri ~* "^[^?]*(?:/\.{1,2}(?:[/?]|$)|//|%2e|%2f|%5c|%00|\\\\)") { set $without_cert ""; }
+# accounts need the certificate everywhere; only the password of a link is let through, its user is always "public" (the web client writes "undefined" when it uploads without one)
+if ($http_authorization !~ "^(?:(?:undefined)?$|Basic cHVibGljO[g-v])") { set $without_cert ""; }
+if ($args ~* "(?:^|&)(?:oc-credential|oc-signature|access_token)=") { set $without_cert ""; }
+if ($ssl_client_verify = SUCCESS) { set $without_cert 1; }
+if ($without_cert = "") { return 403; }
+"""
+
+
+def links_snippet(files: dict) -> str:
+    """The same authority as in mtls.conf, which may have been edited by hand."""
+    t = files.get(SNIP + "/mtls.conf", "")
+    t, n = re.subn(r"(?m)^(\s*ssl_verify_client\s+)on;", r"\1optional;", t)
+    t, k = re.subn(r"(?m)^\s*if \(\$ssl_client_verify != SUCCESS\)\s*\{[^}]*\}[^\n]*\n?", "", t)
+    need(n == 1 and k == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
+    return "# Written by SSLProxyAdmin from mtls.conf\n" + t.rstrip("\n") + '\nset $without_cert "";\n' + OPEN
 
 
 def _target(s: str) -> str:
@@ -533,9 +562,17 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     s = [n for n in root.block if n.name == "server"][idx]
     s.put("server_name", *names)
     # client certificate: must be before site-common, nginx does not mind, people do
-    inc = [n for n in s.all("include") if n.args == ["snippets/mtls.conf"]]
-    if d.get("mtls") and not inc:
-        s.add("include", "snippets/mtls.conf", before=["include"])
+    inc = [n for n in s.all("include") if n.args in (["snippets/mtls.conf"], [LINKS])]
+    which = LINKS if d.get("links") else "snippets/mtls.conf"
+    if d.get("mtls") and d.get("links"):
+        t = links_snippet(files)
+        if files.get("/etc/nginx/" + LINKS) != t:
+            out["/etc/nginx/" + LINKS] = t
+    if d.get("mtls") and inc:
+        if inc[0].args != [which]:
+            inc[0].set(which)
+    elif d.get("mtls"):
+        s.add("include", which, before=["include"])
         s.add("ssl_session_cache", f"shared:TLS_{re.sub(r'[^a-z0-9]', '_', slug)}:5m", after=["include"]) if not s.get("ssl_session_cache") else None
     elif not d.get("mtls"):
         for n in inc:

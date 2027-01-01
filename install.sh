@@ -58,7 +58,7 @@ quiet() { # text, command: long work with its last line on the screen
   done
   if wait $p; then if [ -t 1 ]; then printf '\r\033[K'; fi; printf '%s %sdone%s\n' "$t" "$G" "$N"; else printf '\n'; tail -25 "$LOG"; die "$t failed, the whole output is in $LOG"; fi
 }
-cli() { PYTHONPATH=$APP/app PYTHONDONTWRITEBYTECODE=1 python3 -m sslproxyadmin.cli "$@"; }
+cli() { (cd / && PYTHONPATH=$APP/app PYTHONDONTWRITEBYTECODE=1 exec python3 -m sslproxyadmin.cli "$@"); }
 
 [ "$(id -u)" = 0 ] || die "run this as root"
 if [ -n "$UPGRADE" ]; then [ -d $APP/app/sslproxyadmin ] || die "SSLProxyAdmin is not installed yet, run install.sh without parameters"; fi
@@ -156,7 +156,7 @@ chown -R root:root $APP/package.new; chmod -R u=rwX,go=rX $APP/package.new
 rm -rf $APP/package; mv $APP/package.new $APP/package
 cat > /usr/local/sbin/sslproxyadmin <<'U'
 #!/bin/sh
-PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 exec /usr/bin/python3 -m sslproxyadmin.cli "$@"
+PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 exec /usr/bin/python3 -c 'import sys; sys.path[:] = [p for p in sys.path if p]; sys.argv[0] = "sslproxyadmin"; import runpy; runpy.run_module("sslproxyadmin.cli", run_name="__main__", alter_sys=True)' "$@"
 U
 chmod 755 /usr/local/sbin/sslproxyadmin
 echo "version $(PYTHONPATH=$APP/app python3 -Bc 'import sslproxyadmin; print(sslproxyadmin.__version__)')"

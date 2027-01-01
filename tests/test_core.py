@@ -97,6 +97,46 @@ def test_robots_log():
         assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(act="allow")["total"] == 0
 
 
+def test_public_links():
+    """Sites with a client certificate: the paths are tried the way nginx does it, in order, on the decoded address and on the one that was written."""
+    import base64
+    import re
+    from urllib.parse import unquote
+    snip = model.links_snippet({model.SNIP + "/mtls.conf": "ssl_client_certificate /etc/nginx/client-ca/ca.pem;\nssl_verify_client      on;\nssl_verify_depth       1;\nif ($ssl_client_verify != SUCCESS) { return 403; }\n"})
+    assert "ssl_verify_client      optional;" in snip and "!= SUCCESS" not in snip and "ca.pem" in snip
+    rules = re.findall(r'if \((\$\S+) (!?~\*?) "(.*)"\) \{ set \$without_cert (1|"");', snip)
+    assert len(rules) == 10
+
+    def passes(written, auth=""):
+        path = written.partition("?")[0]
+        v, ok = {"$uri": unquote(path), "$request_uri": written, "$http_authorization": auth, "$args": written.partition("?")[2]}, ""
+        for name, op, rx, value in rules:
+            if bool(re.search(rx.replace("\\\\", "\\"), v[name], re.I if "*" in op else 0)) != op.startswith("!"):
+                ok = value
+        return ok == "1"
+    for u in ("/s/AbCdEfGhIjKlMno", "/config.json", "/js/web-app-files-x.mjs", "/dav/public-files/AbCdEfGhIjKlMno/hello%20world..txt", "/remote.php/dav/public-files/AbC/a%25b", "/archiver?public-token=AbC&id=1%241", "/files/link/public/AbC/dir?x=1",
+              "/text-editor/public/AbC/a.txt", "/ocs/v2.php/cloud/capabilities?format=json", "/data/eyJhb.G-c_i"):
+        assert passes(u), u
+    for u in ("/", "/login", "/files", "/files/spaces/personal/admin", "/authelia/", "/authelia/api/firstfactor", "/signin/v1/identifier/_/logon", "/graph/v1.0/me", "/graph/public/AbC", "/dav/files/admin", "/dav/spaces/x", "/remote.php/webdav/", "/dav/public-filesX/a",
+              "/archiver?id=1", "/archiver", "/ocs/v1.php/cloud/users", "/ocs/v2.php/apps/files_sharing/api/v1/shares", "/s/..%2fgraph", "/graph/../s/AbC", "/s/AbC/%2e%2e/%2e%2e/graph", "/s//graph", "/s/AbC%5c..%5cgraph", "/s/", "/config.json/x", "/js/../graph", "/settings", "/.well-known/openid-configuration"):
+        assert not passes(u), u
+    basic = lambda x: "Basic " + base64.b64encode(x.encode()).decode()
+    u = "/archiver?public-token=AbC&id=1"
+    assert passes(u) and all(passes(u, basic("public:" + x)) for x in ("", "a", "secret", "~~~")) and passes(u, "undefined")
+    assert not any(passes(u, x) for x in (basic("admin:secret"), basic("publicx:a"), basic("public"), "Bearer abc", "basic x")) and not passes(u + "&OC-Credential=admin")
+
+    # the switch goes on and off and mtls.conf stays as it is
+    f = fixture()
+    f.setdefault(model.SNIP + "/mtls.conf", "ssl_verify_client on;\nif ($ssl_client_verify != SUCCESS) { return 403; }\n")
+    site, keep = next(x for x in model.sites(f) if x["locations"]), f[model.SNIP + "/mtls.conf"]
+    for mtls, links in ((True, True), (True, False), (True, True), (False, True), (True, False), (False, False)):
+        ch, _ = model.site_save(f, site["id"], {**site, "mtls": mtls, "links": links})
+        f.update({k: v for k, v in ch.items() if v is not None})
+        site = next(x for x in model.sites(f) if x["id"] == site["id"])
+        assert (site["mtls"], site["links"]) == (mtls, mtls and links), (mtls, links)
+    assert f[model.SNIP + "/mtls.conf"] == keep
+
+
 def test_firewall_of_ports():
     t = "*filter\n:INPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT\n-A INPUT -s 192.168.0.0/16 -p tcp --dport 22 -j ACCEPT\nCOMMIT\n"
     f = lambda text, nets, listen="993", v=4: fw.for_port(text, v, "published port mail", "tcp", listen, nets)

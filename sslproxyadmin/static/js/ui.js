@@ -70,9 +70,15 @@ export function Layer({ kind = "modal", title, close, children, foot, width, cls
 let push = () => { }, ask = () => { };
 export const toast = (text, act) => push({ text, act, id: ++uid });
 export const fail = e => { if (!e?.quiet) push({ text: (e?.message || String(e)) + (e?.detail ? "\n" + e.detail : ""), bad: true, id: ++uid }); };
+/** The coloured line at the bottom shows how long it stays; the time stops under the mouse and while something inside has the focus. */
+function Toast({ x, off }) {
+  const ms = x.bad ? 20000 : x.act ? 11000 : 4500, left = useRef(ms), [hold, sh] = useState(false);
+  useEffect(() => { if (hold) return; const at = Date.now(), i = setTimeout(off, left.current); return () => { clearTimeout(i); left.current = Math.max(800, left.current - (Date.now() - at)); }; }, [hold]);
+  return html`<div class=${"toast " + (x.bad ? "bad" : "") + (hold ? " hold" : "")} onMouseEnter=${() => sh(true)} onMouseLeave=${() => sh(false)} onFocusIn=${() => sh(true)} onFocusOut=${() => sh(false)}><${Ico} n=${x.bad ? "circle-alert" : "circle-check"}/><div class="grow">${x.text}</div>${x.act && html`<${Btn} cls="s" icon="undo-2" onClick=${() => { off(); x.act.run(); }}>${x.act.label}</${Btn}>`}<${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${off}/><i class="tl" style=${`animation-duration:${ms}ms`}></i></div>`;
+}
 export function Toasts() {
-  const [l, sl] = useState([]), off = id => sl(o => o.filter(y => y.id !== id)); push = x => { sl(o => [...o.slice(-3), x]); if (!x.bad) setTimeout(() => off(x.id), x.act ? 11000 : 4200); };
-  return html`<div class="toasts" role="status" aria-live="polite">${l.map(x => html`<div key=${x.id} class=${"toast " + (x.bad ? "bad" : "")}><${Ico} n=${x.bad ? "circle-alert" : "circle-check"}/><div class="grow">${x.text}</div>${x.act && html`<${Btn} cls="s" icon="undo-2" onClick=${() => { off(x.id); x.act.run(); }}>${x.act.label}</${Btn}>`}<${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${() => off(x.id)}/></div>`)}</div>`;
+  const [l, sl] = useState([]); push = x => sl(o => [...o.slice(-3), x]);
+  return html`<div class="toasts" role="status" aria-live="polite">${l.map(x => html`<${Toast} key=${x.id} x=${x} off=${() => sl(o => o.filter(y => y.id !== x.id))}/>`)}</div>`;
 }
 const dialog = o => new Promise(r => ask({ ...o, r }));
 /** confirm({title, text, yes, danger}) resolves to true or false. */
