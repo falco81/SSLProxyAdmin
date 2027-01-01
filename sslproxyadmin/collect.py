@@ -138,7 +138,10 @@ class Collector:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
         self.lock = threading.Lock()
-        self.country, self.seen, self.tail = country, {}, {}
+        # versions before 1.4.4 moved in the logs but stored nothing on SQLite 3.34 of AlmaLinux 9: what is still in the logs is read again
+        if not self.db.execute("SELECT 1 FROM hour LIMIT 1").fetchone() and not self.db.execute("SELECT 1 FROM waf LIMIT 1").fetchone():
+            self.db.execute("DELETE FROM pos")
+        self.country, self.seen, self.tail, self.moved = country, {}, {}, {}
         self.cpu = self.net = None
 
     def q(self, sql, *a) -> list[dict]:
@@ -197,12 +200,23 @@ class Collector:
         end = b.rfind(b"\n") + 1
         if not end:
             return []
-        with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO pos VALUES(?,?,?)", (path, st.st_ino, off + end))
+        self.moved[path] = (st.st_ino, off + end)                # stored together with what was read
         return b[:end].decode("utf-8", "replace").splitlines()
 
     def step(self):
         """Reads everything new. Returns WAF events for automatic blocking."""
+        self.moved, tail = {}, dict(self.tail)
+        try:
+            return self._step()
+        except sqlite3.Error:                                   # nothing was stored, the same lines are read next time
+            self.tail = tail
+            raise
+        except Exception:                                       # a line that cannot be read must not stop everything after it
+            with self.lock:
+                self.db.executemany("INSERT OR REPLACE INTO pos VALUES(?,?,?)", [(p, *x) for p, x in self.moved.items()])
+            raise
+
+    def _step(self):
         self.acts = []                                          # (ip, what, program) for automatic blocking
         mins: dict = {}
         dims: dict = {}
@@ -244,21 +258,28 @@ class Collector:
         with self.lock:
             c = self.db
             c.execute("BEGIN")
-            up = ", ".join(f"{x}={x}+excluded.{x}" for x in COLS)
-            for (t, site), d in mins.items():
-                for tab, tt in (("minute", t), ("hour", t // 3600 * 3600)):
-                    c.execute(f"INSERT INTO {tab}(t, site, {', '.join(COLS)}) VALUES({', '.join('?' * (len(COLS) + 2))}) ON CONFLICT DO UPDATE SET {up}", (tt, site, *d.values()))
-            for (h, site, kd, key), (n, bad) in dims.items():
-                s = self.seen.setdefault((h, kd), set())
-                if key not in s and len(s) > 5000:               # a flood of random addresses or paths must not fill the disk
-                    key = "…"
-                s.add(key)
-                c.execute("INSERT INTO dim VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET n=n+excluded.n, bad=bad+excluded.bad", (h, site, kd, key, n, bad))
-            for e in ev:
-                e["cc"] = self.country(e["ip"])
-                c.execute("INSERT INTO waf(t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (e["t"], e["host"].split(":")[0].lower(), e["ip"], e["cc"], e["method"], e["uri"], e["code"], e["score"], int(e["blocked"]), e["uid"], json.dumps(e["rules"], ensure_ascii=False), e["head"]))
-            c.execute("COMMIT")
+            try:
+                up = ", ".join(f"{x}={x}+excluded.{x}" for x in COLS)
+                for (t, site), d in mins.items():
+                    for tab, tt in (("minute", t), ("hour", t // 3600 * 3600)):
+                        c.execute(f"INSERT INTO {tab}(t, site, {', '.join(COLS)}) VALUES({', '.join('?' * (len(COLS) + 2))}) ON CONFLICT(t, site) DO UPDATE SET {up}", (tt, site, *d.values()))
+                for (h, site, kd, key), (n, bad) in dims.items():
+                    s = self.seen.setdefault((h, kd), set())
+                    if key not in s and len(s) > 5000:               # a flood of random addresses or paths must not fill the disk
+                        key = "…"
+                    s.add(key)
+                    c.execute("INSERT INTO dim VALUES(?,?,?,?,?,?) ON CONFLICT(t, kind, site, k) DO UPDATE SET n=n+excluded.n, bad=bad+excluded.bad", (h, site, kd, key, n, bad))
+                for e in ev:
+                    e["cc"] = self.country(e["ip"])
+                    c.execute("INSERT INTO waf(t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (e["t"], e["host"].split(":")[0].lower(), e["ip"], e["cc"], e["method"], e["uri"], e["code"], e["score"], int(e["blocked"]), e["uid"], json.dumps(e["rules"], ensure_ascii=False), e["head"]))
+                for path, (inode, off) in self.moved.items():
+                    c.execute("INSERT OR REPLACE INTO pos VALUES(?,?,?)", (path, inode, off))
+                c.execute("COMMIT")
+            except BaseException:
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
+                raise
         return ev
 
     def prune(self, days: int = 30):

@@ -1,4 +1,14 @@
 {
+  "1.4.4": {
+    "en": [
+      "Events of the WAF, statistics and automatic blocking work on AlmaLinux 9. Its older SQLite refused to store them, so pages stayed empty. What is still in the logs is read again after the update.",
+      "An error while storing them no longer stops everything that follows."
+    ],
+    "cs": [
+      "Události WAF, statistiky a automatické blokování fungují i na AlmaLinuxu 9. Jeho starší SQLite je odmítal uložit, takže stránky zůstávaly prázdné. Co je ještě v záznamech, se po aktualizaci načte znovu.",
+      "Chyba při ukládání už nezastaví všechno další."
+    ]
+  },
   "1.4.3": {
     "en": [
       "Server, Network warns when the gateway does not belong to the changed address and its network, or is the address of the server itself. The warning is also in the question before the change."

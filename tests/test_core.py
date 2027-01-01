@@ -139,6 +139,48 @@ def test_shield():
     assert n == 1 and skip == 1 and "(?i)/setup/apply\\x2ecgi" in t
 
 
+def test_collector():
+    """Requests and events of the WAF reach the database, also with SQLite 3.34 of AlmaLinux 9."""
+    import re
+    import sqlite3
+    import tempfile
+    import time
+    src = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(ROOT, "sslproxyadmin", "*.py")))
+    assert not re.search(r"ON CONFLICT DO UPDATE|\bRETURNING\b", src), "SQLite 3.34 does not know it"
+    with tempfile.TemporaryDirectory() as d:
+        old = collect.LOGS, collect.AUDIT
+        collect.LOGS, collect.AUDIT = d, d + "/audit"
+        try:
+            now = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime())
+            line = f'192.0.2.7 [CZ] - - [{now}] "GET /config.json HTTP/2.0" 403 548 "-" "Mozilla" TLSv1.3 rt=0.001 up=- us=- sh=\n'
+            audit = f'---Ab1---A--\n[{now}] 1.2 192.0.2.7 1 192.0.2.1 443\n---Ab1---B--\nGET /config.json HTTP/2.0\nhost: oc.example.com\n\n---Ab1---H--\nModSecurity: Access denied with code 403 (phase 2). [id "949110"] [msg "Inbound Anomaly Score Exceeded (Total Score: 5)"]\n\n---Ab1---Z--\n'
+            with open(d + "/oc.example.com.log", "w") as f:
+                f.write(line * 2)
+            with open(d + "/audit", "w") as f:
+                f.write(audit)
+            c = collect.Collector(d + "/s.db")
+            c.db.execute("ALTER TABLE waf RENAME TO away")       # an error in the middle must lose nothing
+            try:
+                c.step()
+                raise AssertionError("the error was hidden")
+            except sqlite3.Error:
+                pass
+            assert not c.db.in_transaction and not c.q("SELECT * FROM pos") and not c.q("SELECT * FROM minute")
+            c.db.execute("ALTER TABLE away RENAME TO waf")
+            assert len(c.step()) == 1 and c.step() == []
+            with open(d + "/oc.example.com.log", "a") as f:
+                f.write(line)
+            c.step()
+            assert c.q("SELECT SUM(total) n FROM hour")[0]["n"] == 3 and c.events()["total"] == 1 and c.stats(24)["total"]["waf"] == 3
+            c.db.execute("DELETE FROM hour")
+            c.db.execute("DELETE FROM waf")                      # a database that an older version left empty
+            c = collect.Collector(d + "/s.db")
+            assert len(c.step()) == 1
+            c.db.close()
+        finally:
+            collect.LOGS, collect.AUDIT = old
+
+
 def test_firewall():
     t = "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp --syn --dport 443 -j ACCEPT\n-A INPUT -s 10.0.0.0/8 -p tcp --syn --dport 22 -j ACCEPT\nCOMMIT\n"
     r = fw.read(t)
