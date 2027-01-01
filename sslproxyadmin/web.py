@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets
+from . import __version__, agent, balance, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets, transfer
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -272,6 +272,16 @@ def audit_list(r, d):
     with connect() as c:
         q = f"%{r.q.get('q', '')}%"
         return {"audit": rows(c, "SELECT at,user,ip,action,detail FROM audit WHERE user LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ? ORDER BY id DESC LIMIT 2000", q, q, q, q)}
+
+
+@route("GET", "/access", "admin")
+def access(r, d):
+    """From where the administration can be opened, who signed in and who was refused."""
+    f = files()["files"]
+    s = next((s for s in model.sites(f) if s["admin"]), None)
+    with connect() as c:
+        log = rows(c, "SELECT at,user,ip,action FROM audit WHERE action IN ('login','login.failed') ORDER BY id DESC LIMIT 200")
+    return {"ip": r.ip, "names": s["names"] if s else [], "admin": model.geo_read(f)["admin"], "signed": log, **agent.call("admin_refused")}
 
 
 @route("POST", "/users", "admin", sudo=True)
@@ -993,6 +1003,13 @@ def rb_erase(d, by, ip):
     return {"ok": True}
 
 
+def export_package(d, by, ip, step):
+    logs = None if d.get("logs") in (None, "") else max(0, min(3650, int(d["logs"])))
+    r = transfer.export(step, str(d.get("password") or ""), logs, bool(d.get("safe")))
+    remote.audit(by, ip, "transfer.export", r["name"] + (", without secrets" if d.get("safe") else ""))
+    return r
+
+
 RB = {
     "erase": rb_erase,
     "settings": rb_settings, "target": rb_target, "switch": rb_switch, "remove": rb_remove, "test": rb_test, "key": rb_key, "keytext": rb_key_text, "hostkey": rb_hostkey, "cert": rb_cert, "forget": rb_forget,
@@ -1004,11 +1021,15 @@ RB = {
     "verify": lambda d, by, ip: remote.start("verify", lambda step: remote.verify(step, str(d.get("id") or ""), str(d.get("name") or ""), by, ip)),
     "download": lambda d, by, ip: remote.start("fetch" if d.get("id") else "download", lambda step: remote.offer(step, str(d.get("id") or ""), str(d.get("name") or ""))),
     "inspect": lambda d, by, ip: remote.start("inspect", lambda step: remote.inspect(step, str(d.get("id") or ""), str(d.get("name") or ""), str(d.get("upload") or ""), str(d.get("password") or ""))),
+    "export": lambda d, by, ip: remote.start("export", lambda step: export_package(d, by, ip, step)),
+    "contents": lambda d, by, ip: transfer.contents(str(d["staged"])),
+    "preview": lambda d, by, ip: transfer.preview(str(d["staged"]), list(d["items"]), bool(d.get("exact")), ip),
+    "import": lambda d, by, ip: remote.start("import", lambda step: transfer.bring(step, str(d["staged"]), list(d["items"]), bool(d.get("exact")), by, ip)),
     "restore": lambda d, by, ip: remote.start("restore", lambda step: remote.restore(step, str(d["staged"]), list(d["parts"]), by, ip)),
 }
 
 # what lets data out of the server or replaces it asks for the password again
-RB_SUDO = {"target", "download", "keytext", "restore"}
+RB_SUDO = {"target", "download", "keytext", "restore", "export", "import"}
 
 
 @route("POST", "/rbackup/{act}", "admin")

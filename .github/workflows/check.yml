@@ -16,6 +16,7 @@ jobs:
       - run: python tests/test_core.py
       - run: python tests/test_release.py
       - run: python tests/test_remote.py
+      - run: python tests/test_transfer.py
       - run: python tests/test_plan.py
       - run: python tests/test_backend.py
       - run: python tests/test_mikrotik.py

@@ -1,4 +1,18 @@
 {
+  "1.15.0": {
+    "en": [
+      "Settings have Export and import: one locked file with the whole configuration and logs, and a wizard that shows what differs and takes only what you choose, for example one site.",
+      "A package can be made without private keys and passwords for sending to somebody else. tools/package.py opens it and locks it again after changes; the import then offers exactly the changed things.",
+      "Settings have a new part Access: networks that can open the administration, sign-ins and refused visitors. The card of the administration among sites leads there.",
+      "Settings of MikroTik are restored from a backup too."
+    ],
+    "cs": [
+      "V Nastavení je Export a import: jeden zamčený soubor s celou konfigurací a logy a průvodce, který ukáže rozdíly a vezme jen to, co vybereš, třeba jediný web.",
+      "Balíček jde vytvořit bez soukromých klíčů a hesel pro poslání někomu jinému. Nástroj tools/package.py ho otevře a po úpravách zase zamkne; import pak nabídne právě změněné věci.",
+      "V Nastavení je nová část Přístup: sítě, ze kterých jde otevřít správa, přihlášení a odmítnutí návštěvníci. Vede tam i karta správy mezi weby.",
+      "Ze zálohy se obnoví i nastavení MikroTiku."
+    ]
+  },
   "1.14.1": {
     "en": [
       "Nothing shows through between the pinned title and the tabs while a page scrolls, and the tabs stay in place. The bar of the firewall on trial no longer covers the title of a page."

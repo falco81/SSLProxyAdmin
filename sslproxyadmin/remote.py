@@ -37,7 +37,7 @@ JOB: dict = {"running": False}
 STAGED: dict[str, dict] = {}
 PARTS = ("app", "nginx", "certs")
 PACKAGE = os.environ.get("SPA_PACKAGE", "/opt/sslproxyadmin/package")    # left there by install.sh
-EXTRA = re.compile(r"system\.txt|package/sslproxyadmin-\d+\.\d+\.\d+\.tar\.gz")
+EXTRA = re.compile(r"system\.txt|CHANGES\.md|package/sslproxyadmin-\d+\.\d+\.\d+\.tar\.gz")
 
 
 class RemoteError(ValueError):
@@ -165,8 +165,8 @@ def tables(db) -> dict[str, list[str]]:
     return {r["name"]: [c["name"] for c in rows(db, f"PRAGMA table_info(`{r['name']}`)")] for r in rows(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'sessions' ORDER BY name")}
 
 
-def dump(path: str) -> dict[str, int]:
-    """All tables as lines of JSON, read in one transaction."""
+def dump(path: str, safe: bool = False) -> dict[str, int]:
+    """All tables as lines of JSON, read in one transaction. With `safe` without passwords and places of backups."""
     counts: dict = {}
     with connect() as db, gzip.open(path, "wt", encoding="utf-8", compresslevel=6) as f:
         db.execute("BEGIN")
@@ -174,6 +174,10 @@ def dump(path: str) -> dict[str, int]:
             f.write(json.dumps({"table": name, "columns": cols}) + "\n")
             n = 0
             for row in db.execute(f"SELECT {', '.join(f'`{x}`' for x in cols)} FROM `{name}`"):
+                if safe and name == "settings" and str(row[cols.index("k")]).startswith("rbackup"):
+                    continue
+                if safe and name == "users":
+                    row = ["" if c in ("password", "totp") else v for c, v in zip(cols, row)]
                 f.write(json.dumps([{"b": base64.b64encode(v).decode()} if isinstance(v, bytes) else v for v in row], ensure_ascii=False, separators=(",", ":")) + "\n")
                 n += 1
             counts[name] = n
@@ -212,28 +216,58 @@ def counts_now() -> dict:
     return {"sites": sum(not x["admin"] for x in model.sites(f)), "ports": len(balance.ports(f)), "groups": len(balance.pools(f)), "users": users}
 
 
-def build(d: str, s: dict, step=lambda *_: None) -> dict:
-    """Creates the locked file with its two companions in the folder `d`."""
+PRIVATE = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY")
+HIDE = re.compile(r"(?im)^(\s*[\w.-]*(?:password|passwd|psk|secret|token|licensekey|private-key)[\w.-]*\s*[=:]\s*).+$")
+
+
+def without_secrets(path: str, kind: str, data: bytes) -> bytes | None:
+    """The content for a package that somebody else will see; None when the file has to stay here."""
+    if kind == "certs" and not path.endswith((".pem", ".crt", ".cer")) or PRIVATE.search(data) or re.search(r"htpasswd|\.(key|p12|pfx)$|^/etc/(acme-agent/|GeoIP\.conf)", path):
+        return None
+    if path == agent.CONFIG:
+        c = json.loads(data)
+        c.pop("secret", None)
+        if isinstance(c.get("mikrotik"), dict):
+            c["mikrotik"].pop("password", None)
+        return json.dumps(c, indent=1).encode()
+    if kind == "system":
+        return HIDE.sub(r"\1(left out)", data.decode("utf-8", "replace")).encode()
+    return data
+
+
+def build(d: str, s: dict, step=lambda *_: None, logs: int | None = None, safe: bool = False, name: str = "") -> dict:
+    """Creates the locked file with its two companions in the folder `d`. `logs`: days of logs, 0 for all, None without them."""
     pw = password(s)
     step("collect")
-    found, counts = agent.call("backup_files", log=s["log"], system=True), counts_now()
+    found, counts = agent.call("backup_files", log=s["log"], system=True, **({} if logs is None else {"logs": logs})), counts_now()
     space(2 * os.path.getsize(store.DB) + 3 * sum(f["size"] for f in found["files"]))
     now = datetime.now()
-    base = f"sslproxyadmin-{HOST}-{now:%Y%m%d-%H%M%S}"
+    base = f"sslproxyadmin-{name}{HOST}-{now:%Y%m%d-%H%M%S}"
     in_tar, plain, out = base + "/", d + "/plain.tar.gz", f"{d}/{base}.tar.gz.enc"
     step("database")
-    count = dump(d + "/database.jsonl.gz")
+    count = dump(d + "/database.jsonl.gz", safe)
     step("files")
     files = []
     with tarfile.open(plain, "w:gz", compresslevel=6) as t:
         def add(path, name):
             t.add(path, in_tar + name, recursive=False, filter=lambda i: (setattr(i, "mode", 0o600), setattr(i, "uname", "root"), setattr(i, "gname", "root"), setattr(i, "uid", 0), setattr(i, "gid", 0), i)[-1])
         for f in found["files"]:
+            if safe and f["path"].startswith(agent.HIST + "/"):  # old versions can hold what was removed here
+                continue
             pos = 0
             with open(d + "/file", "wb") as o:
                 while chunk := base64.b64decode(agent.call("backup_read", path=f["path"], pos=pos)["data"]):
                     o.write(chunk)
                     pos += len(chunk)
+            if safe and f["kind"] != "log" and f["path"] != agent.STATS:
+                with open(d + "/file", "rb") as o:
+                    data = without_secrets(f["path"], f["kind"], o.read())
+                if data is None:
+                    found["skipped"].append(f["path"])
+                    continue
+                pos = len(data)
+                with open(d + "/file", "wb") as o:
+                    o.write(data)
             files.append({**f, "size": pos, "sha": sha_file(d + "/file")})
             add(d + "/file", "files" + f["path"])
         extra = {}
@@ -241,21 +275,25 @@ def build(d: str, s: dict, step=lambda *_: None) -> dict:
             o.write(found["system"])
         extra["system.txt"] = sha_file(d + "/file")
         add(d + "/file", "system.txt")
-        if pack_application(d + "/file"):
+        if not safe and pack_application(d + "/file"):
             name = "package/" + package_name(__version__)
             extra[name] = sha_file(d + "/file")
             add(d + "/file", name)
         targets.read_key()                                       # creates the key when nothing has needed it yet
         add(d + "/database.jsonl.gz", "database.jsonl.gz")
-        add(targets.KEY_FILE, "secret.key")
+        key = targets.KEY_FILE
+        if safe:
+            key = d + "/no.key"
+            targets.write_secret(key, secrets.token_hex(32) + "\n")
+        add(key, "secret.key")
         m = {"format": 1, "app": "sslproxyadmin", "version": __version__, "host": socket.gethostname(), "created": now.astimezone().isoformat(timespec="seconds"), "counts": counts,
-             "database": {"sha": sha_file(d + "/database.jsonl.gz"), "rows": count}, "key_sha": sha_file(targets.KEY_FILE), "files": files, "skipped": found["skipped"], "links": found["links"], "extra": extra, "site": site_name()}
+             "database": {"sha": sha_file(d + "/database.jsonl.gz"), "rows": count}, "key_sha": sha_file(key), "files": files, "skipped": found["skipped"], "links": found["links"], "extra": extra, "site": site_name(), **({"safe": True} if safe else {})}
         guide = restore_md(m, base + ".tar.gz.enc")
         for name, text in (("manifest.json", json.dumps(m, indent=1, ensure_ascii=False)), ("RESTORE.md", guide)):
             with open(d + "/file", "w") as o:
                 o.write(text)
             add(d + "/file", name)
-    for x in ("/file", "/database.jsonl.gz"):
+    for x in ("/file", "/database.jsonl.gz", *(["/no.key"] if safe else [])):
         os.unlink(d + x)
     step("lock")
     lock(plain, out, pw)
@@ -544,7 +582,7 @@ def check_db(d: str, man: dict, count: bool = True) -> dict:
         r = dict(zip(cols, row))
         if len(row) != len(cols):
             raise RemoteError("the backup is damaged")
-        if table == "users" and r["role"] == "admin" and r["active"]:
+        if table == "users" and r["role"] == "admin" and r["active"] and r.get("password", "-"):
             admin += 1
         for x in re.findall(r"spa1\.[A-Za-z0-9_=-]+", r["v"]) if table == "settings" and r["k"].startswith("rbackup") else []:
             sealed_n += 1
@@ -772,7 +810,7 @@ def _inspect(step, sid: str, tid: str, name: str, pw: str) -> dict:
     os.unlink(d + "/plain")
     c = check_db(d + "/x", man)
     STAGED[sid] |= {"man": man, "name": name, "at": time.time()}
-    return {"id": sid, "name": name, "admin": bool(c["admin"]), "opens": c["opens"], "skipped": man.get("skipped", []), "newer": number(man["version"]) > number(__version__), "log": any(f["path"] == agent.STATS for f in man["files"]), **{k: man[k] for k in ("version", "host", "created", "counts")},
+    return {"id": sid, "name": name, "admin": bool(c["admin"]), "opens": c["opens"], "safe": bool(man.get("safe")), "skipped": man.get("skipped", []), "newer": number(man["version"]) > number(__version__), "log": any(f["path"] == agent.STATS for f in man["files"]), **{k: man[k] for k in ("version", "host", "created", "counts")},
             "files": {k: sum(f["kind"] == k for f in man["files"]) for k in ("nginx", "certs", "app", "system")}}
 
 
@@ -906,7 +944,7 @@ def restore(step, sid: str, parts: list[str], by: str, ip: str = "") -> dict:
 # ------------------------------------------------------------------------- jobs
 
 STEPS = {"backup": ["collect", "database", "files", "lock", "send"], "download": ["collect", "database", "files", "lock"], "verify": ["fetch", "open", "check", "nginx"], "fetch": ["fetch"],
-         "inspect": ["fetch", "open", "check"], "restore": ["before", "restore", "load"]}
+         "inspect": ["fetch", "open", "check"], "export": ["collect", "database", "files", "lock"], "import": ["before", "restore", "load"], "restore": ["before", "restore", "load"]}
 
 
 def start(kind: str, fn) -> dict:

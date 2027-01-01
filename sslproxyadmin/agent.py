@@ -488,7 +488,7 @@ def op_log(a):
     kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
     if kind == "access":
         site, st, after, pages = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0), bool(a.get("pages"))
-        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log")]
+        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log", "sslproxyadmin-refused.log")]
         names = sorted(os.path.basename(p)[:-4] for p in paths)
         if site:
             need(site in names, "there is no such log")
@@ -1600,7 +1600,28 @@ def backup_kind(p: str) -> str:
         return "" if p.startswith(model.ETC + "/modules/") or re.search(r"\.so(\.|$)", p) else "nginx"
     if p in (STATS, CONFIG) or re.fullmatch(re.escape(HIST) + r"/[\d-]{10,40}\.json", p):
         return "app"
+    if p == JOURNAL or LOGS.fullmatch(p):
+        return "log"
     return "system" if any(x.fullmatch(p) for x in SYSTEM) else ""
+
+
+# logs go only into exported packages, never back
+LOGS = re.compile(r"/var/log/(nginx/.+|(messages|secure|cron|firewalld|dnf(\.\w+)?\.log|hawkey\.log|audit/audit\.log|sslproxyadmin[\w-]*\.log)([-.][\w.-]+)?)")
+JOURNAL = STATE + "/journal.txt"
+
+
+def log_files(days: int) -> set:
+    """Logs of nginx, the WAF and the system. With `days` only files written since then."""
+    out = set()
+    for top in ("/var/log", "/var/log/audit"):
+        with contextlib.suppress(OSError):
+            out |= {os.path.join(top, n) for n in os.listdir(top)}
+    for d, _, names in os.walk("/var/log/nginx"):
+        out |= {os.path.join(d, n) for n in names}
+    out = {p for p in out if LOGS.fullmatch(p) and os.path.isfile(p) and not os.path.islink(p) and (not days or time.time() - os.path.getmtime(p) < days * 86400)}
+    with os.fdopen(os.open(JOURNAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f, contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["journalctl", "--no-pager", "-o", "short-iso", "-n", "300000", "--since", f"-{days or 90}d"], stdout=f, stderr=subprocess.DEVNULL, timeout=240, check=False)
+    return out | {JOURNAL}
 
 
 def is_program(p: str) -> bool:
@@ -1628,9 +1649,13 @@ def op_backup_files(a):
         need(shutil.disk_usage(STATE).free > 2 * os.path.getsize(STATS) + (100 << 20), "there is not enough free space on this server")
         COL.save(COPY)
         paths.add(STATS)
+    if "logs" in a:
+        paths |= log_files(int(a["logs"]))
     out, skipped, links = [], [], []
     for p in sorted(paths):
         kind = backup_kind(p)
+        if kind == "log" and "logs" not in a:
+            continue
         try:
             if kind in ("nginx", "certs") and os.path.islink(p):     # the target is stored under its own name, or listed as missing
                 links.append([p, os.readlink(p)])
@@ -1673,12 +1698,12 @@ def system_info() -> str:
 def op_backup_read(a):
     p = str(a["path"])
     kind = backup_kind(p)
-    need(kind and not (kind in ("nginx", "certs") and os.path.islink(p)), "this file does not belong to a backup")
+    need(kind and os.path.realpath(p) == p if kind == "log" else kind and not (kind in ("nginx", "certs") and os.path.islink(p)), "this file does not belong to a backup")
     with open(COPY if p == STATS else p, "rb") as f:
         f.seek(int(a.get("pos", 0)))
         b = f.read(4 << 20)
-    if p == STATS and not b:
-        os.unlink(COPY)
+    if p in (STATS, JOURNAL) and not b:
+        os.unlink(COPY if p == STATS else JOURNAL)
     return {"data": base64.b64encode(b).decode()}
 
 
@@ -1711,9 +1736,19 @@ def sha_file(p: str) -> str:
     return h.hexdigest()
 
 
+def op_restore_compare(a):
+    """Which files of a package differ from the ones here: {path: same, changed, new}."""
+    out = {}
+    for p, want in a["files"].items():
+        need(backup_kind(p) in RESTORED, "this file does not belong to a backup")
+        out[p] = "new" if not os.path.isfile(p) else "same" if sha_file(p) == want else "changed"
+    return {"files": out}
+
+
 def op_restore_apply(a):
     """Replaces files as one step: nginx tries them on a copy, then they are written and loaded. When nginx refuses them, the old files come back.
-    With dry=True it only tries whether nginx accepts the whole configuration."""
+    With dry=True it only tries whether nginx accepts the whole configuration.
+    With partial=True files that are not in the package stay, except the ones listed in `gone`."""
     with restore_lock:
         try:
             return _restore(a)
@@ -1756,7 +1791,13 @@ def _restore(a) -> dict:
                     cur = f.read()
             if cur != data:
                 todo[p], before[p] = data, cur
-        if any(backup_kind(p) == "nginx" for p in web):          # a site that is not in the backup would stay published
+        if a.get("partial"):
+            here = nginx_files()
+            for p in a.get("gone") or []:
+                need(isinstance(p, str) and EDITABLE.fullmatch(p) and p != model.ADMIN, f"{p} cannot be edited here")
+                if p in here and p not in files and not os.path.islink(p):
+                    todo[p], before[p] = None, here[p].encode()
+        elif any(backup_kind(p) == "nginx" for p in web):        # a site that is not in the backup would stay published
             for p, t in nginx_files().items():
                 if p not in files and p != model.ADMIN and not os.path.islink(p):
                     todo[p], before[p] = None, t.encode()
@@ -1810,6 +1851,10 @@ def _restore(a) -> dict:
                         config(plans={k: {**plan.clean(k, x), **({"since": int(time.time())} if k in ("crs", "stack") else {})} for k, x in d["plans"].items()})
                 if isinstance(d.get("keep_days"), int):
                     config(keep_days=d["keep_days"])
+                if isinstance(d.get("mikrotik"), dict):
+                    with contextlib.suppress(mikrotik.RouterError, TypeError, ValueError, AttributeError):
+                        m = mikrotik.settings(d["mikrotik"])
+                        op_mikrotik_set({**m, "mode": m["mode"] if m["password"] or m["mode"] != "on" else "off"})
             elif p == STATS:
                 COL.load(staged(p))
             elif backup_kind(p) == "app":
@@ -1817,8 +1862,20 @@ def _restore(a) -> dict:
         hist = {p for p in todo if EDITABLE.fullmatch(p)}
         if hist:
             s = lambda b: None if b is None else b.decode("utf-8", "replace")
-            remember({p: s(before[p]) for p in hist}, {p: s(todo[p]) for p in hist}, str(a.get("user", ""))[:80], "restored from a backup")
+            remember({p: s(before[p]) for p in hist}, {p: s(todo[p]) for p in hist}, str(a.get("user", ""))[:80], "imported from a package" if a.get("partial") else "restored from a backup")
         return {"changed": sorted([*todo, *[p for p in files if backup_kind(p) == "app"]])}
+
+
+def op_admin_refused(_):
+    """Who was refused by the administration: addresses with the number of attempts."""
+    by: dict = {}
+    for r in tail_lines("/var/log/nginx/sslproxyadmin-refused.log", collect.parse_access, 5000):
+        if r:
+            x = by.setdefault(r["ip"], {"ip": r["ip"], "cc": r["cc"], "n": 0, "t": 0, "ua": ""})
+            x["n"] += 1
+            if r["t"] >= x["t"]:
+                x.update(t=r["t"], ua=r.get("ua", "")[:200])
+    return {"refused": sorted(by.values(), key=lambda x: -x["t"])[:200]}
 
 
 def op_folder(a):

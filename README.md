@@ -75,9 +75,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.14.1.tar.gz
-tar xzf sslproxyadmin-1.14.1.tar.gz
-bash sslproxyadmin-1.14.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.15.0.tar.gz
+tar xzf sslproxyadmin-1.15.0.tar.gz
+bash sslproxyadmin-1.15.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -108,6 +108,26 @@ Settings, accounts, statistics and the configuration of nginx stay.
 | looking for updates of the system, nginx and the WAF | every 12 hours | 6 or 12 hours, day, week, off |
 
 Modules of nginx are built on the server, which takes several minutes and ends with a restart of nginx. It happens only when something newer exists, and the previous state comes back when nginx does not start. A `crs-setup.conf` edited by hand stays. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
+
+## Export and import
+
+**Settings, Export and import** makes one file with everything: sites, ports, WAF, countries, certificates, accounts, settings, history and logs. It is locked with a password that you choose and that is not stored anywhere.
+
+An import first shows what is in the package and how it differs from this server. Choose everything or only some things, for example one site. Files that the chosen things need are added. nginx tries the result before it is used and the state before the import is saved. The network, the firewall and SSH are in the package only for reading.
+
+With **For sending to somebody else** the package has no private keys and passwords. Names, addresses and logs stay in it. Whoever gets it can change it with a tool from this repository:
+
+```bash
+tools/package.py open FILE FOLDER
+```
+
+```bash
+tools/package.py pack FOLDER NEW_FILE --notes CHANGES.md
+```
+
+The import then offers exactly what was changed, shows the notes and warns when the server has changed in the meantime.
+
+**Settings, Access** shows from which networks the administration can be opened, who signed in and who was refused.
 
 ## Time
 
@@ -164,7 +184,7 @@ sslproxyadmin passwd admin
 
 ## Development
 
-The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py`, `tests/test_remote.py`, `tests/test_plan.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
+The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py`, `tests/test_remote.py`, `tests/test_transfer.py`, `tests/test_plan.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
 
 A release is made by raising the version in `sslproxyadmin/__init__.py`, describing it in `tools/changes.json` and running `python3 tools/release.py build --key FILE`. The private key never belongs to the repository; the tool refuses a key inside it, and `tools/release.py check` and the checks on GitHub look for private keys in all files and packages.
 

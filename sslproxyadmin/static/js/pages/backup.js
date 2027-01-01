@@ -90,7 +90,7 @@ export function Backups() {
     ${layer?.k === "guide" && html`<${Guide} close=${shut}/>`}`; }}</${State}>`;
 }
 
-function Progress({ j }) {
+export function Progress({ j }) {
   const up = j.step === "upload", k = Math.min(Math.floor(j.n) + 1, j.of);
   return html`<div class="stack-s" role="status"><div class="row"><b class="grow">${(STEP()[j.step] || t("Working")).replace("{x}", j.what || "")}</b>${!up && html`<span class="dim">${t("Step {a} of {b}", { a: k, b: j.of })}</span>`}</div><div class="going-bar"><i style=${`width:${Math.max(6, Math.round(100 * (up ? j.n : (j.n + .5) / j.of)))}%`}></i></div></div>`;
 }
