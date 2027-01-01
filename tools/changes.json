@@ -1,4 +1,18 @@
 {
+  "1.1.1": {
+    "en": [
+      "Fixed: the tab Traps on the page Robots and AI stayed empty and nothing in the menu could be opened after it.",
+      "An error of one page does not stop the rest of the application any more.",
+      "Download of the country database and own Diffie-Hellman parameters show their progress in place, they do not jump to the page Server.",
+      "An installed version is not announced as new any more."
+    ],
+    "cs": [
+      "Opraveno: karta Pasti na stránce Roboti a AI zůstala prázdná a pak nešlo v menu nic otevřít.",
+      "Chyba jedné stránky už nezastaví zbytek aplikace.",
+      "Stažení databáze zemí a vlastní parametry Diffie-Hellman ukazují průběh na místě, nepřeskakují na stránku Server.",
+      "Nainstalovaná verze se už neohlašuje jako nová."
+    ]
+  },
   "1.1.0": {
     "en": [
       "Live updates from GitHub: Settings, Application offers new versions with their changes, any of them can be installed there.",

@@ -226,6 +226,7 @@ export const CS = {
   "Password": "Heslo",
   "Sign in": "Přihlásit",
   "Try again": "Zkusit znovu",
+  "This page could not be shown": "Tuto stránku se nepodařilo zobrazit",
   "Loading": "Načítá se",
   "Close": "Zavřít",
   "Enter your password again": "Zadejte znovu heslo",

@@ -225,7 +225,7 @@ def login(r, d):
 
 
 def public(u):
-    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": setting("update.new") if u["role"] == "admin" else ""}
+    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else ""}
 
 
 @route("POST", "/logout")
@@ -837,6 +837,12 @@ proxy("POST", "/backups/restore", "backup_restore", "admin", True, ("name", "dat
 
 # ------------------------------------------------- updates of this application
 
+def new_version():
+    """The newest version found by the last check, empty once it is installed."""
+    v = setting("update.new")
+    return v if v and release.number(v) > release.number(__version__) else ""
+
+
 def update_url():
     return setting("update.url") or release.DEFAULT_URL
 
@@ -874,8 +880,6 @@ def watch_releases():
     while True:
         time.sleep(600)
         with contextlib.suppress(Exception):
-            if setting("update.new") and release.number(setting("update.new")) <= release.number(__version__):
-                setting("update.new", "")
             if setting("update.auto") != "0" and time.time() - int(setting("update.at") or 0) > 86400:
                 setting("update.at", str(int(time.time())))
                 v = release.available(update_url())

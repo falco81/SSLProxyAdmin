@@ -1,8 +1,8 @@
-import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo } from "../vendor/preact-htm.js";
+import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary } from "../vendor/preact-htm.js";
 import { ICONS } from "./icons.js";
 import { t, te, nf, dt, land } from "./i18n.js";
 import { api, set, S } from "./state.js";
-export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo };
+export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary };
 export const Ico = ({ n, cls = "" }) => html`<svg class=${"ico " + cls} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[n] || "" }}></svg>`;
 export const Btn = ({ kind = "", icon, children, label, cls = "", type = "button", busy, ...p }) => html`<button type=${type} class=${`btn ${kind} ${cls} ${busy ? "spin" : ""}`} title=${label} aria-label=${label} disabled=${busy || p.disabled} ...${p}>${(icon || busy) && html`<${Ico} n=${busy ? "refresh-cw" : icon}/>`}${children}</button>`;
 export const A = ({ href, kind = "", icon, children, cls = "", ...p }) => html`<a href=${href} class=${`btn ${kind} ${cls}`} ...${p}>${icon && html`<${Ico} n=${icon}/>`}${children}</a>`;

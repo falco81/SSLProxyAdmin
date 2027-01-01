@@ -1,4 +1,4 @@
-import { html, render, useState, useEffect, useMemo, useRef, Ico, Btn, Layer, Toasts, Dialogs, askPassword, toast, fail, Load, Empty, A, Field, In } from "./ui.js";
+import { html, render, useState, useEffect, useMemo, useRef, useErrorBoundary, Ico, Btn, Layer, Toasts, Dialogs, askPassword, toast, fail, Load, Empty, A, Field, In } from "./ui.js";
 import { S, set, subscribe, api, loc, go, can, setTheme, onSudo, refresh } from "./state.js";
 import { t, lang, setLang, nf } from "./i18n.js";
 import { World } from "./map.js";
@@ -20,6 +20,11 @@ const PAGES = { sites: Sites, waf: Waf, geoip: GeoIP, blocked: Blocked, limits: 
 function Page() {
   const { p, q } = loc(); if (!p.length) return html`<${Overview}/>`; if (p[0] === "sites" && p[1]) return html`<${Site} key=${p[1]} id=${p[1]}/>`; const X = PAGES[p[0]];
   return X ? html`<${X} q=${q}/>` : html`<${Empty}><h1>${t("This page does not exist")}</h1><${A} href="/">${t("Overview")}</${A}></${Empty}>`;
+}
+/** An error of one page is shown in its place, the menu keeps working and another page or tab opens normally. */
+function Safe() {
+  const [e, reset] = useErrorBoundary(x => console.error(x)), at = location.pathname + location.search; useEffect(() => { e && reset(); }, [at]);
+  return e ? html`<${Empty}><h1>${t("This page could not be shown")}</h1><p class="mono small any">${String(e.message || e)}</p><${Btn} onClick=${reset}>${t("Try again")}</${Btn}></${Empty}>` : html`<${Page}/>`;
 }
 function Side() {
   const { p } = loc(), at = "/" + (p[0] || ""), o = S.over, n = { "/blocked": o?.blocked, "/system": (o?.updates?.packages?.filter(x => x.security).length || 0) + Object.values(o?.updates?.stack || {}).filter(x => x.new && x.new !== x.have).length };
@@ -52,6 +57,6 @@ function App() {
   useEffect(() => { const h = document.querySelector("h1")?.textContent; document.title = (h && h !== "SSLProxyAdmin" ? h + " – " : "") + "SSLProxyAdmin"; });
   if (S.me === false) return html`<${Load}/>`; if (S.me === undefined) return html`<div class="empty"><p>${S.err}</p><${Btn} onClick=${() => location.reload()}>${t("Try again")}</${Btn}></div>`;
   if (!S.me) return html`<${Login}/><${Toasts}/>`;
-  return html`<div class="shell"><${Side}/><div class="main"><${Pending}/><div class="mobile"><${Btn} cls="sq" icon="menu" label=${t("Main menu")} onClick=${() => set({ side: true })}/><img src="/static/icon.svg" alt="" width="28" height="28"/><b class="grow cut">${S.over?.host || "SSLProxyAdmin"}</b><${Btn} cls="sq" kind="quiet" icon="search" label=${t("Find")} onClick=${() => set({ palette: true })}/></div><main class="page" key=${loc().p[0] || "home"}><${Page}/></main></div></div>${S.side && html`<div class="veil" style="z-index:18" onClick=${() => set({ side: false })}></div>`}${S.palette && html`<${Palette}/>`}<${Dialogs}/><${Toasts}/>`;
+  return html`<div class="shell"><${Side}/><div class="main"><${Pending}/><div class="mobile"><${Btn} cls="sq" icon="menu" label=${t("Main menu")} onClick=${() => set({ side: true })}/><img src="/static/icon.svg" alt="" width="28" height="28"/><b class="grow cut">${S.over?.host || "SSLProxyAdmin"}</b><${Btn} cls="sq" kind="quiet" icon="search" label=${t("Find")} onClick=${() => set({ palette: true })}/></div><main class="page" key=${loc().p[0] || "home"}><${Safe}/></main></div></div>${S.side && html`<div class="veil" style="z-index:18" onClick=${() => set({ side: false })}></div>`}${S.palette && html`<${Palette}/>`}<${Dialogs}/><${Toasts}/>`;
 }
 render(html`<${App}/>`, document.getElementById("app"));
