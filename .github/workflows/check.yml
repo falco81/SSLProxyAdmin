@@ -19,6 +19,7 @@ jobs:
       - run: python tests/test_transfer.py
       - run: python tests/test_plan.py
       - run: python tests/test_backend.py
+      - run: python tests/test_monitor.py
       - run: python tests/test_mikrotik.py
       - run: node tests/net.mjs
       - run: python tools/check_i18n.py

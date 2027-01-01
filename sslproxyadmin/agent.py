@@ -29,9 +29,10 @@ import tempfile
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, collect, fw, mikrotik, model, plan, release, shield
+from . import __version__, backtest, balance, collect, fw, mikrotik, model, monitor, plan, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -362,6 +363,70 @@ def op_apply(a):
             return {**out, "ok": False, "error": str(e), "restored": True}
         out["id"] = remember(before, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
         return {**out, "ok": True}
+
+
+quick: dict = {"sig": None, "files": {}}
+
+
+def quick_files() -> dict:
+    """nginx_files() for something that asks every second."""
+    sig = []
+    for p in [model.ETC + "/nginx.conf", *glob.glob(model.CONF + "/*"), *glob.glob(model.SNIP + "/*"), *glob.glob(balance.STREAM + "/*")]:
+        with contextlib.suppress(OSError):
+            st = os.stat(p)
+            sig.append((p, st.st_mtime_ns, st.st_ino, st.st_size))
+    if sig != quick["sig"]:
+        quick.update(sig=sig, files=nginx_files())
+    return quick["files"]
+
+
+def monitor_put(ch: dict, base: dict) -> None:
+    """Takes servers out of groups or back. It happens by itself and often, so it is in the log of monitors and not in the history."""
+    with apply_lock:
+        now = nginx_files()
+        need(all(now.get(p) == base.get(p) for p in ch), "the files have just been changed")
+        ok, text = nginx_test(ch)
+        need(ok, text)
+        before = {p: now.get(p) for p in ch}
+        put_files(ch)
+        try:
+            nginx_reload()
+        except AgentError:
+            put_files(before)
+            with contextlib.suppress(AgentError):
+                nginx_reload()
+            raise
+        k = known()
+        if k and all(k.get(p) == before[p] for p in ch):
+            k.update(ch)
+            known({p: t for p, t in k.items() if t is not None})
+
+
+MONITORS = monitor.Monitors(quick_files, monitor_put, lambda l: write(STATE + "/monitors.json", json.dumps(l, ensure_ascii=False), 0o600))
+
+
+def watch_monitors():
+    MONITORS.events.extend(jload(STATE + "/monitors.json", []))
+    while True:
+        try:
+            MONITORS.step()
+        except Exception as e:                                  # noqa: BLE001
+            print("monitors:", repr(e), flush=True)
+            time.sleep(10)
+        time.sleep(1)
+
+
+def op_monitors(_):
+    return MONITORS.show()
+
+
+def op_monitor_test(a):
+    """One check of each server with settings that may not be saved yet."""
+    m = monitor.clean(a["monitor"])
+    l = list(dict.fromkeys(balance.server_addr(s) for s in a["servers"] if str(s).strip()))[:20]
+    need(l, "a group needs at least one server")
+    with ThreadPoolExecutor(8) as ex:
+        return {"servers": [{"addr": s, **r} for s, r in zip(l, ex.map(lambda s: monitor.check(s, m), l))]}
 
 
 def op_nginx_test(_):
@@ -849,7 +914,7 @@ def op_overview(_):
                     c = [{**o[0], "site": s["names"][0]}]
     return {"live": live, "advice": [x for x in advisor.get("list", []) if x["level"] > 1], "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
             "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
-            "kernel": os.uname().release, "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
+            "kernel": os.uname().release, "monitors": [{"group": g, "addr": s, "since": x["since"]} for g, l in MONITORS.show()["state"].items() for s, x in l.items() if x["ok"] is False], "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
             "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
 
 
@@ -2304,8 +2369,8 @@ def watch_server():
             for u in [u for u in want if u.split("://")[1] in groups]:
                 want.discard(u)
                 want |= {u.split("://")[0] + "://" + s["addr"] for s in groups[u.split("://")[1]]["servers"] if not s["down"]}
-            want |= {"tcp://" + s["addr"] for p in groups.values() if not p["used"] for s in p["servers"] if not s["down"]}
-            want |= {"tcp://" + s["addr"] for p in balance.ports(f) if p["enabled"] and p["proto"] == "tcp" for s in [*p["servers"], *(s for r in p["routes"] for s in r["servers"])] if not s.get("down")}
+            want |= {"tcp://" + s["addr"] for p in groups.values() if not p["used"] and not p["ports"] for s in p["servers"] if not s["down"]}
+            want |= {"tcp://" + s["addr"] for p in balance.ports(f) if p["enabled"] and p["proto"] == "tcp" for s in balance.port_servers(p, groups) if not s.get("down")}
             for u in want:
                 backends[u] = probe(u)
             for u in [u for u in backends if u not in want]:
@@ -2393,7 +2458,7 @@ def main():
     srv = Server(SOCK, Handler)
     os.chown(SOCK, 0, u.pw_gid)
     os.chmod(SOCK, 0o660)
-    for f in (watch_logs, watch_server, ROUTER.run):
+    for f in (watch_logs, watch_server, watch_monitors, ROUTER.run):
         threading.Thread(target=f, daemon=True).start()
     srv.serve_forever()
 

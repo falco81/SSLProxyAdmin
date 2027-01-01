@@ -1,0 +1,306 @@
+"""Active monitors of groups of servers: regular checks with a chosen request and expected answer.
+
+The settings of a monitor are a comment in its group, so they live in /etc/nginx with everything else. A server that fails
+gets `down` there and comes back when it works again. A group never loses its last server: when all fail, all stay in use.
+"""
+from __future__ import annotations
+
+import collections
+import http.client
+import json
+import re
+import socket
+import ssl
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import backtest, balance
+from .model import NAME, _num, need
+
+TYPES = ("http", "https", "tcp", "udp", "ping")
+METHODS = ("GET", "HEAD", "POST", "OPTIONS")
+DEFAULT = {"type": "http", "method": "GET", "path": "/", "host": "", "headers": [], "body": "", "codes": "200-399", "has": "", "hasnt": "", "verify": False, "port": "", "send": "", "expect": "", "pp": False,
+           "interval": 10, "timeout": 5, "fall": 3, "rise": 2, "act": True}
+TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}")
+READ = 256 << 10
+
+
+def codes(s: str) -> list[tuple[int, int]]:
+    out = []
+    for x in str(s).replace(",", " ").split():
+        m = re.fullmatch(r"([1-5]\d\d)(?:-([1-5]\d\d))?", x)
+        need(m and int(m[1]) <= int(m[2] or m[1]), "enter codes like 200-399 or 200, 401")
+        out.append((int(m[1]), int(m[2] or m[1])))
+    need(out, "enter codes like 200-399 or 200, 401")
+    return out
+
+
+def raw(s: str) -> bytes:
+    """Text with \\r, \\n, \\t, \\0, \\xNN for data that cannot be typed."""
+    def one(m):
+        x = m[1]
+        return {"r": "\r", "n": "\n", "t": "\t", "0": "\0", "\\": "\\"}.get(x) or chr(int(x[1:], 16))
+    need(not re.search(r"(?<!\\)(?:\\\\)*\\(?![rnt0\\]|x[0-9a-fA-F]{2})", s), "after a backslash there can be r, n, t, 0, \\ or x with two digits")
+    b = b""
+    for k, part in enumerate(re.split(r"\\([rnt0\\]|x[0-9a-fA-F]{2})", s)):
+        b += one([0, part]).encode("latin-1") if k % 2 else part.encode()
+    return b
+
+
+def clean(d: dict) -> dict:
+    """Settings as they are kept: checked, and without what this kind of check does not use."""
+    need(isinstance(d, dict), "wrong request")
+    o = {**DEFAULT, **{k: v for k, v in d.items() if k in DEFAULT and v is not None}}
+    need(o["type"] in TYPES, "unknown kind of a check")
+    web = o["type"] in ("http", "https")
+    text = lambda k, n: str(o[k])[:n + 1]
+    for k, n in (("path", 1000), ("body", 4000), ("has", 300), ("hasnt", 300), ("send", 1000), ("expect", 300)):
+        need(len(text(k, n)) <= n, "a text of the check is too long")
+        o[k] = str(o[k])
+    r = {"type": o["type"]}
+    if web:
+        need(o["method"] in METHODS, "unknown method of a request")
+        need(re.fullmatch(r"/[!-~]*", o["path"]), "the address starts with a slash and has no spaces")
+        host = str(o["host"]).strip().lower()
+        need(not host or NAME.fullmatch(host), f"{host} is not a host name")
+        hs = []
+        for h in o["headers"][:20] if isinstance(o["headers"], list) else []:
+            n, v = str(h[0]).strip(), str(h[1]).strip()
+            if n or v:
+                need(TOKEN.fullmatch(n) and len(v) <= 1000 and v.isprintable() and v.isascii(), "a header has a name without spaces and a value on one line")
+                need(n.lower() not in ("host", "content-length", "transfer-encoding", "connection"), f"the header {n} is set by the check itself")
+                hs.append([n, v])
+        codes(o["codes"])
+        r.update(method=o["method"], path=o["path"], host=host, headers=hs, codes=str(o["codes"]).strip(), has=o["has"] if o["method"] != "HEAD" else "", hasnt=o["hasnt"] if o["method"] != "HEAD" else "")
+        if o["method"] == "POST":
+            r["body"] = o["body"]
+        if o["type"] == "https":
+            r["verify"] = bool(o["verify"])
+    elif o["type"] in ("tcp", "udp"):
+        raw(o["send"]), raw(o["expect"])
+        r.update(send=o["send"], expect=o["expect"])
+    if o["type"] != "ping":
+        r["port"] = str(_num(o["port"], 1, 65535, "the port")) if o["port"] not in ("", 0) else ""
+    if o["type"] in ("http", "https", "tcp") and o["pp"]:
+        r["pp"] = True
+    r.update(interval=_num(o["interval"], 2, 3600, "the interval"), timeout=_num(o["timeout"], 1, 60, "the time limit"), fall=_num(o["fall"], 1, 20, "the number of checks"), rise=_num(o["rise"], 1, 20, "the number of checks"), act=bool(o["act"]))
+    return r
+
+
+class Bad(Exception):
+    """A check that did not pass: the reason and details."""
+    def __init__(self, why, **more):
+        super().__init__(why)
+        self.d = {"why": why, **more}
+
+
+def _left(end: float) -> float:
+    n = end - time.monotonic()
+    if n <= 0:
+        raise Bad("timeout")
+    return n
+
+
+def _until(s, end: float, want: bytes, most=READ) -> bytes:
+    """Reads until the wanted text comes, the server closes or the time is over."""
+    b = b""
+    while len(b) < most:
+        try:
+            s.settimeout(_left(end))
+            x = s.recv(65536)
+        except (Bad, socket.timeout):
+            if b:
+                break
+            raise Bad("silent") from None
+        if not x:
+            break
+        b += x
+        if not want or want in b:
+            break
+    return b
+
+
+def _web(s, m: dict, host: str, end: float) -> dict:
+    body = m.get("body", "").encode()
+    h = [f"{m['method']} {m['path']} HTTP/1.1", f"Host: {host}", "Connection: close"]
+    have = {x[0].lower() for x in m["headers"]}
+    h += [x for x in ("User-Agent: SSLProxyAdmin-monitor", "Accept: */*") if x.split(":")[0].lower() not in have] + [f"{a}: {b}" for a, b in m["headers"]]
+    if m["method"] == "POST":
+        h += ([] if "content-type" in have else ["Content-Type: application/x-www-form-urlencoded"]) + [f"Content-Length: {len(body)}"]
+    s.settimeout(_left(end))
+    s.sendall("\r\n".join(h).encode("latin-1") + b"\r\n\r\n" + body)
+    r = http.client.HTTPResponse(s, method=m["method"])
+    try:
+        s.settimeout(_left(end))
+        r.begin()
+        if not any(a <= r.status <= b for a, b in codes(m["codes"])):
+            raise Bad("code", code=r.status)
+        if m.get("has") or m.get("hasnt"):
+            b = b""
+            while len(b) < READ:
+                s.settimeout(_left(end))
+                x = r.read1(65536)
+                if not x:
+                    break
+                b += x
+            t = b.decode("utf-8", "replace")
+            if m["has"] and m["has"] not in t:
+                raise Bad("text", code=r.status)
+            if m["hasnt"] and m["hasnt"] in t:
+                raise Bad("forbidden", code=r.status)
+        return {"code": r.status}
+    except http.client.HTTPException:
+        raise Bad("not_http") from None
+    finally:
+        r.close()
+
+
+def check(addr: str, m: dict) -> dict:
+    """{ok, ms} and why it failed, code of the answer or the first words of a service."""
+    t, end = time.monotonic(), time.monotonic() + m["timeout"]
+    host, port = balance.SERVER.fullmatch(addr).groups()
+    host, port = host.strip("[]"), int(m.get("port") or port)
+    out = {}
+    try:
+        try:
+            fam, _, _, _, where = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+        except OSError:
+            raise Bad("dns") from None
+        if m["type"] == "ping":
+            r = backtest.ping(where[0], m["timeout"])
+            if r is None or r < 0:
+                raise Bad("silent")
+        elif m["type"] == "udp":
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.connect(where)
+                s.send(raw(m["send"]))
+                b = _until(s, end, b"")
+                if raw(m["expect"]) not in b:
+                    raise Bad("text", got=_show(b))
+                out["got"] = _show(b)
+        else:
+            with socket.create_connection(where[:2], _left(end)) as s:
+                if m.get("pp"):
+                    s.sendall(b"PROXY UNKNOWN\r\n")
+                if m["type"] == "https":
+                    c = ssl.create_default_context()
+                    name = m["host"] or host
+                    if not m["verify"]:
+                        c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+                    s.settimeout(_left(end))
+                    s = c.wrap_socket(s, server_hostname=name)
+                if m["type"] == "tcp":
+                    if m["send"]:
+                        s.sendall(raw(m["send"]))
+                    if m["expect"]:
+                        b = _until(s, end, raw(m["expect"]))
+                        if raw(m["expect"]) not in b:
+                            raise Bad("text" if b else "closed", got=_show(b))
+                        out["got"] = _show(b)
+                else:
+                    out.update(_web(s, m, m["host"] or addr, end))
+                if m["type"] == "https":
+                    s.close()
+        out["ok"] = True
+    except Bad as e:
+        out = {"ok": False, **e.d}
+    except ssl.SSLCertVerificationError as e:
+        out = {"ok": False, "why": "cert", "got": str(e.verify_message)[:120]}
+    except ssl.SSLError:
+        out = {"ok": False, "why": "tls"}
+    except OSError as e:
+        out = {"ok": False, "why": "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, (ConnectionResetError, BrokenPipeError)) else backtest._why(e)}
+    return {**out, "ms": int((time.monotonic() - t) * 1000)}
+
+
+def _show(b: bytes) -> str:
+    return "".join(c if c.isprintable() else " " for c in b[:80].decode("utf-8", "replace")).strip()
+
+
+class Monitors:
+    """Runs the checks and decides. files(): texts of nginx. put(changes, files): tries, writes and loads them, without a record in the history."""
+
+    def __init__(self, files, put, keep=None):
+        self.files, self.put, self.keep = files, put, keep or (lambda l: None)
+        self.state: dict = {}                                    # (group, server) -> what is known
+        self.events = collections.deque(maxlen=300)
+        self.lock, self.pool = threading.Lock(), ThreadPoolExecutor(24, "monitor")
+        self.error, self.next, self.seen, self.done, self.groups = "", 0.0, None, None, []
+
+    def step(self) -> None:
+        """Called every second."""
+        now, f = time.monotonic(), self.files()
+        mine = {p: t for p, t in f.items() if "#@ " in t and "upstream" in t or p in (balance.POOLS, balance.GROUPS, balance.SCOMMON) or p.startswith(balance.STREAM)}
+        if mine != self.seen:
+            self.seen, self.groups = mine, balance.pools(f)
+        want = {}
+        for g in self.groups:
+            m = g["monitor"]
+            for s in g["servers"] if m else []:
+                k = (g["name"], s["addr"])
+                want[k] = x = self.state.get(k)
+                if not x or x["m"] != m:
+                    x = want[k] = {"m": m, "ok": False if s["out"] else None, "streak": 0, "since": int(time.time()), "due": 0.0, "busy": False, "hist": collections.deque(maxlen=60), **({k2: x[k2] for k2 in ("ok", "since", "hist")} if x else {})}
+                if x["due"] <= now and not x["busy"]:
+                    x.update(busy=True, due=now + m["interval"])
+                    self.pool.submit(self._one, k, x)
+        with self.lock:
+            self.state = want
+        if now >= self.next:
+            self.apply(f)
+
+    def _one(self, k, x) -> None:
+        try:
+            r = check(k[1], x["m"])
+        except Exception as e:                                   # noqa: BLE001
+            r = {"ok": False, "why": "error", "got": str(e)[:120], "ms": 0}
+        with self.lock:
+            x["hist"].append([r["ok"], r["ms"]])
+            x.update(at=int(time.time()), last=r, busy=False)
+            if r["ok"] == x["ok"]:
+                x["streak"] = 0
+                return
+            x["streak"] += 1
+            if x["streak"] >= (x["m"]["rise"] if r["ok"] else x["m"]["fall"]) or x["ok"] is None and r["ok"]:
+                first, x["ok"], x["streak"], x["since"] = x["ok"] is None, r["ok"], 0, int(time.time())
+                if not (first and r["ok"]):
+                    self._say(k, r)
+
+    def _say(self, k, r) -> None:
+        self.events.append({"t": int(time.time()), "group": k[0], "addr": k[1], **{a: r[a] for a in ("ok", "why", "code", "got") if a in r}})
+        self.keep(list(self.events))
+
+    def apply(self, f: dict) -> None:
+        with self.lock:
+            want = {}
+            for g in self.groups:
+                if g["monitor"] and g["monitor"]["act"]:
+                    want[g["name"]] = balance.outs(g["servers"], {s["addr"] for s in g["servers"] if (self.state.get((g["name"], s["addr"])) or {}).get("ok") is False})
+        sig = ({k: sorted(v) for k, v in want.items()}, self.seen)
+        if sig == self.done:
+            return
+        ch = balance.mark(f, want)
+        new = balance.stream_groups({**f, **ch})
+        if balance.SCOMMON in f and new != f.get(balance.GROUPS):
+            ch[balance.GROUPS] = new                             # somebody changed a group in its file
+        if not ch:
+            self.error, self.done = "", sig
+            return
+        try:
+            self.put(ch, f)
+            self.error, self.next = "", time.monotonic() + 10    # loading nginx is not free, changes that come together are written together
+        except Exception as e:                                   # noqa: BLE001
+            self.error, self.next = str(e)[-500:], time.monotonic() + 60
+
+    def show(self) -> dict:
+        with self.lock:
+            out: dict = {}
+            for (g, a), x in self.state.items():
+                out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "hist": list(x["hist"])}
+            return {"state": out, "events": list(self.events)[::-1], "error": self.error}
+
+
+def kept(m: dict) -> str:
+    """The comment in the group."""
+    return "#@ monitor " + json.dumps(m, ensure_ascii=True, sort_keys=True)

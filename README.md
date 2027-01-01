@@ -10,7 +10,8 @@
 ## What it does
 
 - **Publishes sites.** A wizard asks for the name, the servers, who may enter and what kind of application it is, and sets everything else by good practice. Every site is redirected from http to https.
-- **Balances load** among groups of servers: in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
+- **Balances load** among groups of servers for websites (L7) and ports (L4): in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
+- **Checks servers of groups** actively: a request with a chosen method, headers and body, expected codes and text, or a TCP, UDP or ping check. A broken server is taken out of use and returns by itself.
 - **Tests a backend** with a real request, step by step from the name to the page, explains why visitors would get error 502 and offers a repair.
 - **Explains every refusal**: a visitor sees the number of the request, the administrator finds the event by it and repairs the rule in two clicks, only for that path and part of the request.
 - **Easy wizards** for a new site, port or group of servers: one question at a time, the rest is found and set up by itself.
@@ -34,7 +35,7 @@
 
 | | |
 |---|---|
-| ![Load balancing](docs/screenshots/balance.png) | ![Published ports](docs/screenshots/ports.png) |
+| ![Load balancing](docs/screenshots/balance.png) | ![TCP/UDP ports](docs/screenshots/ports.png) |
 | ![Security of a site](docs/screenshots/secure.png) | ![Event of the WAF](docs/screenshots/waf.png) |
 | ![Robots and AI](docs/screenshots/bots.png) | ![Countries](docs/screenshots/countries.png) |
 | ![Structure of nginx](docs/screenshots/nginx.png) | ![Firewall](docs/screenshots/firewall.png) |
@@ -75,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.16.0.tar.gz
-tar xzf sslproxyadmin-1.16.0.tar.gz
-bash sslproxyadmin-1.16.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.17.0.tar.gz
+tar xzf sslproxyadmin-1.17.0.tar.gz
+bash sslproxyadmin-1.17.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -108,6 +109,14 @@ Settings, accounts, statistics and the configuration of nginx stay.
 | looking for updates of the system, nginx and the WAF | every 12 hours | 6 or 12 hours, day, week, off |
 
 Modules of nginx are built on the server, which takes several minutes and ends with a restart of nginx. It happens only when something newer exists, and the previous state comes back when nginx does not start. A `crs-setup.conf` edited by hand stays. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
+
+## Groups of servers and active checks
+
+A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a group from **Load balancing**. One group can serve both. A port with more servers gets a group by itself when it is saved.
+
+nginx alone notices a broken server only when a request of a visitor fails. With **Watch the servers** the application checks every server itself: a page with a method, headers, body, expected codes and text, or a TCP, UDP or ping check. After a chosen number of failures the server is taken out of use, after successes it returns. When all servers fail, all of them stay in use. Every such change loads the configuration of nginx, which closes running UDP connections of published ports.
+
+Settings of checks are a comment in the group in `/etc/nginx/conf.d/05-pools.conf`. Changes made by checks are listed in Load balancing and not in the history.
 
 ## Certificates
 

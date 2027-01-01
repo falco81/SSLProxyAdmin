@@ -1,4 +1,20 @@
 {
+  "1.17.0": {
+    "en": [
+      "Active monitors of groups of servers: a request with its own method, headers and body, expected codes and text, or a TCP, UDP or ping check. A broken server is taken out of use and returns by itself.",
+      "A published port leads to one server or to a group from Load balancing, the same way as a website. More servers of a port become a group when it is saved.",
+      "The wizards of new websites, ports and groups offer ready groups and checks of servers.",
+      "Ciphers are chosen from a list with explanations and searching.",
+      "Clearer names: Websites (L7) and TCP/UDP ports (L4) with colored flags."
+    ],
+    "cs": [
+      "Aktivní monitory skupin serverů: dotaz s vlastní metodou, hlavičkami a tělem, očekávané kódy a text, nebo kontrola TCP, UDP či ping. Nefunkční server se vyřadí a sám se vrátí.",
+      "Publikovaný port vede na jeden server, nebo na skupinu z Rozložení zátěže, stejně jako web. Z více serverů portu se při uložení stane skupina.",
+      "Průvodci novým webem, portem a skupinou nabízejí hotové skupiny a kontroly serverů.",
+      "Šifry se vybírají ze seznamu s vysvětlením a hledáním.",
+      "Jasnější názvy: Weby (L7) a Porty TCP/UDP (L4) s barevnými štítky."
+    ]
+  },
   "1.16.0": {
     "en": [
       "Each site can have its own certificate, versions of TLS, ciphers and Diffie-Hellman parameters. Sites that exist stay with the common certificate until you choose another one.",

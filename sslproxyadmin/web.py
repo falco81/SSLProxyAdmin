@@ -509,7 +509,12 @@ def ban(r, d):
 @route("GET", "/balance")
 def balance_get(r, d):
     f, s = files()["files"], agent.call("shield_info")
-    return {"pools": balance.pools(f), "ports": balance.ports(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
+    pools = balance.pools(f)
+    if r.user["role"] == "viewer":                                       # a header of a check may be a key
+        for p in pools:
+            if p["monitor"]:
+                p["monitor"]["headers"] = [[k, "…"] for k, _ in p["monitor"].get("headers", [])]
+    return {"pools": pools, "monitors": agent.call("monitors"), "ports": balance.ports(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
 
 
 @route("POST", "/pools", "operator")
@@ -670,17 +675,20 @@ def publish(r, d):
         for p, t in x.items():
             cur.pop(p, None) if t is None else cur.__setitem__(p, t)
     sv = [x for x in d["servers"] if str(x.get("addr") or "").strip()]
-    if d.get("scheme") not in ("http", "https") or not sv:
+    group = str(d.get("group") or "")
+    if group and group not in {p["name"] for p in balance.pools(cur)}:
+        raise ApiError("this group does not exist any more")
+    if d.get("scheme") not in ("http", "https") or not sv and not group:
         raise ApiError("enter at least one server")
     for x in sv:
         balance.server_addr(x["addr"])
-    target = sv[0]["addr"]
-    if len(sv) > 1:
+    target = group or sv[0]["addr"]
+    if len(sv) > 1 and not group:
         names = {p["name"] for p in balance.pools(cur)}
         base = re.sub(r"[^a-z0-9-]", "-", str((s.get("names") or ["site"])[0]).split(".")[0].lower()).strip("-")
         base = base if re.match("[a-z]", base) else "site-" + base
         target = next(n for n in [base, *(f"{base}-{i}" for i in range(2, 99))] if n not in names)
-        put(balance.pool_save(cur, None, {"name": target, "servers": sv, "method": d.get("method") or "", "sticky": d.get("sticky") or "", "keepalive": 32}))
+        put(balance.pool_save(cur, None, {"name": target, "servers": sv, "method": d.get("method") or "", "sticky": d.get("sticky") or "", "keepalive": 32, "monitor": d.get("monitor")}))
     prefix = str(d.get("prefix") or "")                          # the path of the application on its server
     if prefix and not re.fullmatch(r"/[\w./~-]*/", prefix):
         raise ApiError(f"wrong path {prefix}")
@@ -855,6 +863,7 @@ proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))
 proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify"))
+proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "monitor"))
 proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")

@@ -9,7 +9,9 @@ export const A = ({ href, kind = "", icon, children, cls = "", ...p }) => html`<
 export const Note = ({ kind = "", icon, children }) => html`<div class=${"note " + kind}><${Ico} n=${icon || (kind === "good" ? "circle-check" : kind === "bad" ? "circle-alert" : kind === "warn" ? "triangle-alert" : "info")}/><div class="grow stack-s">${children}</div></div>`;
 export const Empty = ({ children }) => html`<div class="empty">${children}</div>`;
 export const Load = () => html`<div class="load" role="status">${t("Loading")}</div>`;
-export const Head = ({ title, back, children, sub }) => html`<header class="head"><div class="ht">${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}</h1>${sub && html`<p title=${sub}>${sub}</p>`}</div>${children}</header>`;
+/** The flag of a layer: 7 sites, 4 published ports. */
+export const Lay = ({ n }) => html`<span class=${"lay l" + n} title=${n === 7 ? t("Layer 7: understands http, so it knows names, pages and attacks") : t("Layer 4: passes TCP and UDP connections on, without looking inside")}>L${n}</span>`;
+export const Head = ({ title, back, children, sub, lay }) => html`<header class="head"><div class="ht">${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}${lay && html` <${Lay} n=${lay}/>`}</h1>${sub && html`<p title=${sub}>${sub}</p>`}</div>${children}</header>`;
 export const Panel = ({ title, acts, children, flush, cls = "" }) => html`<section class=${"panel " + cls}>${title && html`<div class="ph"><h2>${title}</h2>${acts}</div>`}${flush ? children : html`<div class="pb">${children}</div>`}</section>`;
 const PRIV = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1|f[cd]|fe[89ab])/i, known = new Map(); let asked = null;
 /** Countries of addresses that come without them. Everything that one page needs goes in one question. */
@@ -81,9 +83,9 @@ function useTrap(close) {
   }, []); return ref;
 }
 /** A click next to the window never closes it, work in it would be lost. The cross, the buttons and Escape do. */
-export function Layer({ kind = "modal", title, close, children, foot, width, cls = "" }) {
+export function Layer({ kind = "modal", lay, title, close, children, foot, width, cls = "" }) {
   const ref = useTrap(close);
-  return html`<div class="veil"><div ref=${ref} data-layer class=${kind + " " + cls} role="dialog" aria-modal="true" aria-label=${title} style=${width ? `--w:${width}px` : ""}>${title && html`<div class="oh"><h2>${title}</h2><${Btn} kind="quiet" cls="sq" icon="x" label=${t("Close")} onClick=${close}/></div>`}${title ? html`<div class="ob">${children}</div>` : children}${foot && html`<div class="of">${foot}</div>`}</div></div>`;
+  return html`<div class="veil"><div ref=${ref} data-layer class=${kind + " " + cls} role="dialog" aria-modal="true" aria-label=${title} style=${width ? `--w:${width}px` : ""}>${title && html`<div class="oh"><h2>${title}${lay && html` <${Lay} n=${lay}/>`}</h2><${Btn} kind="quiet" cls="sq" icon="x" label=${t("Close")} onClick=${close}/></div>`}${title ? html`<div class="ob">${children}</div>` : children}${foot && html`<div class="of">${foot}</div>`}</div></div>`;
 }
 let push = () => { }, ask = () => { };
 export const toast = (text, act) => push({ text, act, id: ++uid });

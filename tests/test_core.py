@@ -454,6 +454,60 @@ def test_site_tls():
     assert list(ch) == [model.TLS] and "cert/new.pem" in ch[model.TLS] and "TLSv1.2" in ch[model.TLS]
 
 
+def test_groups_for_ports():
+    f = fixture()
+    sv = [{"addr": "192.0.2.1:993"}, {"addr": "192.0.2.2:993"}]
+    port = {"name": "imaps", "listen": "993", "proto": "tcp", "servers": [sv[0]], "access": "any"}
+    f = use(f, balance.port_save(f, None, port, False))
+    one, file = f[balance.STREAM + "/20-imaps.conf"], balance.STREAM + "/20-imaps.conf"
+    assert "lb_" not in one and balance.GROUPS not in f
+    # a port leads to a group, a copy of it is made for ports and follows every change
+    f = use(f, balance.pool_save(f, None, {"name": "mail", "servers": sv, "method": "uri", "sticky": ""}))
+    assert balance.GROUPS not in balance.follow(f, {})
+    save = lambda ch: use(f, balance.follow(f, ch))
+    f = save(balance.port_save(f, "imaps", {**port, "group": "mail"}, False))
+    assert "upstream lb_mail" in f[balance.GROUPS] and "hash $remote_addr consistent" in f[balance.GROUPS] and " lb_mail;" in f[file] and "upstream" not in f[file]
+    p = balance.ports(f)[0]
+    assert p["group"] == "mail" and not p["edited"] and balance.pools(f)[0]["ports"] == ["imaps"] and refuses(balance.pool_delete, f, "mail")
+    assert [s["addr"] for s in balance.port_servers(p, {g["name"]: g for g in balance.pools(f)})] == [s["addr"] for s in sv]
+    f = save(balance.pool_save(f, "mail", {"name": "post", "servers": sv[1:], "method": "", "sticky": ""}))
+    assert "upstream lb_post" in f[balance.GROUPS] and "192.0.2.1" not in f[balance.GROUPS] and balance.ports(f)[0]["group"] == "post" and not balance.ports(f)[0]["edited"]
+    assert refuses(balance.port_save, f, "imaps", {**port, "group": "nobody"}, False)
+    f = save(balance.port_save(f, "imaps", port, False))
+    assert balance.GROUPS not in f and f[file] == one
+    # more servers of a port become a group of their own; by name as well
+    f = save(balance.port_save(f, None, {**port, "name": "post", "listen": "465", "servers": sv, "method": "least_conn", "monitor": {"type": "tcp"}}, False))
+    g = {x["name"]: x for x in balance.pools(f)}
+    assert g["post-2"]["method"] == "least_conn" and g["post-2"]["monitor"]["type"] == "tcp" and g["post-2"]["ports"] == ["post"] and "upstream lb_post-2" in f[balance.GROUPS]
+    f = save(balance.port_save(f, None, {**port, "name": "sni", "listen": "8883", "kind": "sni", "servers": [], "routes": [{"names": ["a.example.com"], "group": "post"}, {"names": ["b.example.com"], "servers": [sv[0]]}]}, False))
+    assert "a.example.com                  lb_post;" in f[balance.STREAM + "/20-sni.conf"] and "upstream lb_post {" in f[balance.GROUPS]
+
+
+def test_monitor_marks():
+    f = fixture()
+    sv = [{"addr": f"192.0.2.{i}:80"} for i in (1, 2, 3)]
+    m = {"type": "http", "path": "/health", "headers": [["X-A", "b;{}\\\" # c"]], "has": "ok # {"}
+    f = use(f, balance.pool_save(f, None, {"name": "web", "servers": sv, "method": "", "sticky": "", "keepalive": 4, "monitor": m}))
+    clean, g = f[balance.POOLS], balance.pools(f)[0]
+    assert g["monitor"]["path"] == "/health" and g["monitor"]["has"] == "ok # {" and g["monitor"]["headers"] == m["headers"] and g["monitor"]["act"]
+    assert balance.mark(f, {}) == {} == balance.mark(f, {"web": set()})
+    f = use(f, balance.mark(f, {"web": {"192.0.2.2:80"}}))
+    g = balance.pools(f)[0]["servers"]
+    assert [(x["out"], x["down"]) for x in g] == [(False, False), (True, False), (False, False)] and "server 192.0.2.2:80 down;" in f[balance.POOLS] and "monitor will return" in f[balance.POOLS]
+    assert balance.mark(f, {"web": {"192.0.2.2:80"}}) == {}
+    # saving keeps what is out, maintenance belongs to people
+    h = use(f, balance.pool_save(f, "web", {"name": "web", "servers": [*g[:2], {**g[2], "down": True}], "method": "", "sticky": "", "keepalive": 4, "monitor": m}))
+    assert [(x["out"], x["down"]) for x in balance.pools(h)[0]["servers"]] == [(False, False), (True, False), (False, True)]
+    assert balance.pools(use(h, balance.mark(h, {})))[0]["servers"][2]["down"]
+    h = use(f, balance.pool_save(f, "web", {"name": "web", "servers": g, "method": "", "sticky": "", "keepalive": 4}))
+    assert "down" not in h[balance.POOLS] and "#@" not in h[balance.POOLS]
+    assert use(f, balance.mark(f, {}))[balance.POOLS] == clean
+    # somebody always stays
+    s = balance.pools(f)[0]["servers"]
+    assert balance.outs(s, {x["addr"] for x in s}) == set() and balance.outs(s, {"192.0.2.1:80", "x"}) == {"192.0.2.1:80"}
+    assert balance.outs([{**s[0], "down": True}, s[2]], {s[2]["addr"]}) == set()
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

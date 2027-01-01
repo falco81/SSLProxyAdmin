@@ -266,7 +266,7 @@ STUN = b"\0\1\0\0\x21\x12\xa4\x42SSLProxyTest"
 HELLO = {53: b"\x53\x50\1\0\0\1\0\0\0\0\0\0\0\0\2\0\1", 123: b"\x23" + bytes(47), 3478: STUN, 5349: STUN, 10000: STUN}
 
 
-def ping(ip: str) -> int | None:
+def ping(ip: str, wait: float = 0) -> int | None:
     """Milliseconds of an answer to ping, -1 without an answer, None when it cannot be asked."""
     v6 = ":" in ip
     head = lambda c: struct.pack("!BBHHH", 128 if v6 else 8, 0, c, 0x5350, 1)
@@ -278,8 +278,8 @@ def ping(ip: str) -> int | None:
             s.connect((ip, 0))
             s.send(head(~(c + (c >> 16)) & 0xffff) + body)
             t = time.monotonic()
-            while time.monotonic() - t < WAIT:
-                s.settimeout(max(.01, WAIT - (time.monotonic() - t)))
+            while time.monotonic() - t < (wait or WAIT):
+                s.settimeout(max(.01, (wait or WAIT) - (time.monotonic() - t)))
                 b = s.recv(2048)
                 b = b if v6 else b[(b[0] & 15) * 4:]
                 if b[:1] == (b"\x81" if v6 else b"\0") and b[8:24] == body:

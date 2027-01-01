@@ -5,7 +5,7 @@ import ipaddress
 import json
 import re
 
-from . import model
+from . import model, monitor
 from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
 from .ngx import Node, dump, parse
 
@@ -13,6 +13,7 @@ POOLS = CONF + "/05-pools.conf"
 MAIN = ETC + "/nginx.conf"
 STREAM = ETC + "/stream.d"
 SCOMMON = STREAM + "/00-common.conf"
+GROUPS = STREAM + "/10-groups.conf"                              # groups that published ports use, made from POOLS
 DH = ETC + "/dh"
 ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 SERVER = re.compile(r"(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]{1,253}):(\d{1,5})")
@@ -43,11 +44,14 @@ def with_port(s, port="") -> str:
 
 # -------------------------------------------------------------------- groups
 
+MONITOR = re.compile(r"^[ \t]*#@ monitor (\{.*\})[ \t]*$", re.M)
+OUT = "# out of use, the monitor will return it"
+
 METHODS = {"": (), "least_conn": ("least_conn",), "ip_hash": ("ip_hash",), "hash": ("hash", "$remote_addr", "consistent"), "uri": ("hash", "$request_uri", "consistent"), "random": ("random", "two", "least_conn")}
 
 
 def _member(n: Node) -> dict:
-    o = {"addr": n.args[0], "weight": 1, "backup": False, "down": False, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0}
+    o = {"addr": n.args[0], "weight": 1, "backup": False, "down": False, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0, "out": OUT in n.pre}
     for a in n.args[1:]:
         k, _, v = a.partition("=")
         if k in ("backup", "down"):
@@ -56,7 +60,53 @@ def _member(n: Node) -> dict:
             o[k] = int(v)
         elif k == "fail_timeout":
             o[k] = v
+    o["out"] = o["out"] and o["down"]
+    o["down"] = o["down"] and not o["out"]
     return o
+
+
+def outs(servers: list, bad) -> set:
+    """Which of the failing servers can be taken out. When nobody would stay, nobody is."""
+    bad = {s["addr"] for s in servers if s["addr"] in bad and not s["down"]}
+    return bad if any(not s["down"] and s["addr"] not in bad for s in servers) else set()
+
+
+def _mark(n: Node, out: bool) -> None:
+    """Takes a server out of use or back, with a note for people who read the file."""
+    a = [x for x in n.args if x != "down"]
+    if out:
+        n.pre += OUT + re.search(r"\n?[ \t]*$", n.pre).group()
+        n.set(*a, "down")
+    else:
+        n.pre = re.sub(re.escape(OUT) + r"[ \t]*\n[ \t]*", "", n.pre)
+        n.set(*a)
+
+
+def mark(files: dict, want: dict) -> dict:
+    """{group: servers out of use}; groups that are not there have no monitor that acts, all their servers come back."""
+    ch = {}
+    for p in {x["file"] for x in pools(files) if want.get(x["name"]) or any(s["out"] for s in x["servers"])}:
+        root = parse(files[p])
+        for g in root.all("upstream"):
+            for n in g.all("server"):
+                o = _member(n)
+                if not o["down"] and o["out"] != (o["addr"] in want.get(g.args[0], ())):
+                    _mark(n, not o["out"])
+        if dump(root) != files[p]:
+            ch[p] = dump(root)
+    return ch
+
+
+def _monitor(n: Node):
+    for x in n.block:
+        m = MONITOR.search(x.pre)
+        if m:
+            try:
+                return monitor.clean(json.loads(m.group(1)))
+            except (ValueError, ModelError):
+                return None
+    return None
+
 
 
 def _members(n: Node, l: list, method="") -> None:
@@ -65,6 +115,7 @@ def _members(n: Node, l: list, method="") -> None:
     need(any(not x.get("down") and not x.get("backup") for x in l), "at least one server must be in use and not only a backup")
     need(not any(x.get("backup") for x in l) or METHODS.get(method, ())[:1] not in (("ip_hash",), ("hash",), ("random",)), "backup servers do not work with this way of choosing a server")
     for x in l:
+        out = x.get("out") and not x.get("down")
         t = str(x.get("fail_timeout") or "10s")
         need(model.TIME.fullmatch(t), "the time is a number with s, m or h, for example 120s")
         a = [server_addr(x.get("addr"))]
@@ -76,7 +127,9 @@ def _members(n: Node, l: list, method="") -> None:
         if _num(x.get("max_conns") or 0, 0, 1000000, "the number of connections"):
             a.append(f"max_conns={int(x['max_conns'])}")
         a += [k for k in ("backup", "down") if x.get(k)]
-        n.add("server", *a)
+        q = n.add("server", *a)
+        if out:
+            _mark(q, True)
 
 
 def _method(n: Node) -> str:
@@ -87,7 +140,7 @@ def _method(n: Node) -> str:
 
 
 def pools(files: dict) -> list[dict]:
-    out = []
+    out, ps = [], ports(files)
     for p in sorted(files):
         if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p]:
             continue
@@ -95,6 +148,7 @@ def pools(files: dict) -> list[dict]:
             if n.name == "upstream":
                 st = n.get("sticky")
                 out.append({"name": n.args[0], "file": p, "method": _method(n), "servers": [_member(s) for s in n.all("server")], "keepalive": int((n.get("keepalive") or ["0"])[0]),
+                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)],
                             "sticky": st[1] if st and st[0] == "cookie" else "", "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
     return out
 
@@ -123,7 +177,12 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
         need(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(d["sticky"])), "the name of a cookie has letters, digits and dashes")
         need(m in ("", "least_conn", "random"), "a cookie works only with in turn, least busy or random choice")
         n.add("sticky", "cookie", d["sticky"], "path=/", "secure", "httponly", "samesite=lax")
-    _members(n, d.get("servers") or [], m)
+    mon = monitor.clean(d["monitor"]) if d.get("monitor") else None
+    l = [{**x, "addr": str(x.get("addr") or "").strip(), "down": bool(x.get("down"))} for x in d.get("servers") or []]
+    gone = outs(l, {x["addr"] for x in cur[old]["servers"] if x["out"]}) if old in cur and mon and mon["act"] else set()
+    _members(n, [{**x, "out": x["addr"] in gone} for x in l], m)
+    if mon:
+        n.block[0].pre = f"\n    {monitor.kept(mon)}" + n.block[0].pre
     k = _num(d.get("keepalive") or 0, 0, 10000, "the number of connections")
     if k:
         n.add("keepalive", k)
@@ -140,13 +199,17 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
                 x = re.sub(r"(https?://)" + re.escape(old) + r"(?=[/;\s])", r"\1" + name, t)
                 if x != t:
                     out[f] = x
+            elif f.startswith(STREAM + "/20-"):
+                x = re.sub(r"\blb_" + re.escape(old) + r"(?![\w-])", "lb_" + name, t.replace(f'"group": "{old}"', f'"group": "{name}"'))
+                if x != t:
+                    out[f] = x
     return {f: t for f, t in out.items() if files.get(f) != t}
 
 
 def pool_delete(files: dict, name: str) -> dict:
     x = next((x for x in pools(files) if x["name"] == name), None)
     need(x, "this group does not exist any more")
-    need(not x["used"], "the group is used by " + ", ".join(x["used"]))
+    need(not x["used"] and not x["ports"], "the group is used by " + ", ".join(x["used"] + x["ports"]))
     root = parse(files[x["file"]])
     root.drop(next(n for n in root.block if n.name == "upstream" and n.args == [name]))
     return {x["file"]: dump(root)}
@@ -193,8 +256,35 @@ def ports(files: dict) -> list[dict]:
     return out
 
 
-PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
+PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
+
+
+def port_groups(d: dict) -> set:
+    """Names of groups from Load balancing that a port leads to."""
+    return {x["group"] for x in [d, *d.get("routes", [])] if x.get("group")}
+
+
+def port_servers(d: dict, groups: dict) -> list[dict]:
+    """All servers behind a port, its own and those of its groups."""
+    return [s for x in [d, *d.get("routes", [])] for s in (groups.get(x["group"], {}).get("servers", []) if x.get("group") else x.get("servers") or [])]
+
+
+def stream_groups(files: dict) -> str | None:
+    """Ports cannot see groups of sites, so nginx gets a copy of those that ports use."""
+    use = set().union(*[port_groups(x) for x in ports(files)])
+    t = ""
+    for g in pools(files) if use else []:
+        if g["name"] in use:
+            n = Node("upstream", ["lb_" + g["name"]], [], "\n")
+            n.tail = "\n"
+            n.add("zone", "lb_" + g["name"], "64k")
+            how = {"": (), "least_conn": METHODS["least_conn"], "random": METHODS["random"]}.get(g["method"], METHODS["hash"])
+            if how:
+                n.add(*how)
+            _members(n, [{**s, "down": s["down"] and not s["out"]} for s in g["servers"]], g["method"])
+            t += n.text() + "\n"
+    return "# GROUPS OF SERVERS FOR PUBLISHED PORTS - made by SSLProxyAdmin from conf.d, changes made here are lost\n" + t if t else None
 
 
 def _port_text(d: dict, v6: bool) -> str:
@@ -211,15 +301,17 @@ def _port_text(d: dict, v6: bool) -> str:
             n.add(*METHODS[m])
         _members(n, servers, m)
         groups[name] = n
-    group(i, d["servers"]) if d.get("servers") else None
+    if d.get("servers") and not d.get("group"):
+        group(i, d["servers"])
     t = "#@ " + json.dumps({k: d[k] for k in PORT_KEYS if k in d}, ensure_ascii=False, sort_keys=True) + f"\n# {d['name']}: written by SSLProxyAdmin, changes made here are lost when the port is saved again"
-    target = i if d.get("servers") else "l4_refuse"
+    target = "lb_" + d["group"] if d.get("group") else i if d.get("servers") else "l4_refuse"
     maps = ""
     if d["kind"] == "sni":
         maps += f"\nmap $ssl_preread_server_name ${i}_to {{\n    hostnames;\n    default  {target};\n"
         for k, r in enumerate(d["routes"]):
-            group(f"{i}_{k + 1}", r["servers"])
-            maps += "".join(f"    {n:<30} {i}_{k + 1};\n" for n in r["names"])
+            if not r.get("group"):
+                group(f"{i}_{k + 1}", r["servers"])
+            maps += "".join(f"    {n:<30} {'lb_' + r['group'] if r.get('group') else f'{i}_{k + 1}'};\n" for n in r["names"])
         maps += "}"
         target = f"${i}_to"
     a = d["access"]
@@ -296,6 +388,18 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     need(nets or a != "nets", "enter at least one network")
     need(a != "nets" or not fam or any((":" in n) == (fam == "6") for n in nets), f"enter at least one network of IPv{fam}")
     sv = lambda q: [{**s, "addr": with_port(s["addr"], l if l.isdigit() else "")} for s in q or [] if str(s.get("addr") or "").strip()]
+    names, out = {x["name"] for x in pools(files)}, {}
+
+    def lead(q, what):
+        """Where a port leads: a group of Load balancing, or one server. More servers become a new group."""
+        g, l = str(q.get("group") or ""), sv(q.get("servers"))
+        if not g and len(l) > 1:
+            g = next(x for x in [what[:36], *(f"{what[:36]}-{k}" for k in range(2, 99))] if x not in names)
+            names.add(g)
+            m = str(d.get("method") or "")
+            out.update(pool_save({**files, **out}, None, {"name": g, "servers": l, "method": m if m in METHODS else "", "monitor": d.get("monitor")}))
+        need(not g or g in names, "this group does not exist any more")
+        return {"group": g, "servers": []} if g else {"servers": l}
     for k in ("timeout", "connect"):
         need(not d.get(k) or model.TIME.fullmatch(str(d[k])), "the time is a number with s, m or h, for example 120s")
     routes = []
@@ -305,19 +409,19 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
             ns = model._names(r.get("names"))
             need(not seen & set(ns), "a name is there twice")
             seen |= set(ns)
-            routes.append({"names": ns, "servers": sv(r.get("servers"))})
+            routes.append({"names": ns, **lead(r, name)})
+            need(routes[-1].get("group") or routes[-1]["servers"], "choose a server or a group")
         need(routes, "add at least one name")
-    o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, "servers": sv(d.get("servers")), "method": d.get("method") or "", "routes": routes, "access": a, "countries": cs, "nets": nets,
+    o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, **lead(d, name), "method": "", "routes": routes, "access": a, "countries": cs, "nets": nets,
          "proxy_protocol": bool(d.get("proxy_protocol")), "tls_backend": bool(d.get("tls_backend")) and proto == "tcp" and kind != "sni", "timeout": str(d.get("timeout") or ""), "connect": str(d.get("connect") or ""),
          "conn": _num(d.get("conn") or 0, 0, 100000, "the number of connections"), "responses": _num(d["responses"], 0, 100000, "the number of answers") if proto == "udp" and d.get("responses") not in (None, "") else ""}
     if fam:
         o["family"] = fam
-    need(o["servers"] or kind == "sni", "a group needs at least one server")
-    need(o["method"] in ("", "least_conn", "hash", "random"), "unknown way of choosing a server")
+    need(o.get("group") or o["servers"] or kind == "sni", "choose a server or a group")
     if kind == "tls":
         t = model.tls_read(files)
         o["cert"] = [t["cert"], t["key"]]
-    out = dict(stream_base(files, geo_module))
+    out.update(stream_base(files, geo_module))
     if half:
         out[half["file"]] = _port_text(half, "listen [::]" in files.get(DEFAULT, ""))
     if old and have[old]["file"]:
@@ -355,6 +459,9 @@ def follow(files: dict, ch: dict) -> dict:
     new = stream_common(f, "geoip2 " in f[SCOMMON])
     if new != f[SCOMMON]:
         out[SCOMMON] = new
+    new = stream_groups(f)
+    if new != f.get(GROUPS):
+        out[GROUPS] = new
     return out
 
 
