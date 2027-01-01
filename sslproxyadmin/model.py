@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import contextlib
 import re
 import time
 from urllib.parse import urlsplit
@@ -351,15 +352,19 @@ def _unhide(n: Node) -> None:
             n.drop(x)
 
 
+def _old_paths(n: Node, p: str, path: str) -> None:
+    """Old addresses with the hidden path lead to the new ones. The "?" makes it another address than the one for which
+    a browser may remember a permanent redirect back, so they cannot go round."""
+    if p.startswith(path):
+        r = n.add("if", "($request_uri", "~", "^" + re.escape(p) + r"(?![/\\])([^?]*)(?:[?](.*))?$", ")", block=[], before=["proxy_pass"])
+        r.add("return", "302", path + "$1?$2")
+
+
 def _hide(server: Node, n: Node, path: str) -> None:
     """A page of an application in /mail/ has links that start with /mail/; they are changed to the path of the site."""
     p = urlsplit(n.get("proxy_pass")[0]).path
     need(p.endswith("/") and path.endswith("/") and p != path, "to hide a path, the address of the backend and the path of the site must end with / and differ")
-    if p.startswith(path):
-        # old addresses with the hidden path lead to the new ones; the "?" makes it another address than the one
-        # for which a browser may remember a permanent redirect back, so they cannot go round
-        r = n.add("if", "($request_uri", "~", "^" + re.escape(p) + r"(?![/\\])([^?]*)(?:[?](.*))?$", ")", block=[], before=["proxy_pass"])
-        r.add("return", "302", path + "$1?$2")
+    _old_paths(n, p, path)
     n.add("proxy_redirect", "default")
     n.add("proxy_redirect", p, path)
     n.add("proxy_cookie_path", p, path)
@@ -419,9 +424,12 @@ def sites(files: dict) -> list[dict]:
 # a client certificate for everything except links that were shared with the public
 LINKS = "snippets/mtls-links.conf"
 OPEN = r"""# ownCloud Infinite Scale: what a shared link opens, nothing else. Signing in, files of users and all other interfaces need the certificate.
-if ($uri ~ "^/(?:s|files/link/public|files/upload|(?:text-editor|preview|pdf-viewer|epub-reader|draw-io|external|external-[a-z0-9-]+)/public)/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
-if ($uri ~ "^/(?:js|css|assets|fonts|icons|images|img|themes|branding)/[A-Za-z0-9_@.+/ -]+$") { set $without_cert 1; }
-if ($uri ~ "^/(?:config\.json|favicon\.ico|manifest\.json|robots\.txt|app/list|app/open|app/open-with-web|app/new|ocs/v[12]\.php/cloud/capabilities)$") { set $without_cert 1; }
+if ($uri ~ "^/(?:s|files/link/public|files/upload)/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
+# editors and viewers, built in or added as plugins: /name-of-the-application/public/link/file; names of services are left out
+if ($uri ~ "^/(?!(?:authelia|auth|oidc|idp|konnect|signin|graph|ocs|dav|api|app|data|archiver|settings|webfinger|ocm|sciencemesh|collaboration)/)(?:[a-z0-9][a-z0-9_-]*/){1,3}public/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
+if ($uri ~ "^/(?:js|css|assets|fonts|icons|images|img|themes|branding)/.") { set $without_cert 1; }
+if ($uri ~ "^/[A-Za-z0-9_.-]+\.(?:m?js|css|svg|png|ico|woff2?|wasm|webmanifest)$") { set $without_cert 1; }
+if ($uri ~ "^/(?:\.spa-guard|config\.json|favicon\.ico|manifest\.json|robots\.txt|app/list|app/open|app/open-with-web|app/new|ocs/v[12]\.php/cloud/capabilities)$") { set $without_cert 1; }
 if ($uri ~ "^/ocs/v[12]\.php/apps/files_sharing/api/v1/tokeninfo/(?:un)?protected/[A-Za-z0-9]+$") { set $without_cert 1; }
 if ($uri ~ "^/(?:remote\.php/)?dav/public-files/[A-Za-z0-9]+(?:/|$)") { set $without_cert 1; }
 if ($uri ~ "^/data/[A-Za-z0-9_.-]+$") { set $without_cert 1; }
@@ -443,6 +451,25 @@ def links_snippet(files: dict) -> str:
     t, k = re.subn(r"(?m)^\s*if \(\$ssl_client_verify != SUCCESS\)\s*\{[^}]*\}[^\n]*\n?", "", t)
     need(n == 1 and k == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
     return "# Written by SSLProxyAdmin from mtls.conf\n" + t.rstrip("\n") + '\nset $without_cert "";\n' + OPEN
+
+
+def again(files: dict) -> dict:
+    """An upgrade writes the parts of saved sites that this application makes again, so corrections reach them without saving every site."""
+    out = {}
+    if "/etc/nginx/" + LINKS in files:
+        with contextlib.suppress(ModelError):                    # mtls.conf edited by hand stays as it was
+            out["/etc/nginx/" + LINKS] = links_snippet(files)
+    for p, t in files.items():
+        if not p.startswith(CONF + "/") or "sub_filter" not in t:
+            continue
+        root = parse(t)
+        for s in root.all("server"):
+            for n in s.all("location"):
+                if _hides(n) and not n.all("if"):
+                    with contextlib.suppress(ModelError):
+                        _old_paths(n, urlsplit(n.get("proxy_pass")[0]).path, n.args[-1])
+        out[p] = dump(root)
+    return {p: t for p, t in out.items() if files.get(p) != t}
 
 
 def _target(s: str) -> str:

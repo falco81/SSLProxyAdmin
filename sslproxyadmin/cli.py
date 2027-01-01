@@ -113,7 +113,7 @@ def migrate(a):
     if model.CONF + "/15-acme-check.conf" in f:                  # the page for tests of the certificate is replaced by the administration
         ch[model.CONF + "/15-acme-check.conf"] = None
     new = {k: v for k, v in {**f, **ch}.items() if v is not None}
-    for fn in (lambda x: shield.write(x, shield.PRESET, agent.op_shield_info({})["secret"]) if shield.SHIELD not in x else {}, lambda x: shield.ips_write(x, shield.IPS_PRESET if shield.IPS not in x else shield.ips_read(x)), model.refused, model.timings, model.passing, model.redirects, lambda x: balance.follow(x, {})):
+    for fn in (lambda x: shield.write(x, shield.PRESET, agent.op_shield_info({})["secret"]) if shield.SHIELD not in x else {}, lambda x: shield.ips_write(x, shield.IPS_PRESET if shield.IPS not in x else shield.ips_read(x)), model.refused, model.timings, model.passing, model.redirects, model.again, lambda x: balance.follow(x, {})):
         c = fn(new)
         ch.update(c)
         new.update(c)

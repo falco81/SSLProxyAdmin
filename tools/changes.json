@@ -1,4 +1,16 @@
 {
+  "1.12.2": {
+    "en": [
+      "Public links of ownCloud without a client certificate work also on sites that check the browser. Before, the check failed.",
+      "Public links open in all editors and viewers of ownCloud, built in or added as plugins. Tested with ownCloud Infinite Scale 9.",
+      "An upgrade corrects saved sites by itself: rules of public links and old addresses of a hidden path."
+    ],
+    "cs": [
+      "Veřejné odkazy ownCloudu bez klientského certifikátu fungují i na webech s ověřením prohlížeče. Dřív ověření selhalo.",
+      "Veřejné odkazy se otevřou ve všech editorech a prohlížečích ownCloudu, vestavěných i přidaných jako pluginy. Vyzkoušeno s ownCloud Infinite Scale 9.",
+      "Aktualizace sama opraví už uložené weby: pravidla veřejných odkazů a staré adresy skryté cesty."
+    ]
+  },
   "1.12.1": {
     "en": [
       "A hidden path of a backend, for example /mail/: old addresses and bookmarks with it lead to the right page instead of 404.",

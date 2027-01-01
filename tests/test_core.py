@@ -105,7 +105,7 @@ def test_public_links():
     snip = model.links_snippet({model.SNIP + "/mtls.conf": "ssl_client_certificate /etc/nginx/client-ca/ca.pem;\nssl_verify_client      on;\nssl_verify_depth       1;\nif ($ssl_client_verify != SUCCESS) { return 403; }\n"})
     assert "ssl_verify_client      optional;" in snip and "!= SUCCESS" not in snip and "ca.pem" in snip
     rules = re.findall(r'if \((\$\S+) (!?~\*?) "(.*)"\) \{ set \$without_cert (1|"");', snip)
-    assert len(rules) == 10
+    assert len(rules) == 12
 
     def passes(written, auth=""):
         path = written.partition("?")[0]
@@ -114,10 +114,10 @@ def test_public_links():
             if bool(re.search(rx.replace("\\\\", "\\"), v[name], re.I if "*" in op else 0)) != op.startswith("!"):
                 ok = value
         return ok == "1"
-    for u in ("/s/AbCdEfGhIjKlMno", "/config.json", "/js/web-app-files-x.mjs", "/dav/public-files/AbCdEfGhIjKlMno/hello%20world..txt", "/remote.php/dav/public-files/AbC/a%25b", "/archiver?public-token=AbC&id=1%241", "/files/link/public/AbC/dir?x=1",
-              "/text-editor/public/AbC/a.txt", "/ocs/v2.php/cloud/capabilities?format=json", "/data/eyJhb.G-c_i"):
+    for u in ("/s/AbCdEfGhIjKlMno", "/.spa-guard", "/config.json", "/js/web-app-files-x.mjs", "/dav/public-files/AbCdEfGhIjKlMno/hello%20world..txt", "/remote.php/dav/public-files/AbC/a%25b", "/archiver?public-token=AbC&id=1%241", "/files/link/public/AbC/dir?x=1",
+              "/text-editor/public/AbC/a.txt", "/draw-io/public/AbC/a.drawio", "/external-collabora/public/AbC/a.docx", "/some_plugin/public/AbC", "/epub-reader/read/public/AbC/f.epub", "/assets/apps/draw-io/js/draw%20io(1).js", "/ocs/v2.php/cloud/capabilities?format=json", "/data/eyJhb.G-c_i"):
         assert passes(u), u
-    for u in ("/", "/login", "/files", "/files/spaces/personal/admin", "/authelia/", "/authelia/api/firstfactor", "/signin/v1/identifier/_/logon", "/graph/v1.0/me", "/graph/public/AbC", "/dav/files/admin", "/dav/spaces/x", "/remote.php/webdav/", "/dav/public-filesX/a",
+    for u in ("/", "/login", "/files", "/files/spaces/personal/admin", "/authelia/", "/authelia/api/firstfactor", "/signin/v1/identifier/_/logon", "/graph/v1.0/me", "/graph/public/AbC", "/authelia/public/AbC", "/dav/public/AbC", "/api/public/AbC", "/remote.php/public/AbC", "/draw-io/personal/AbC", "/assets/", "/secret.txt", "/dav/files/admin", "/dav/spaces/x", "/remote.php/webdav/", "/dav/public-filesX/a",
               "/archiver?id=1", "/archiver", "/ocs/v1.php/cloud/users", "/ocs/v2.php/apps/files_sharing/api/v1/shares", "/s/..%2fgraph", "/graph/../s/AbC", "/s/AbC/%2e%2e/%2e%2e/graph", "/s//graph", "/s/AbC%5c..%5cgraph", "/s/", "/config.json/x", "/js/../graph", "/settings", "/.well-known/openid-configuration"):
         assert not passes(u), u
     basic = lambda x: "Basic " + base64.b64encode(x.encode()).decode()
@@ -347,6 +347,15 @@ def test_hide():
     assert "return 302 /$1?$2;" in t and t.index("return 302") < t.index("proxy_pass")      # old addresses with /mail/
     b = save(a, False)[model.CONF + "/20-w.conf"]
     assert "sub_filter" not in b and "if (" not in b
+    # what an older version wrote is corrected by an upgrade, once
+    import re
+    old = {**a, model.CONF + "/20-w.conf": re.sub(r"\n\s*if \(\$request_uri.*?\}", "", t, flags=re.S), model.SNIP + "/mtls-links.conf": "# old\n",
+           model.SNIP + "/mtls.conf": "ssl_verify_client on;\nif ($ssl_client_verify != SUCCESS) { return 403; }\n"}
+    assert "return 302" not in old[model.CONF + "/20-w.conf"]
+    ch = model.again(old)
+    assert "return 302 /$1?$2;" in ch[model.CONF + "/20-w.conf"] and "spa-guard" in ch[model.SNIP + "/mtls-links.conf"]
+    assert model.again({**old, **ch}) == {} and model.again(fixture()) == {}
+    assert model.again({**old, **ch, model.SNIP + "/mtls.conf": "# by hand\n"}) == {}
 
 
 def test_lists():
