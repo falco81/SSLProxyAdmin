@@ -31,6 +31,16 @@ def server_addr(s) -> str:
     return s
 
 
+def with_port(s, port="") -> str:
+    """A server as people write it: an IPv6 address gets its brackets and a missing port is added."""
+    s = str(s or "").strip()
+    try:
+        s = f"[{ipaddress.IPv6Address(s)}]"
+    except ValueError:
+        pass
+    return f"{s}:{port}" if s and port and not re.search(r":\d+$", s if s[0] != "[" else s.partition("]")[2]) else s
+
+
 # -------------------------------------------------------------------- groups
 
 METHODS = {"": (), "least_conn": ("least_conn",), "ip_hash": ("ip_hash",), "hash": ("hash", "$remote_addr", "consistent"), "uri": ("hash", "$request_uri", "consistent"), "random": ("random", "two", "least_conn")}
@@ -183,7 +193,7 @@ def ports(files: dict) -> list[dict]:
     return out
 
 
-PORT_KEYS = ("name", "note", "listen", "proto", "kind", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
+PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
 
 
@@ -223,7 +233,7 @@ def _port_text(d: dict, v6: bool) -> str:
     u = d["proto"] == "udp"
     s = Node("server", [], [], "\n")
     s.tail = "\n"
-    for addr in ("", *(["[::]:"] if v6 else [])):
+    for addr in {"4": [""], "6": ["[::]:"]}.get(d.get("family") or "", ["", *(["[::]:"] if v6 else [])]):
         s.add("listen", addr + d["listen"], *(["udp"] if u else []), *(["ssl"] if d["kind"] == "tls" else []), *(["reuseport"] if u else []))
     if d["kind"] == "tls":
         s.add("ssl_certificate", d["cert"][0])
@@ -268,8 +278,15 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     need(kind in ("plain", "tls", "sni") and (proto == "tcp" or kind == "plain"), "TLS works only with TCP")
     for p, who in TAKEN.items():
         need(proto == "udp" or p not in port_list(l), f"port {p} is used by {who}")
+    fam = str(d.get("family") or "")
+    need(fam in ("", "4", "6"), "choose IPv4, IPv6 or both")
+    half = None                                                  # a port for both that leaves one version to the new one
     for x in have.values():
-        need(x["id"] == old or x["proto"] != proto or not set(port_list(x["listen"])) & set(port_list(l)), f"the port is already published as {x['name']}")
+        if x["id"] == old or x["proto"] != proto or not set(port_list(x["listen"])) & set(port_list(l)) or fam and x.get("family") and x["family"] != fam:
+            continue
+        need(fam and not x.get("family") and x["listen"] == l and d.get("split"), f"the port is already published as {x['name']}")
+        need(not x["edited"], f"the file of the port {x['name']} was changed by hand, save that port first")
+        half = {**x, "family": "4" if fam == "6" else "6"}
     a = d.get("access") or "own"
     need(a in ACCESS, "choose who may connect")
     need(geo_module or a not in ("same", "allow", "block"), "countries of ports need a module that is added by the update of nginx and the WAF")
@@ -277,6 +294,8 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     need(all(re.fullmatch("[A-Z]{2}", c) for c in cs) and (cs or a not in ("allow", "block")), "choose at least one country")
     nets = [network(x) for x in d.get("nets") or [] if str(x).strip()]
     need(nets or a != "nets", "enter at least one network")
+    need(a != "nets" or not fam or any((":" in n) == (fam == "6") for n in nets), f"enter at least one network of IPv{fam}")
+    sv = lambda q: [{**s, "addr": with_port(s["addr"], l if l.isdigit() else "")} for s in q or [] if str(s.get("addr") or "").strip()]
     for k in ("timeout", "connect"):
         need(not d.get(k) or model.TIME.fullmatch(str(d[k])), "the time is a number with s, m or h, for example 120s")
     routes = []
@@ -286,17 +305,21 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
             ns = model._names(r.get("names"))
             need(not seen & set(ns), "a name is there twice")
             seen |= set(ns)
-            routes.append({"names": ns, "servers": r.get("servers") or []})
+            routes.append({"names": ns, "servers": sv(r.get("servers"))})
         need(routes, "add at least one name")
-    o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, "servers": [s for s in d.get("servers") or [] if str(s.get("addr") or "").strip()], "method": d.get("method") or "", "routes": routes, "access": a, "countries": cs, "nets": nets,
+    o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, "servers": sv(d.get("servers")), "method": d.get("method") or "", "routes": routes, "access": a, "countries": cs, "nets": nets,
          "proxy_protocol": bool(d.get("proxy_protocol")), "tls_backend": bool(d.get("tls_backend")) and proto == "tcp" and kind != "sni", "timeout": str(d.get("timeout") or ""), "connect": str(d.get("connect") or ""),
          "conn": _num(d.get("conn") or 0, 0, 100000, "the number of connections"), "responses": _num(d["responses"], 0, 100000, "the number of answers") if proto == "udp" and d.get("responses") not in (None, "") else ""}
+    if fam:
+        o["family"] = fam
     need(o["servers"] or kind == "sni", "a group needs at least one server")
     need(o["method"] in ("", "least_conn", "hash", "random"), "unknown way of choosing a server")
     if kind == "tls":
         t = model.tls_read(files)
         o["cert"] = [t["cert"], t["key"]]
     out = dict(stream_base(files, geo_module))
+    if half:
+        out[half["file"]] = _port_text(half, "listen [::]" in files.get(DEFAULT, ""))
     if old and have[old]["file"]:
         out[have[old]["file"]] = None
     out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, "listen [::]" in files.get(DEFAULT, ""))
@@ -572,6 +595,19 @@ def guard_write(files: dict, sid: str, d: dict) -> dict:
     return out
 
 
+BASIC = ["GET", "HEAD", "POST", "OPTIONS"]
+DAV = ["PUT", "PATCH", "DELETE", "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "REPORT", "SEARCH", "LOCK", "UNLOCK"]
+
+
+def dav_methods(files: dict) -> dict:
+    """Repairs sites where the recommended methods left out WebDAV although the site needs it: shared links of ownCloud or a WAF set for WebDAV."""
+    out = {}
+    for s in model.sites(files):
+        if not s["admin"] and guard_read(files, s["id"])["methods"] == BASIC and (model.LINKS in files[s["file"]] or "|PROPFIND|" in files.get(f"{model.WAF}/before-{s['id']}.conf", "")):
+            out.update(guard_write({**files, **out}, s["id"], {"methods": BASIC + DAV}))
+    return out
+
+
 PROFILES = ("web", "login", "api", "cloud", "mail", "video", "admin", "static")
 
 
@@ -600,7 +636,7 @@ def advice(files: dict, sid: str, shield: dict, profile: str) -> list[dict]:
     add("coop", 1, g["coop"], {"guard": {"coop": "same-origin-allow-popups"}}, on=profile not in ("api", "video", "cloud"))
     add("cookies", 2, g["cookies"] or profile == "static", {"guard": {"cookies": True}}, on=profile in ("login", "mail", "admin", "web"))
     add("hidden", 2, g["hidden"], {"guard": {"hidden": True}}, on=not rw)
-    add("methods", 1, g["methods"], {"guard": {"methods": ["GET", "HEAD", "POST", "OPTIONS"] + (["PUT", "PATCH", "DELETE"] if profile == "api" else []) if profile != "static" else ["GET", "HEAD"]}}, on=not rw and profile != "web")
+    add("methods", 1, g["methods"], {"guard": {"methods": BASIC + (DAV if profile == "cloud" else DAV[:3] if profile == "api" else []) if profile != "static" else ["GET", "HEAD"]}}, on=not rw and profile != "web")
     add("verify", 1, s["verify"] or not any(x["target"].startswith("https:") for x in s["locations"]), {"site": {"verify": True}}, on=False)
     add("plain", 2, not any(x["kind"] == "proxy" and x["target"].startswith("http:") for x in s["locations"]), None)
     add("bots", 2, shield.get("bots_on"), {"shield": "bots"})

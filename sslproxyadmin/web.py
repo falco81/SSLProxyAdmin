@@ -482,8 +482,13 @@ def port_rules(p: dict | None, name: str = "") -> dict:
     """{v4, v6}: rules of the firewall with what a published port needs; empty when nothing has to change. Without a port its rules are removed."""
     st, out = agent.call("fw"), {}
     nets = {"own": [x["net"] for x in model.geo_read(files()["files"])["trusted"]], "nets": p.get("nets") or []}.get(p["access"], [""]) if p else []
+    others = [x for x in balance.ports(files()["files"]) if x["enabled"] and x["id"] != (p["id"] if p else name)]
     for v in (4, 6):
-        new = fw.for_port(st[f"v{v}"]["text"], v, f"published port {p['id'] if p else name}", p and p["proto"], p and p["listen"], nets)
+        q = p if p and p.get("family") in (None, "", str(v)) else None
+        if not q and any(r["simple"] and r["comment"] == f"published port {p['id'] if p else name}" and any(r["proto"] == x["proto"] and r["ports"] == x["listen"].replace("-", ":") and x.get("family") in (None, "", str(v)) for x in others)
+                         for r in fw.read(st[f"v{v}"]["text"])["rules"]):
+            continue                                             # another published port uses this rule now
+        new = fw.for_port(st[f"v{v}"]["text"], v, f"published port {p['id'] if p else name}", q and q["proto"], q and q["listen"], nets if q else [])
         if new is not None:
             out[f"v{v}"] = new
     return out
@@ -808,6 +813,7 @@ proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))
 proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify"))
+proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")

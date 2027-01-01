@@ -163,7 +163,7 @@ def arrange(feeds: list, sure: list | None = None) -> bool:
     return changed
 
 
-def prepare(changes: dict) -> None:
+def prepare(changes: dict, now: dict | None = None) -> None:
     """Folders and downloaded files that the new configuration mentions, and ports that SELinux must know."""
     for d in (balance.STREAM, shield.LISTS, balance.DH):
         os.makedirs(d, mode=0o755, exist_ok=True)
@@ -173,20 +173,47 @@ def prepare(changes: dict) -> None:
             write(p, "" if p != shield.ET else "# nothing has been downloaded yet\n", 0o644)
     if changes.get(shield.SHIELD):
         arrange(shield.read(changes)["feeds"], shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
-    if shutil.which("semanage"):
-        want = {(m.group(2) and "udp" or "tcp", m.group(1)) for p, x in changes.items() if x for m in re.finditer(r"(?m)^\s*listen\s+(?:\S*:)?(\d+(?:-\d+)?)\b([^;]*\budp\b)?", x)}
-        if want:
-            have: set = set()
-            for l in run("semanage", "port", "-l")[1].splitlines():
-                f = l.replace(",", " ").split()
-                if len(f) > 2 and f[0] == "http_port_t":
-                    for x in f[2:]:
-                        a, _, b = x.partition("-")
-                        have |= {(f[1], n) for n in range(int(a), int(b or a) + 1)}
-            for proto, x in want:
-                if not all((proto, n) in have for n in balance.port_list(x)):
-                    if run("semanage", "port", "-a", "-t", "http_port_t", "-p", proto, x, timeout=120)[0]:
-                        run("semanage", "port", "-m", "-t", "http_port_t", "-p", proto, x, timeout=120)
+    selinux_ports({**(now or {}), **changes})
+
+
+def listens(files: dict) -> set:
+    """(protocol, port or range) of everything that nginx listens on."""
+    out = set()
+    for p, t in files.items():
+        if p.endswith(".conf"):
+            for m in re.finditer(r"(?m)(?:^|[{;])[ \t]*listen\s+([^;{}#]+);", t or ""):
+                a = m.group(1).split()
+                n = re.search(r"(?:^|:)(\d+(?:-\d+)?)$", a[0])
+                if n:
+                    out.add(("udp" if "udp" in a else "tcp", n.group(1)))
+    return out
+
+
+known_ports: set = set()
+
+
+def selinux_ports(files: dict) -> bool:
+    """SELinux lets nginx listen only on ports that it knows as ports of a web server. True when something was added."""
+    want = listens(files) - known_ports
+    if not want or not shutil.which("semanage") or run("getenforce")[1].strip() not in ("Enforcing", "Permissive"):
+        return False
+    have: set = set()
+    for l in run("semanage", "port", "-l")[1].splitlines():
+        f = l.replace(",", " ").split()
+        if len(f) > 2 and f[0] == "http_port_t":
+            for x in f[2:]:
+                a, _, b = x.partition("-")
+                have |= {(f[1], n) for n in range(int(a), int(b or a) + 1)}
+    added = False
+    for proto, x in sorted(want):
+        if not all((proto, n) in have for n in balance.port_list(x)):
+            if run("semanage", "port", "-a", "-t", "http_port_t", "-p", proto, x, timeout=120)[0]:
+                code, out = run("semanage", "port", "-m", "-t", "http_port_t", "-p", proto, x, timeout=120)
+                if code:
+                    raise AgentError(f"SELinux does not let nginx listen on port {x}: " + out.strip()[-300:])
+            added = True
+        known_ports.add((proto, x))
+    return added
 
 
 def nginx_test(changes: dict) -> tuple[bool, str]:
@@ -225,17 +252,27 @@ def nginx_reload() -> None:
     """Loads the configuration and finds out whether nginx really took it."""
     log = "/var/log/nginx/error.log"
     size = os.path.getsize(log) if os.path.exists(log) else 0
+    main = run("systemctl", "show", "-p", "MainPID", "--value", "nginx")[1].strip()
+    workers = lambda: set(run("pgrep", "-P", main)[1].split())
+    old = workers()
     code, out = run("systemctl", "reload", "nginx")
     if code:
         raise AgentError("nginx did not load the configuration: " + out.strip()[-800:])
-    time.sleep(1)
-    new = ""
-    with contextlib.suppress(OSError), open(log, encoding="utf-8", errors="replace") as f:
-        f.seek(size)
-        new = f.read(1 << 20)
-    bad = [l for l in new.splitlines() if "[emerg]" in l]
-    if bad:
-        raise AgentError("nginx refused the configuration: " + bad[-1][-500:])
+    end = time.time() + 90                                       # thousands of rules of the WAF take many seconds; new workers start only when all is well
+    while True:
+        new = ""
+        time.sleep(.3)
+        fresh = workers() - old
+        with contextlib.suppress(OSError), open(log, encoding="utf-8", errors="replace") as f:
+            f.seek(size)
+            new = f.read(1 << 20)
+        bad = [l for l in new.splitlines() if "[emerg]" in l]
+        if bad:
+            raise AgentError("nginx refused the configuration: " + bad[-1][-500:])
+        if fresh:
+            break
+        if time.time() > end:
+            raise AgentError("nginx did not load the configuration in time")
     if run("systemctl", "is-active", "nginx")[1].strip() != "active":
         raise AgentError("nginx is not running after the change")
 
@@ -308,7 +345,7 @@ def op_apply(a):
         out = {"changed": [{"path": p, "diff": diff(now.get(p), t, p), "state": "new" if p not in now else "deleted" if t is None else "changed"} for p, t in sorted(ch.items())]}
         if not ch:
             return {**out, "ok": True}
-        prepare(ch)
+        prepare(ch, now)
         ok, text = nginx_test(ch)
         if not ok:
             return {**out, "ok": False, "error": text}
@@ -1846,6 +1883,16 @@ def probe(url: str) -> dict:
 def op_probe(a):
     u = str(a["url"])
     return probe("tcp://" + balance.server_addr(u[6:]) if u.startswith("tcp://") else model._target(u))
+
+
+def op_port_test(a):
+    """Tries servers of a published port or of a group; the form may not be saved yet."""
+    proto, port, name = a.get("proto") or "tcp", str(a.get("port") or ""), str(a.get("name") or "").strip().lower()
+    need(proto in ("tcp", "udp"), "choose TCP or UDP for a port")
+    l = list(dict.fromkeys(balance.server_addr(balance.with_port(s, port if port.isdigit() else "")) for s in (a.get("servers") or [])[:backtest.MOST]))
+    need(l, "a group needs at least one server")
+    need(not name or model.NAME.fullmatch(name), f"{name} is not a host name")
+    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "name": name.replace("*", "www", 1), "info": lambda pem: (cert_info(pem) or [{}])[0]})
 
 
 def op_backend_test(a):

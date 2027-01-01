@@ -9,6 +9,7 @@ import ipaddress
 import re
 import socket
 import ssl
+import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
@@ -255,3 +256,152 @@ def run(target: str, o: dict, group: list | None = None) -> dict:
     levels = [x["level"] for x in out["targets"]] + [p["level"] for p in out["problems"]]
     out["level"] = "bad" if any(x["level"] == "bad" for x in alive or dead) else "warn" if "warn" in levels else "ok"
     return out
+
+
+# ------------------------------------------------ servers of published ports
+
+WAIT = 1.5
+STUN = b"\0\1\0\0\x21\x12\xa4\x42SSLProxyTest"
+# what to send so that a UDP service has a reason to answer; to others an empty packet, which still shows a closed port
+HELLO = {53: b"\x53\x50\1\0\0\1\0\0\0\0\0\0\0\0\2\0\1", 123: b"\x23" + bytes(47), 3478: STUN, 5349: STUN, 10000: STUN}
+
+
+def ping(ip: str) -> int | None:
+    """Milliseconds of an answer to ping, -1 without an answer, None when it cannot be asked."""
+    v6 = ":" in ip
+    head = lambda c: struct.pack("!BBHHH", 128 if v6 else 8, 0, c, 0x5350, 1)
+    body = b"SSLProxyAdmin   "
+    c = sum(struct.unpack("!12H", head(0) + body))
+    c = (c >> 16) + (c & 0xffff)
+    try:
+        with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMPV6 if v6 else socket.IPPROTO_ICMP) as s:
+            s.connect((ip, 0))
+            s.send(head(~(c + (c >> 16)) & 0xffff) + body)
+            t = time.monotonic()
+            while time.monotonic() - t < WAIT:
+                s.settimeout(max(.01, WAIT - (time.monotonic() - t)))
+                b = s.recv(2048)
+                b = b if v6 else b[(b[0] & 15) * 4:]
+                if b[:1] == (b"\x81" if v6 else b"\0") and b[8:24] == body:
+                    return int((time.monotonic() - t) * 1000)
+    except PermissionError:
+        return None
+    except OSError:
+        pass
+    return -1
+
+
+def _why(e: OSError) -> str:
+    return "timeout" if isinstance(e, socket.timeout) or e.errno == 110 else "refused" if isinstance(e, ConnectionRefusedError) else "unreachable"
+
+
+def _secure(s, name: str, info) -> dict:
+    """Encryption with a service, without a check of the certificate, as nginx does it for ports."""
+    c = context(None)
+    with c.wrap_socket(s, server_hostname=name or None) as x:
+        i = info(ssl.DER_cert_to_PEM_cert(x.getpeercert(True)))
+        return {"proto": x.version(), "names": (i.get("names") or [])[:4], "to": i.get("to", 0)}
+
+
+def _tcp(a: tuple, o: dict, step, problem) -> None:
+    t = time.monotonic()
+    ms = lambda: int((time.monotonic() - t) * 1000)
+    try:
+        s = socket.create_connection(a, CONNECT)
+    except OSError as e:
+        step("connect", "bad", ms(), error=str(e.strerror or e))
+        problem(_why(e), "bad", port=a[1])
+        return
+    with s:
+        step("connect", "ok", ms())
+        if o["pp"]:
+            s.sendall(b"PROXY UNKNOWN\r\n")
+        if o["tls"]:
+            t = time.monotonic()
+            try:
+                step("tls", "ok", ms(), **_secure(s, "", o["info"]))
+            except (OSError, ValueError) as e:
+                e = str(getattr(e, "reason", None) or e)[:200]
+                plain = "WRONG_VERSION_NUMBER" in e
+                step("tls", "bad", ms(), error=e)
+                problem("port_plain" if plain else "tls", "bad", [{"do": "tls_backend", "v": False}] if plain else [], e=e)
+            return
+        t, b = time.monotonic(), None
+        s.settimeout(WAIT)
+        try:
+            b = s.recv(256)
+        except socket.timeout:
+            pass
+        except OSError:
+            b = b""
+        if b:
+            text = re.sub(r"[^ -~]+", " ", b.split(b"\n")[0].decode("latin-1")).strip()
+            step("answer", "ok", ms(), text=text[:80] if len(text) > 3 else "")
+            return
+        if b == b"":
+            step("answer", "warn", ms())
+            problem("port_closes", "warn")
+            return
+    try:                                                         # many services wait for the visitor, some of them for encryption
+        with socket.create_connection(a, CONNECT) as s:
+            s.settimeout(WAIT)
+            if o["pp"]:
+                s.sendall(b"PROXY UNKNOWN\r\n")
+            step("answer", "ok", ms(), tls=_secure(s, o["name"], o["info"]))
+    except (OSError, ValueError):
+        step("answer", "ok", 0, waits=True)
+
+
+def _udp(a: tuple, o: dict, step, problem) -> None:
+    p = ping(a[0])
+    if p is not None:
+        step("ping", "ok" if p >= 0 else "off", max(p, 0))
+    t = time.monotonic()
+    ms = lambda: int((time.monotonic() - t) * 1000)
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in a[0] else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(a)
+            for _ in range(2):
+                s.send(HELLO.get(a[1], b""))
+                s.settimeout(WAIT / 2)
+                try:
+                    step("answer", "ok", ms(), size=len(s.recv(2048)))
+                    return
+                except socket.timeout:
+                    pass
+    except OSError as e:
+        step("answer", "bad", ms(), error=str(e.strerror or e))
+        problem("udp_closed" if isinstance(e, ConnectionRefusedError) else "unreachable", "bad", port=a[1])
+        return
+    step("answer", "ok" if p and p > 0 or p == 0 else "warn", 0, silent=True)
+    problem("udp_silent" if p is not None and p >= 0 else "udp_unknown", "tip" if p is not None and p >= 0 else "warn", port=a[1])
+
+
+def _port(a: tuple, server: str, dns: dict | None, o: dict) -> dict:
+    r: dict = {"server": server, "addr": f"[{a[0]}]:{a[1]}" if ":" in a[0] else f"{a[0]}:{a[1]}", "level": "ok", "steps": [{"k": "dns", **dns}] if dns else [], "problems": []}
+
+    def problem(code, level, fixes=(), **x):
+        r["problems"].append({"code": code, "level": level, "fixes": list(fixes), "args": x})
+        if level == "bad" or level == "warn" and r["level"] == "ok":
+            r["level"] = level
+    (_udp if o["proto"] == "udp" else _tcp)(a, o, lambda k, state, ms=0, **x: r["steps"].append({"k": k, "state": state, "ms": ms, **x}), problem)
+    return r
+
+
+def ports(servers: list, o: dict) -> dict:
+    """servers: checked addresses with ports. o: proto, tls, pp (PROXY protocol), name (for encryption), info (reads a certificate)."""
+    jobs, out = [], []
+    for s in servers:
+        h, _, p = s.rpartition(":")
+        h = h.strip("[]")
+        if is_ip(h):
+            jobs.append(((h, int(p)), s, None))
+            continue
+        l, ms, err = resolve(h, int(p))
+        jobs += [(a, s, {"state": "ok", "ms": ms}) for a in l]
+        if not l:
+            out.append({"server": s, "addr": s, "level": "bad", "steps": [{"k": "dns", "state": "bad", "ms": ms, "error": err}], "problems": [{"code": "dns", "level": "bad", "fixes": [], "args": {"h": h}}]})
+    with ThreadPoolExecutor(MOST) as x:
+        out += x.map(lambda j: _port(*j, o), jobs[:MOST])
+    bad = sum(t["level"] == "bad" for t in out)
+    return {"proto": o["proto"], "tls": o["tls"], "targets": out, "level": "bad" if bad == len(out) else "warn" if bad or any(t["level"] == "warn" for t in out) else "ok"}

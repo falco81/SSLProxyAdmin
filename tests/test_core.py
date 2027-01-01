@@ -9,7 +9,7 @@ import tarfile
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from sslproxyadmin import balance, collect, fw, guard, model, ngx, shield  # noqa: E402
+from sslproxyadmin import agent, balance, collect, fw, guard, model, ngx, shield  # noqa: E402
 
 
 def fixture():
@@ -217,6 +217,33 @@ def test_pools_and_ports():
     assert balance.ports(f)[0]["listen"] == "993" and not balance.ports(f)[0]["edited"] and "stream {" in f[balance.MAIN]
     for bad in ({"listen": "443"}, {"listen": "990-995"}, {"access": "same"}, {"nets": []}, {"name": "../x"}):
         assert refuses(balance.port_save, f, None, {**port, "name": "other", **bad}, False), bad
+    # the same port for IPv4 and IPv6
+    assert balance.with_port("2001:db8::12", 53) == "[2001:db8::12]:53" == balance.with_port("[2001:db8::12]:53", 9) and balance.with_port("a.example.com", 5) == "a.example.com:5" and balance.with_port("192.0.2.1:7", 5) == "192.0.2.1:7"
+    v = {"name": "call", "listen": "10000", "proto": "udp", "servers": [{"addr": "192.0.2.12"}], "access": "any"}
+    f = use(f, balance.port_save(f, None, v, False))
+    new = {**v, "name": "call6", "family": "6", "servers": [{"addr": "2001:db8::12"}]}
+    assert refuses(balance.port_save, f, None, new, False) and refuses(balance.port_save, f, None, {**new, "family": "", "split": True}, False) and refuses(balance.port_save, f, None, {**new, "split": True, "access": "nets", "nets": ["192.0.2.0/24"]}, False)
+    f = use(f, balance.port_save(f, None, {**new, "split": True}, False))
+    p = {x["id"]: x for x in balance.ports(f)}
+    lines = lambda n: [l.strip() for l in f[p[n]["file"]].splitlines() if l.strip().startswith("listen")]
+    assert lines("call") == ["listen 10000 udp reuseport;"] and lines("call6") == ["listen [::]:10000 udp reuseport;"], (lines("call"), lines("call6"))
+    assert p["call"]["family"] == "4" and p["call6"]["servers"][0]["addr"] == "[2001:db8::12]:10000" and not any(x["edited"] for x in p.values())
+    assert refuses(balance.port_save, f, None, {**new, "name": "x", "split": True}, False)
+    assert {("udp", "10000"), ("tcp", "8079"), ("udp", "8079"), ("tcp", "993"), ("tcp", "443")} <= agent.listens(f)
+
+
+def test_methods():
+    f = fixture()
+    only = lambda g: balance.guard_read(g, "files")["methods"]
+    g = use(f, balance.guard_write(f, "files", {"methods": balance.BASIC}))
+    b = model.WAF + "/before-files.conf"
+    g[b] = g.get(b, "").replace("|PROPFIND|", "")
+    assert not balance.dav_methods(g)
+    g[b] = g.get(b, "") + "# |GET| |PROPFIND| |"
+    h = use(g, balance.dav_methods(g))
+    assert only(h) == balance.BASIC + balance.DAV and not balance.dav_methods(h)
+    g = use(g, balance.guard_write(g, "files", {"methods": ["GET"]}))
+    assert not balance.dav_methods(g)
 
 
 def test_guard_and_tree():

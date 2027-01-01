@@ -3,7 +3,7 @@ import { html, useState, useEffect, useRef, Ico, Btn, In } from "../ui.js";
 import { t, nf, dt } from "../i18n.js";
 import { api } from "../state.js";
 const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Connection")], tls: ["lock", t("Encryption")], cert: ["badge-check", t("Certificate")], page: ["file-text", t("Page")] });
-const MARK = { ok: "check", warn: "triangle-alert", bad: "x", off: "minus", skip: "minus" };
+export const MARK = { ok: "check", warn: "triangle-alert", bad: "x", off: "minus", skip: "minus" };
 /** What is wrong, in one sentence, and what it means. */
 export const SAY = {
   dns: a => [t("The proxy cannot find the name {h}", a), t("The DNS server that this proxy uses does not know it. Add the name there or enter an IP address.")],
@@ -67,7 +67,7 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
       <span>${old ? t("The test runs again after the site is saved.") : err || (level === "run" ? l.target : gate ? t("The proxy would answer with error {c}.", { c: gate }) : page ? `${page.code}${page.title ? " · " + page.title : ""}` : "")}</span></div></div>
       <form class="bt-p" onSubmit=${e => { e.preventDefault(); e.stopPropagation(); run(); }}><${In} mono aria-label=${t("Page to ask for")} v=${path} set=${sp}/><${Btn} cls="s" icon="refresh-cw" busy=${busy} type="submit">${old ? t("Test") : t("Again")}</${Btn}><${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${close}/></form></header>
     ${(r ? r.targets.length ? r.targets : [{ addr: r.host, level: "bad", steps: [] }] : err || old ? [] : [{ addr: "", level: "run", steps: [] }]).map(x => html`<${Way} key=${x.addr} x=${x} r=${r}/>`)}
-    ${all.length > 0 && html`<ul class="bt-l">${all.map(p => { const [a, b] = (SAY[p.code] || (() => [p.code, ""]))(p.args); return html`<li class=${p.level} key=${p.code}><${Ico} n=${p.level === "bad" ? "circle-alert" : p.level === "warn" ? "triangle-alert" : "info"}/><div><b>${a}</b><p>${b}</p></div>${p.fixes.length > 0 && html`<div class="bt-f">${p.fixes.map((f, i) => html`<${Btn} cls="s" kind=${i === 0 && p.level !== "tip" ? "primary" : ""} key=${f.do} disabled=${busy} onClick=${() => fix(f)}>${FIX[f.do](f)}</${Btn}>`)}</div>`}</li>`; })}</ul>`}
+    ${all.length > 0 && html`<ul class="bt-l">${all.map(p => { const [a, b] = (SAY[p.code] || (() => [p.code, ""]))(p.args); return html`<li class=${p.level === "tip" ? "" : p.level} key=${p.code}><${Ico} n=${p.level === "bad" ? "circle-alert" : p.level === "warn" ? "triangle-alert" : "info"}/><div><b>${a}</b><p>${b}</p></div>${p.fixes.length > 0 && html`<div class="bt-f">${p.fixes.map((f, i) => html`<${Btn} cls="s" kind=${i === 0 && p.level !== "tip" ? "primary" : ""} key=${f.do} disabled=${busy} onClick=${() => fix(f)}>${FIX[f.do](f)}</${Btn}>`)}</div>`}</li>`; })}</ul>`}
     ${fixed && !busy && r && html`<p class="bt-s"><${Ico} n="save"/>${t("The test used the changed settings. Save the site to make them work for visitors.")}</p>`}
   </section>`;
 }

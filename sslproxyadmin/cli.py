@@ -113,7 +113,7 @@ def migrate(a):
     if model.CONF + "/15-acme-check.conf" in f:                  # the page for tests of the certificate is replaced by the administration
         ch[model.CONF + "/15-acme-check.conf"] = None
     new = {k: v for k, v in {**f, **ch}.items() if v is not None}
-    for fn in (lambda x: shield.write(x, shield.PRESET, agent.op_shield_info({})["secret"]) if shield.SHIELD not in x else {}, lambda x: shield.ips_write(x, shield.IPS_PRESET if shield.IPS not in x else shield.ips_read(x)), model.refused, model.timings, model.passing, model.redirects, model.again, lambda x: balance.follow(x, {})):
+    for fn in (lambda x: shield.write(x, shield.PRESET, agent.op_shield_info({})["secret"]) if shield.SHIELD not in x else {}, lambda x: shield.ips_write(x, shield.IPS_PRESET if shield.IPS not in x else shield.ips_read(x)), model.refused, model.timings, model.passing, model.redirects, model.again, balance.dav_methods, lambda x: balance.follow(x, {})):
         c = fn(new)
         ch.update(c)
         new.update(c)
@@ -121,6 +121,8 @@ def migrate(a):
     for p in sorted(ch):
         print(("deleted  " if ch[p] is None else "changed  " if p in f else "new      ") + p)
     if not ch:
+        if agent.selinux_ports(f):                               # files of an older version that nginx could not load
+            agent.nginx_reload()
         print("nothing to change")
         return
     r = agent.op_apply({"changes": ch, "user": "install", "note": f"SSLProxyAdmin {__version__}"})

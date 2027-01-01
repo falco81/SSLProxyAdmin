@@ -1,4 +1,20 @@
 {
+  "1.13.0": {
+    "en": [
+      "A published port can be only for IPv4, only for IPv6 or for both. The same port can lead to one server over IPv4 and to another over IPv6. IPv6 addresses are accepted without brackets.",
+      "Servers of published ports and groups have the same test as sites: name, connection, encryption and answer, for UDP also ping. It is in the wizard, in the form and on every card.",
+      "Published ports work with SELinux. Before, nginx was not allowed to open a helper port and kept its previous configuration without a message.",
+      "The application waits until nginx really loads a change. A refused one is taken back and shown.",
+      "The recommended methods of a cloud contain WebDAV. Sites where the recommendation broke it are corrected by the upgrade; files and shared links of ownCloud open again."
+    ],
+    "cs": [
+      "Publikovaný port může být jen pro IPv4, jen pro IPv6, nebo pro obojí. Stejný port může přes IPv4 vést na jeden server a přes IPv6 na jiný. Adresy IPv6 jdou zadat bez závorek.",
+      "Servery publikovaných portů a skupin mají stejný test jako weby: jméno, spojení, šifrování a odpověď, u UDP i ping. Je v průvodci, ve formuláři i na každé kartě.",
+      "Publikované porty fungují se SELinuxem. Dřív nginx nesměl otevřít pomocný port a bez upozornění zůstal u předchozí konfigurace.",
+      "Aplikace čeká, až nginx změnu opravdu načte. Odmítnutou změnu vrátí a ukáže důvod.",
+      "Doporučené metody pro cloud obsahují WebDAV. Weby, kde ho doporučení rozbilo, opraví aktualizace; soubory a sdílené odkazy ownCloudu se zase otevřou."
+    ]
+  },
   "1.12.2": {
     "en": [
       "Public links of ownCloud without a client certificate work also on sites that check the browser. Before, the check failed.",

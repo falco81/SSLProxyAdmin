@@ -9,6 +9,11 @@ export function parse(s) {
   const [a, b] = h.split("::").map(x => x ? x.split(":") : []), all = b ? [...a, ...Array(8 - a.length - b.length).fill("0"), ...b] : a;
   return [6, all.reduce((n, x) => n * 65536n + BigInt("0x" + x), 0n)];
 }
+/** A server as nginx wants it: brackets around IPv6 and a port when it is missing. */
+export function server(s, port = "") {
+  s = s.trim(); if (parse(s)?.[0] === 6) s = `[${s}]`;
+  return s && port && !/:\d+$/.test(s.replace(/^\[.*\]/, "")) ? `${s}:${port}` : s;
+}
 /** What is wrong with the gateway: "" nothing or not complete yet, "own" the address of the server, "edge" the address of the network or broadcast, "out" outside of all its networks. */
 export function gateway(addresses, gw) {
   const g = parse(gw), nets = addresses.split(/[\s,]+/).map(x => { const [a, p] = x.split("/"), n = parse(a), len = n?.[0] === 4 ? 32 : 128; return n && /^\d+$/.test(p || "") && +p <= len ? { v: n[0], n: n[1], host: BigInt(len - +p) } : null; }).filter(Boolean);

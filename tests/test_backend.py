@@ -148,6 +148,46 @@ def test_name_in_configuration():
         raise AssertionError(bad)
 
 
+def test_ports():
+    import socket, threading
+    o = {"proto": "tcp", "tls": False, "pp": False, "name": "", "info": lambda p: agent.cert_info(p)[0]}
+    def tcp(say):
+        s = socket.create_server(("127.0.0.1", 0))
+        def loop():
+            while True:
+                try: c = s.accept()[0]
+                except OSError: return
+                if say is None: keep.append(c)
+                else: c.sendall(say); c.close()
+        threading.Thread(target=loop, daemon=True).start()
+        return s.getsockname()[1]
+    keep, ask = [], lambda p, **x: backtest.ports([f"127.0.0.1:{p}"], {**o, **x})
+    last = lambda r: r["targets"][0]["steps"][-1]
+    r = ask(tcp(b"220 mail.example.com ready\r\n"))
+    assert r["level"] == "ok" and last(r)["text"] == "220 mail.example.com ready", r
+    r = ask(tcp(b""))
+    assert r["level"] == "warn" and codes({"problems": [], **r}) == ["port_closes"], r
+    wait = backtest.WAIT; backtest.WAIT = .3
+    r = ask(tcp(None))
+    assert r["level"] == "ok" and last(r)["waits"], r
+    r = ask(tcp(b"hello\r\n"), tls=True)
+    assert codes({"problems": [], **r}) == ["port_plain"], r
+    d = socket.create_server(("127.0.0.1", 0)); dead = d.getsockname()[1]; d.close()
+    r = backtest.ports([f"127.0.0.1:{dead}", f"127.0.0.1:{tcp(b'x')}"], o)
+    assert r["level"] == "warn" and codes({"problems": [], **r}) == ["refused"], r
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 0)); p = u.getsockname()[1]
+    assert ask(p, proto="udp")["targets"][0]["problems"][0]["code"] in ("udp_silent", "udp_unknown")
+    threading.Thread(target=lambda: [u.sendto(b"ok", u.recvfrom(99)[1]) for _ in range(4)], daemon=True).start()
+    r = ask(p, proto="udp")
+    assert last(r)["size"] == 2 and r["level"] == "ok", r
+    u.close(); backtest.WAIT = 1.5
+    r = ask(dead, proto="udp")
+    assert codes({"problems": [], **r}) == ["udp_closed"], r
+    was, backtest.resolve = backtest.resolve, lambda h, p: ([], 1, "unknown")
+    r = backtest.ports(["no.example.com:5"], o); backtest.resolve = was
+    assert r["level"] == "bad" and r["targets"][0]["problems"][0]["code"] == "dns"
+
+
 if __name__ == "__main__":
     try:
         for k, f in list(globals().items()):
