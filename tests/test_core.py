@@ -83,6 +83,33 @@ def test_waf():
     assert model.waf_site_write(g, "files", w)[model.WAF + "/before-files.conf"] == f[model.WAF + "/before-files.conf"]
 
 
+def test_waf_address_and_off():
+    f = fixture()
+    w = model.waf_site(f, "files")
+    w["exceptions"] = [{"ip": "192.0.2.7"}, {"ip": "198.51.100.9/24", "rule": 942100, "path": "/a", "target": "ARGS:q"}]
+    g = use(f, model.waf_site_write(f, "files", w))
+    t = g[model.WAF + "/before-files.conf"]
+    assert '@ipMatch 192.0.2.7"' in t and "ctl:ruleEngine=Off" in t and '@ipMatch 198.51.100.0/24"' in t and "chain" in t
+    assert [e.get("ip") for e in model.waf_site(g, "files")["exceptions"]] == ["192.0.2.7", "198.51.100.0/24"]
+    assert model.waf_site_write(g, "files", model.waf_site(g, "files"))[model.WAF + "/before-files.conf"] == t
+    for bad in ({"ip": "0.0.0.0/0"}, {"ip": "x"}, {}, {"ip": "192.0.2.7", "target": "ARGS:q"}):
+        assert refuses(model.waf_site_write, f, "files", {**w, "exceptions": [bad]}), bad
+    f = {**f, model.CUSTOM: "# own\nSecRule x\n"}
+    g = {**f, **model.waf_off_write(f, [{"rule": 942100, "msg": "SQL"}, {"rule": 920350}])}
+    assert [x["rule"] for x in model.waf_off(g)] == [920350, 942100] and "SecRuleRemoveById 942100\n" in g[model.CUSTOM]
+    assert model.waf_custom(g) == f[model.CUSTOM] and [x["rule"] for x in model.waf_off({**g, **model.waf_custom(g, "# new")})] == [920350, 942100]
+    assert model.waf_off_write(g, [])[model.CUSTOM] == f[model.CUSTOM] and refuses(model.waf_off_write, f, [{"rule": 949110}])
+
+
+def test_refused():
+    f = fixture()
+    g = use(f, model.refused(f))
+    assert "include snippets/refused.conf;" in g[model.COMMON] and not model.refused(g)
+    assert max(len(x) for x in g[model.REFUSED_SNIP].split("'")) < 4000                 # the longest value that nginx can read
+    r = collect.parse_access('192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0100] "GET / HTTP/2.0" 403 10 "-" "x" TLSv1.3 rt=0.010 up=- us=- sh= id=0a1b-2c3d-4e5f')
+    assert r["uid"] == "0a1b-2c3d-4e5f" and r["sh"] == "" and collect.kind(r, "x") == "waf"
+
+
 def test_pools_and_ports():
     f = fixture()
     sv = [{"addr": "192.0.2.1:443", "weight": 2}, {"addr": "[2001:db8::1]:443", "max_fails": 2, "fail_timeout": "20s"}]

@@ -402,7 +402,7 @@ def op_stats(a):
 def op_events(a):
     r = str(a.get("rule") or "")
     need(not r or r.isdigit(), "a rule is a number")
-    return COL.events(int(a.get("hours", 24)), str(a.get("site") or ""), str(a.get("ip") or ""), r, str(a.get("q") or "")[:200], a.get("blocked"), int(a.get("before") or 0), min(200, int(a.get("limit") or 60)))
+    return COL.events(int(a.get("hours", 24)), str(a.get("site") or ""), str(a.get("ip") or ""), r, str(a.get("q") or "")[:200], a.get("blocked"), int(a.get("before") or 0), min(200, int(a.get("limit") or 60)), max(0, int(a.get("offset") or 0)))
 
 
 def op_event(a):
@@ -439,7 +439,7 @@ def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
 
 def op_log(a):
     """access: requests of sites. error: messages of nginx. journal: messages of the system."""
-    kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(1000, int(a.get("limit") or 200))
+    kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
     if kind == "access":
         site, st, after = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0)
         paths = [p for p in glob.glob(collect.LOGS + "/*.log") if not p.endswith("/error.log")]
@@ -1322,6 +1322,8 @@ def op_rules(_):
     if _rules["key"] != key:
         out = []
         for p, _ in key:
+            if re.search(r"-(?:901|905|949|959|980)-", p):        # preparation and final evaluation, there is nothing to switch
+                continue
             t = re.sub(r"(?m)^\s*#.*$", "", read(p))
             for m in re.finditer(r'(?m)^Sec(?:Rule|Action)\b(?:.*\\\n)*.*$', t):
                 s = m.group(0)
@@ -1330,7 +1332,7 @@ def op_rules(_):
                     pl, sv = re.search(r"paranoia-level/(\d)", s), re.search(r"severity:'?(\w+)", s)
                     out.append({"id": int(i.group(1)), "msg": g.group(1), "pl": int(pl.group(1)) if pl else 0, "severity": sv.group(1).lower() if sv else "", "file": os.path.basename(p)[:-5], "tag": (re.search(r"tag:'attack-([\w-]+)'", s) or ["", ""])[1]})
         _rules.update(key=key, list=out)
-    return {"rules": _rules["list"]}
+    return {"rules": _rules["list"], "hits": COL.rule_hits()}
 
 
 def op_waf_try(a):

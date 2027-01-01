@@ -9,7 +9,7 @@ export const A = ({ href, kind = "", icon, children, cls = "", ...p }) => html`<
 export const Note = ({ kind = "", icon, children }) => html`<div class=${"note " + kind}><${Ico} n=${icon || (kind === "good" ? "circle-check" : kind === "bad" ? "circle-alert" : kind === "warn" ? "triangle-alert" : "info")}/><div class="grow stack-s">${children}</div></div>`;
 export const Empty = ({ children }) => html`<div class="empty">${children}</div>`;
 export const Load = () => html`<div class="load" role="status">${t("Loading")}</div>`;
-export const Head = ({ title, back, children, sub }) => html`<header class="head"><div>${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div>${children}</header>`;
+export const Head = ({ title, back, children, sub }) => html`<header class="head"><div class="ht">${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}</h1>${sub && html`<p title=${sub}>${sub}</p>`}</div>${children}</header>`;
 export const Panel = ({ title, acts, children, flush, cls = "" }) => html`<section class=${"panel " + cls}>${title && html`<div class="ph"><h2>${title}</h2>${acts}</div>`}${flush ? children : html`<div class="pb">${children}</div>`}</section>`;
 export const CC = ({ c, state = "" }) => html`<span class=${"cc " + state} title=${land(c)}>${c && c !== "--" ? c : "?"}</span>`;
 let uid = 0;
@@ -26,6 +26,27 @@ export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role
 export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">${tabs.filter(Boolean).map(([k, l]) => html`<button type="button" role="tab" aria-selected=${String(v === k)} onClick=${() => set(k)}>${l}</button>`)}</div>`;
 export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
 export const Find = ({ v, set, ph }) => html`<div class="find"><${Ico} n="search"/><${In} v=${v} set=${set} placeholder=${ph} aria-label=${ph} type="search"/></div>`;
+/** A list: the filters above and the pages below stay in place, only the rows scroll. */
+export const List = ({ bar, foot, split, children }) => html`<section class=${"list" + (split ? " duo" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;
+const SIZES = [25, 50, 100, 200];
+/** State of pages. It returns to the first one when the key (the filters) changes. */
+export function usePages(key) {
+  const [o, so] = useState({ key, p: 0 }), [n, sn] = useState(() => { try { return SIZES.find(x => x === +localStorage.rows) || 50; } catch { return 50; } }), p = o.key === key ? o.p : 0, ref = useRef(0);
+  useEffect(() => { if (ref.current !== p) { ref.current = p; document.querySelector(".list .lb")?.scrollTo(0, 0); document.querySelector(".list.duo .lb>*")?.scrollTo(0, 0); } }, [p, key]);
+  return { p, n, set: x => so({ key, p: x }), size: x => { try { localStorage.rows = x; } catch { } sn(+x); so({ key, p: 0 }); }, cut: l => { const q = Math.min(p, Math.max(0, Math.ceil(l.length / n) - 1)); return l.slice(q * n, q * n + n); } };
+}
+/** total: number of all rows. Without it (logs) more says whether an older page exists. */
+export function Pager({ s, total, more, rows = 0 }) {
+  const last = total == null ? null : Math.max(0, Math.ceil(total / s.n) - 1), p = last == null ? s.p : Math.min(s.p, last), B = (i, icon, label, off) => html`<${Btn} kind="quiet" cls="s sq" icon=${icon} label=${label} disabled=${off} onClick=${() => s.set(i)}/>`;
+  const near = last == null ? [p] : [...new Set([0, p - 1, p, p + 1, last])].filter(i => i >= 0 && i <= last), from = p * s.n + 1, to = last == null ? p * s.n + rows : Math.min(total, from + s.n - 1);
+  return html`<nav class="pager" aria-label=${t("Pages")}><span class="dim small num grow">${total === 0 || last == null && !rows ? "" : last == null ? t("{a} to {b}", { a: nf(from), b: nf(to) }) : t("{a} to {b} of {n}", { a: nf(from), b: nf(to), n: nf(total) })}</span><label class="row small dim hide-s">${t("Rows on a page")}<${Sel} cls="w s" v=${s.n} set=${s.size} opts=${SIZES}/></label>
+  <div class="row pg">${B(p - 1, "chevron-left", t("Previous page"), p === 0)}${near.map((i, k) => html`${k > 0 && i - near[k - 1] > 1 && html`<span class="faint">…</span>`}<button type="button" class="num" aria-current=${i === p ? "page" : null} onClick=${() => s.set(i)}>${nf(i + 1)}</button>`)}${B(p + 1, "chevron-right", t("Next page"), last == null ? !more : p >= last)}</div></nav>`;
+}
+/** Text with the searched words marked. */
+export function Mark({ s, q }) {
+  const w = (q || "").trim().split(/\s+/).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")); s = String(s ?? ""); if (!w.length) return s;
+  return s.split(new RegExp(`(${w.join("|")})`, "gi")).map((x, i) => i % 2 ? html`<mark>${x}</mark>` : x);
+}
 export const Status = ({ s }) => html`<span class=${"st s" + (s === 444 ? "x" : String(s)[0])}>${s}</span>`;
 export const Meter = ({ p }) => html`<div class="meter" role="meter" aria-valuenow=${Math.round(p)} aria-valuemin="0" aria-valuemax="100"><i class=${p > 90 ? "bad" : p > 75 ? "warn" : ""} style=${`width:${Math.max(1, Math.min(100, p))}%`}></i></div>`;
 

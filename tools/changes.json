@@ -1,4 +1,18 @@
 {
+  "1.7.0": {
+    "en": [
+      "A refused visitor sees a page with a number. Find the event by it in WAF and IPS, in the log or with Ctrl K.",
+      "The detail of an event offers a repair of the rules for requests like that one, trust for the address and switching a rule off on all sites. It also tells when the address is blocked.",
+      "Rules of the WAF show their state, exceptions and events. They can be filtered, sorted and switched on and off.",
+      "Lists have filters that stay at the top and pages that stay at the bottom, only the rows scroll. Headers of pages are smaller and their texts shorter."
+    ],
+    "cs": [
+      "Odmítnutý návštěvník uvidí stránku s číslem. Událost podle něj najdete ve WAF a IPS, v logu nebo přes Ctrl K.",
+      "Detail události nabízí opravu pravidel pro podobné požadavky, důvěru pro adresu a vypnutí pravidla na všech webech. Upozorní i na to, že je adresa zablokovaná.",
+      "Pravidla WAF ukazují stav, výjimky a události. Jdou filtrovat, řadit, zapínat a vypínat.",
+      "Seznamy mají filtry ukotvené nahoře a stránkování dole, posouvají se jen řádky. Hlavičky stránek jsou menší a jejich texty kratší."
+    ]
+  },
   "1.6.0": {
     "en": [
       "Sites: an application that lives in a path of its server, like /mail/, can be published without it. Turn on “hide /mail/ from visitors” at the path, nothing changes on the backend.",

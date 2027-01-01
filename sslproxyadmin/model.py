@@ -633,6 +633,7 @@ TARGET = re.compile(r"(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUES
 
 
 def waf_site_write(files: dict, slug: str, w: dict) -> dict:
+    """An exception: {rule, path, target, ip, note}. Without a rule it needs an address, for which nothing is checked."""
     before, after = "", ""
     if w["mode"] == "detect":
         before += "SecRuleEngine DetectionOnly\n"
@@ -644,8 +645,16 @@ def waf_site_write(files: dict, slug: str, w: dict) -> dict:
         before += "#api " + json.dumps(l, ensure_ascii=False) + "\n" + shield.api_rules(l)
     ids = set()
     for e in w["exceptions"]:
-        rule, path, target = str(e["rule"]), str(e.get("path") or ""), str(e.get("target") or "")
-        need(re.fullmatch(r"\d{3,7}", rule), "a rule is a number")
+        rule, path, target, ip = str(e.get("rule") or ""), str(e.get("path") or ""), str(e.get("target") or ""), str(e.get("ip") or "").strip()
+        if ip:
+            try:
+                net = ipaddress.ip_network(ip, strict=False)
+            except ValueError:
+                raise ModelError(f"{ip} is not an address or a network") from None
+            need(net.prefixlen >= 8, "this network is too large for an exception")
+            ip = str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+        need(re.fullmatch(r"\d{3,7}", rule) or not rule and ip, "a rule is a number")
+        need(rule or not target, "choose a rule, only then a part of the request can be left out")
         need(not path or re.fullmatch(r"/[^\s\"'\\\x00-\x1f]{0,300}", path), "a path starts with / and has no spaces or quotes")
         need(not target or TARGET.fullmatch(target), f"{target} is not a part of a request that can be left out")
         need(path or target or rule not in ("949110", "959100"), "switching off this rule would stop all blocking, make an exception for the rule that raised the score")
@@ -655,10 +664,12 @@ def waf_site_write(files: dict, slug: str, w: dict) -> dict:
             i = max([0, *ids, *(int(x.get("id") or 0) for x in w["exceptions"])]) + 1
         need(i < 10000, "too many exceptions")
         ids.add(i)
-        m = {"id": i, "rule": int(rule), "path": path, "target": target, "note": note(e.get("note")), "by": note(e.get("by")), "at": int(e.get("at") or time.time()), "msg": note(e.get("msg"))}
+        m = {"id": i, "rule": int(rule or 0), "path": path, "target": target, **({"ip": ip} if ip else {}), "note": note(e.get("note")), "by": note(e.get("by")), "at": int(e.get("at") or time.time()), "msg": note(e.get("msg"))}
         meta = "#@ " + json.dumps(m, ensure_ascii=False) + "\n"
-        if path:
-            act = f"ctl:ruleRemoveTargetById={rule};{target}" if target else f"ctl:ruleRemoveById={rule}"
+        act = "ctl:ruleEngine=Off" if not rule else f"ctl:ruleRemoveTargetById={rule};{target}" if target else f"ctl:ruleRemoveById={rule}"
+        if ip:
+            before += meta + f'SecRule REMOTE_ADDR "@ipMatch {ip}" "id:{20000 + i},phase:1,pass,nolog,t:none,' + (f'chain"\n  SecRule REQUEST_FILENAME "@beginsWith {path}" "t:none,{act}"\n' if path else f'{act}"\n')
+        elif path:
             before += meta + f'SecRule REQUEST_FILENAME "@beginsWith {path}" "id:{20000 + i},phase:1,pass,nolog,t:none,{act}"\n'
         elif target:
             after += meta + f'SecRuleUpdateTargetById {rule} "!{target}"\n'
@@ -666,6 +677,69 @@ def waf_site_write(files: dict, slug: str, w: dict) -> dict:
             after += meta + f"SecRuleRemoveById {rule}\n"
     b, a = f"{WAF}/before-{slug}.conf", f"{WAF}/after-{slug}.conf"
     return {b: _join(_split(files.get(b, ""))[0], before), a: _join(_split(files.get(a, ""))[0], after)}
+
+
+def waf_off(files: dict) -> list[dict]:
+    """Rules switched off on all sites. They are kept in a part of custom.conf, which every site includes after the rules."""
+    return [json.loads(m.group(1)) for m in re.finditer(r"^#@ (\{.*\})$", _split(files.get(CUSTOM, ""))[1], re.M)]
+
+
+def waf_off_write(files: dict, l: list[dict]) -> dict:
+    t, seen = "", set()
+    for e in sorted(l, key=lambda e: int(e["rule"])):
+        rule = int(e["rule"])
+        need(100 <= rule <= 9999999, "a rule is a number")
+        need(rule not in (949110, 959100, 980170), "switching off this rule would stop all blocking, make an exception for the rule that raised the score")
+        if rule not in seen:
+            seen.add(rule)
+            t += "#@ " + json.dumps({"rule": rule, "msg": note(e.get("msg")), "note": note(e.get("note")), "by": note(e.get("by")), "at": int(e.get("at") or time.time())}, ensure_ascii=False) + f"\nSecRuleRemoveById {rule}\n"
+    return {CUSTOM: _join(_split(files.get(CUSTOM, ""))[0], t)}
+
+
+def waf_custom(files: dict, text: str | None = None):
+    """Own rules without the part managed by the web; with a text the new content of the file."""
+    own, managed = _split(files.get(CUSTOM, ""))
+    return own if text is None else {CUSTOM: _join(text.replace("\r", "").rstrip("\n") + "\n", managed)}
+
+
+# ------------------------------------------------------- page with a number
+
+REFUSED, REFUSED_SNIP = CONF + "/05-refused.conf", SNIP + "/refused.conf"
+_REFUSED = {"en": ("The request was refused", "The protection of this site considered the request dangerous. If you were doing nothing unusual, send this number to the administrator of the site.", "Number of the request"),
+            "cs": ("Požadavek byl odmítnut", "Ochrana této stránky považovala požadavek za nebezpečný. Pokud jste nedělali nic neobvyklého, pošlete toto číslo správci stránky.", "Číslo požadavku"),
+            "sk": ("Požiadavka bola odmietnutá", "Ochrana tejto stránky považovala požiadavku za nebezpečnú. Ak ste nerobili nič neobvyklé, pošlite toto číslo správcovi stránky.", "Číslo požiadavky")}
+
+
+def refused(files: dict) -> dict:
+    """A visitor refused by the proxy sees a number. The same number is in the record of the WAF and in the log of requests."""
+    m = lambda name, i: f"map $spa_lang ${name} {{\n    default  \"{_REFUSED['en'][i]}\";\n" + "".join(f"    {k}  \"{_REFUSED[k][i]}\";\n" for k in ("cs", "sk")) + "}\n"
+    t = "# PAGE FOR REFUSED REQUESTS - written by SSLProxyAdmin\n" + r"""map $request_id $spa_id {
+    default  $request_id;
+    "~^(?<spa_a>.{4})(?<spa_b>.{4})(?<spa_c>.{4})"  "$spa_a-$spa_b-$spa_c";
+}
+map $http_accept_language $spa_lang {
+    default  en;
+    "~*^cs"  cs;
+    "~*^sk"  sk;
+}
+""" + m("spa_title", 0) + m("spa_text", 1) + m("spa_label", 2) + "modsecurity_transaction_id $spa_id;\n"
+    page = ('<!doctype html><html lang="$spa_lang"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>$spa_title</title><style>'
+            ':root{color-scheme:light dark;--g:#e7f0ee;--i:#0c2b2e;--d:#4a6c6d;--c:#fbfefd;--s:#c4442f}@media(prefers-color-scheme:dark){:root{--g:#0e2529;--i:#ecf7f3;--d:#abcac5;--c:#143034;--s:#ff8570}}'
+            'body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--g);color:var(--i);font:17px/1.55 system-ui,sans-serif}main{max-width:27rem;padding:2rem}h1{font-size:1.5rem;line-height:1.25;margin:0 0 .6rem}p{margin:0;color:var(--d)}'
+            'dl{margin:1.6rem 0 0;padding:1rem 1.2rem;border-radius:12px;background:var(--c);border-left:4px solid var(--s)}dt{font-size:.85rem;color:var(--d)}dd{margin:.15rem 0 0;font:600 1.35rem/1.3 ui-monospace,monospace;user-select:all}</style></head>'
+            '<body><main><h1>$spa_title</h1><p>$spa_text</p><dl><dt>$spa_label</dt><dd>$spa_id</dd></dl></main></body></html>')
+    out = {REFUSED: t, REFUSED_SNIP: "# PAGE FOR REFUSED REQUESTS - written by SSLProxyAdmin, part of every site\nerror_page 403 @spa_refused;\nlocation @spa_refused {\n    modsecurity off;\n    default_type \"text/html; charset=utf-8\";\n    return 403 '" + page + "';\n}\n"}
+    c = files.get(COMMON, "")
+    if "snippets/refused.conf" not in c:
+        n = re.sub(r"(?m)^(if \(\$geo_block\).*\n(?:include snippets/shield\.conf;\n)?)", r"\1include snippets/refused.conf;\n", c, count=1)
+        need(n != c, f"{COMMON} has no line with $geo_block")
+        out[COMMON] = n
+    m = files.get("/etc/nginx/nginx.conf", "")
+    if "id=$spa_id" not in m:
+        n = re.sub(r"(us=\$upstream_status sh=\$shield)'", r"\1 id=$spa_id'", m, count=1)
+        if n != m:
+            out["/etc/nginx/nginx.conf"] = n
+    return {p: x for p, x in out.items() if files.get(p) != x}
 
 
 def waf_global(files: dict) -> dict:

@@ -11,7 +11,8 @@ from datetime import datetime
 
 LOGS = "/var/log/nginx"
 AUDIT = LOGS + "/modsec/audit.log"
-LINE = re.compile(r'(\S+) \[([A-Z-]{2})\] - (\S+) \[([^\]]+)\] "((?:\\.|[^"\\])*)" (\d{3}) (\d+) "((?:\\.|[^"\\])*)" "((?:\\.|[^"\\])*)" (\S+) rt=(\S+) up=(.*?) us=(.*?)(?: sh=(\S*))?$')
+LINE = re.compile(r'(\S+) \[([A-Z-]{2})\] - (\S+) \[([^\]]+)\] "((?:\\.|[^"\\])*)" (\d{3}) (\d+) "((?:\\.|[^"\\])*)" "((?:\\.|[^"\\])*)" (\S+) rt=(\S+) up=(.*?) us=(.*?)(?: sh=(\S*))?(?: id=(\S*))?$')
+UID = re.compile(r"([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})")          # the number on the page for refused visitors
 COLS = ("total", "ok", "redirect", "client", "server", "geo", "limited", "waf", "bots", "other", "bytes", "ms")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pos(path TEXT PRIMARY KEY, inode INTEGER, off INTEGER);
@@ -29,7 +30,7 @@ def parse_access(line: str) -> dict | None:
     m = LINE.match(line)
     if not m:
         return None
-    ip, cc, user, t, req, status, size, ref, ua, tls, rt, up, us, sh = m.groups()
+    ip, cc, user, t, req, status, size, ref, ua, tls, rt, up, us, sh, uid = m.groups()
     try:
         ts = int(datetime.strptime(t, "%d/%b/%Y:%H:%M:%S %z").timestamp())
         ms = int(float(rt) * 1000)
@@ -37,7 +38,7 @@ def parse_access(line: str) -> dict | None:
         return None
     p = req.split(" ")
     return {"t": ts, "ip": ip, "cc": cc, "user": user, "method": p[0][:20] if len(p) > 1 else "", "uri": p[1] if len(p) > 1 else req, "proto": p[2] if len(p) > 2 else "",
-            "status": int(status), "size": int(size), "ref": ref, "ua": ua, "tls": tls, "ms": ms, "up": up.strip(), "us": us.strip(), "sh": sh or ""}
+            "status": int(status), "size": int(size), "ref": ref, "ua": ua, "tls": tls, "ms": ms, "up": up.strip(), "us": us.strip(), "sh": sh or "", "uid": uid or ""}
 
 
 SEARCH = re.compile(r"Googlebot|bingbot|Applebot/|SeznamBot|YandexBot|Baiduspider|DuckDuckBot", re.I)
@@ -333,8 +334,11 @@ class Collector:
                 "sites": self.q(f"SELECT site, {sums} FROM {tab} WHERE t>=? GROUP BY site ORDER BY total DESC", since),
                 "countries": top("cc", 250), "ips": top("ip", 15), "paths": top("path", 15), "status": top("status", 40)}
 
-    def events(self, hours=24, site="", ip="", rule="", q="", blocked=None, before=0, limit=60) -> dict:
+    def events(self, hours=24, site="", ip="", rule="", q="", blocked=None, before=0, limit=60, offset=0) -> dict:
         w, a = ["t>=?"], [int(time.time()) - int(hours) * 3600]
+        m = UID.fullmatch(q.strip().lower())
+        if m:                                                   # a number from a visitor: when it happened does not matter
+            w, a, q = ["uid=?"], ["-".join(m.groups())], ""
         for c, v in (("site=?", site), ("ip=?", ip), ("rules LIKE ?", f'%"id": {int(rule)},%' if rule else ""), ("(uri LIKE ? OR rules LIKE ?)", f"%{q}%" if q else "")):
             if v:
                 w.append(c)
@@ -343,7 +347,7 @@ class Collector:
             w.append("blocked=?")
             a.append(int(blocked))
         cond = " AND ".join(w)
-        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,rules FROM waf WHERE {cond} {'AND id<' + str(int(before)) if before else ''} ORDER BY id DESC LIMIT {int(limit)}", *a)
+        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,rules FROM waf WHERE {cond} {'AND id<' + str(int(before)) if before else ''} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         for r in rows:
             r["rules"] = [x for x in json.loads(r["rules"])]
         out = {"events": rows, "total": self.q(f"SELECT COUNT(*) n FROM waf WHERE {cond}", *a)[0]["n"]}
@@ -357,6 +361,14 @@ class Collector:
             out["rules"] = sorted(cnt.values(), key=lambda c: -c["n"])[:12]
             out["ips"] = self.q(f"SELECT ip, cc, COUNT(*) n, MAX(t) last FROM waf WHERE {cond} GROUP BY ip ORDER BY n DESC LIMIT 12", *a)
         return out
+
+    def rule_hits(self, days: int = 30) -> dict:
+        """Number of recorded requests for each rule."""
+        cnt: dict = {}
+        for r in self.q("SELECT rules FROM waf WHERE t>=? ORDER BY id DESC LIMIT 20000", int(time.time()) - days * 86400):
+            for i in set(re.findall(r'\{"id": (\d+),', r["rules"])):
+                cnt[i] = cnt.get(i, 0) + 1
+        return cnt
 
 
 def meminfo() -> dict:

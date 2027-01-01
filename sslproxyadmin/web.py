@@ -5,6 +5,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -265,7 +266,7 @@ def users(r, d):
 def audit_list(r, d):
     with connect() as c:
         q = f"%{r.q.get('q', '')}%"
-        return {"audit": rows(c, "SELECT at,user,ip,action,detail FROM audit WHERE user LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ? ORDER BY id DESC LIMIT 300", q, q, q, q)}
+        return {"audit": rows(c, "SELECT at,user,ip,action,detail FROM audit WHERE user LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ? ORDER BY id DESC LIMIT 2000", q, q, q, q)}
 
 
 @route("POST", "/users", "admin", sudo=True)
@@ -381,7 +382,6 @@ def geo_save(r, d):
     if "admin" in d and d["admin"] != g["admin"]:
         if ROLES[r.user["role"]] < 2:
             raise ApiError("your account does not allow this", 403)
-        import ipaddress
         a = ipaddress.ip_address(r.ip)
         if not any(a in ipaddress.ip_network(model.network(x["net"]), strict=False) for x in d["admin"]):
             raise ApiError(f"your own address {r.ip} would not be in the networks of the administration, you would lose access")
@@ -401,7 +401,6 @@ def block(r, d):
     if d.get("add"):
         x = d["add"]
         n = model.network(x["net"])
-        import ipaddress
         net = ipaddress.ip_network(n)
         g = model.geo_read(f["files"])
         for t in [*g["trusted"], *g["admin"]]:
@@ -676,7 +675,7 @@ def tree(r, d):
 def waf(r, d):
     f = files()["files"]
     return {"global": model.waf_global(f), "sites": [{"id": s["id"], "name": s["names"][0], "mode": s["waf"], "enabled": s["enabled"], **{k: v for k, v in model.waf_site(f, s["id"]).items() if k != "mode"}} for s in model.sites(f) if not s["admin"]],
-            "custom": f.get(model.CUSTOM, "")}
+            "off": model.waf_off(f), "custom": model.waf_custom(f)}
 
 
 @route("POST", "/waf", "operator")
@@ -687,30 +686,44 @@ def waf_save(r, d):
 
 @route("POST", "/waf/custom", "admin")
 def waf_custom(r, d):
-    return change(r, files(), {model.CUSTOM: str(d["text"]).replace("\r", "").rstrip("\n") + "\n"}, "own rules of the WAF", d)
+    f = files()
+    return change(r, f, model.waf_custom(f["files"], str(d["text"])), "own rules of the WAF", d)
 
 
 @route("POST", "/waf/exception", "operator")
 def waf_exception(r, d):
-    """add: {rule, path, target, note, msg} or remove: id, for sites: [ids]."""
+    """add: {rule, path, target, ip, note, msg} or a list of them, or remove: id, for sites: [ids]."""
     f, ch = files(), {}
+    add = d.get("add") or []
+    add = add if isinstance(add, list) else [add]
     cur = dict(f["files"])
     have = {s["id"] for s in model.sites(cur) if not s["admin"]}
     for sid in d["sites"]:
         if sid not in have:
             raise ApiError("the site does not exist any more", 404)
         w = model.waf_site(cur, sid)
-        if d.get("add"):
-            e = {k: d["add"].get(k) for k in ("rule", "path", "target", "note", "msg")}
-            if any(all(str(x.get(k) or "") == str(e.get(k) or "") for k in ("rule", "path", "target")) for x in w["exceptions"]):
-                raise ApiError("this exception already exists")
-            w["exceptions"].append({**e, "by": r.name, "at": int(time.time())})
-        else:
+        for a in add:
+            e = {k: a.get(k) for k in ("rule", "path", "target", "ip", "note", "msg")}
+            if not any(all(str(x.get(k) or "") == str(e.get(k) or "") for k in ("rule", "path", "target", "ip")) for x in w["exceptions"]):
+                w["exceptions"].append({**e, "by": r.name, "at": int(time.time())})
+        if not add:
             w["exceptions"] = [x for x in w["exceptions"] if x["id"] != d["remove"]]
         x = model.waf_site_write(cur, sid, w)
         cur.update(x)
         ch.update(x)
-    return change(r, f, ch, f"exception for rule {d['add']['rule']}" if d.get("add") else "exception removed", d)
+    if add and all(f["files"].get(p) == t for p, t in ch.items()):
+        raise ApiError("this exception already exists")
+    return change(r, f, ch, "exception removed" if not add else f"exception for address {add[0]['ip']}" if add[0].get("ip") else f"exception for rule {', '.join(dict.fromkeys(str(a['rule']) for a in add))}", d)
+
+
+@route("POST", "/waf/rule", "operator")
+def waf_rule(r, d):
+    """Switches one rule off or on again on all sites."""
+    f, rule = files(), int(d["rule"])
+    l = [x for x in model.waf_off(f["files"]) if x["rule"] != rule]
+    if d.get("off"):
+        l.append({"rule": rule, "msg": d.get("msg"), "note": d.get("note"), "by": r.name, "at": int(time.time())})
+    return change(r, f, model.waf_off_write(f["files"], l), f"rule {rule} switched {'off' if d.get('off') else 'on'} on all sites", d)
 
 
 @route("GET", "/waf/rules")
@@ -721,12 +734,18 @@ def waf_rules(r, d):
 @route("GET", "/waf/events")
 def waf_events(r, d):
     q = r.q
-    return agent.call("events", hours=q.get("hours", 24), site=q.get("site"), ip=q.get("ip"), rule=q.get("rule"), q=q.get("q"), before=q.get("before"), limit=q.get("limit"), blocked={"1": True, "0": False}.get(q.get("blocked")))
+    return agent.call("events", hours=q.get("hours", 24), site=q.get("site"), ip=q.get("ip"), rule=q.get("rule"), q=q.get("q"), before=q.get("before"), limit=q.get("limit"), offset=q.get("offset"), blocked={"1": True, "0": False}.get(q.get("blocked")))
 
 
 @route("GET", "/waf/events/{id}")
 def waf_event(r, d):
-    return agent.call("event", id=r.q["id"])
+    e = agent.call("event", id=r.q["id"])
+    try:
+        ip = ipaddress.ip_address(e["ip"])
+        e["banned"] = next((x["net"] for x in model.block_read(files()["files"]) if ip in ipaddress.ip_network(x["net"]) and not (x["until"] and x["until"] < time.time())), "")
+    except ValueError:
+        pass
+    return e
 
 
 @route("POST", "/waf/try", "operator")

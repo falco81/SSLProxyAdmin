@@ -8,7 +8,7 @@ export const WAF = () => ({ on: t("WAF blocks"), detect: t("WAF only records"), 
 const wk = { on: "good", detect: "warn", off: "bad" };
 export function Sites() {
   const s = useApi(() => api("/sites")), o = useApi(() => api("/overview"), [], 20000);
-  return html`<${Head} title=${t("Sites")} sub=${t("Everything published through this proxy. Each site is redirected from http to https by itself.")}>${can("operator") && html`<${A} href="/sites/new" kind="primary" icon="plus">${t("New site")}</${A}>`}</${Head}>
+  return html`<${Head} title=${t("Sites")} sub=${t("Everything published through this proxy.")}>${can("operator") && html`<${A} href="/sites/new" kind="primary" icon="plus">${t("New site")}</${A}>`}</${Head}>
   <${State} s=${s}>${d => html`<div class="sites">${d.sites.map(x => { const up = x.locations.filter(l => l.kind === "proxy"), tg = [...new Set(up.map(l => l.target))], b = o.data?.backends || {}, down = tg.filter(u => b[(u.match(/^https?:\/\/[^/]+/) || [])[0]]?.ok === false);
     return html`<a class=${"site" + (x.enabled ? "" : " off")} href=${x.admin ? "/settings" : "/sites/" + x.id} key=${x.id}><div class="stack-s"><h2>${x.names[0]}</h2>${x.names.length > 1 && html`<span class="dim small any">${x.names.slice(1).join(", ")}</span>`}</div>
       <div class="stack-s to">${x.admin ? html`<span style="font-family:var(--text)">${t("This administration")}</span>` : tg.length ? tg.slice(0, 3).map(u => html`<span class="row"><span class=${"dot " + (down.includes(u) ? "bad" : b[(u.match(/^https?:\/\/[^/]+/) || [])[0]] ? "good" : "")} title=${down.includes(u) ? t("does not answer") : ""}></span><span class="any">${u}</span></span>`) : html`<span>${t("no backend")}</span>`}</div>
