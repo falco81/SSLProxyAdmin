@@ -1,4 +1,12 @@
 {
+  "1.13.2": {
+    "en": [
+      "The test of a UDP port uses ping again instead of TCP ports. Ping is optional: without an answer the test goes on and shows no warning. A service that does not reply is described as \"sent, no reply\", which is normal for UDP."
+    ],
+    "cs": [
+      "Test portu UDP zase používá ping místo portů TCP. Ping je nepovinný: bez odpovědi test pokračuje a nic nehlásí jako problém. U služby, která neodpoví, píše „odesláno, bez odpovědi“, což je u UDP běžné."
+    ]
+  },
   "1.13.1": {
     "en": [
       "A click next to an open window no longer closes it, anywhere in the application. The cross, the buttons and Escape do. Find has its own cross.",

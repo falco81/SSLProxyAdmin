@@ -177,13 +177,13 @@ def test_ports():
     assert r["level"] == "warn" and codes({"problems": [], **r}) == ["refused"], r
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 0)); p = u.getsockname()[1]
     assert ask(p, proto="udp")["targets"][0]["problems"][0]["code"] in ("udp_silent", "udp_unknown")
-    was, seen = (backtest.ping, backtest.alive), []
-    for on in (443, 0):                                          # a server that does not answer to ping
-        backtest.ping, backtest.alive = lambda ip: -1, lambda ip: on
+    was, seen = backtest.ping, []
+    for ms in (3, -1):                                           # ping is optional
+        backtest.ping = lambda ip: ms
         x = ask(p, proto="udp")["targets"][0]
         seen.append((x["level"], x["steps"][0]["state"], x["problems"][0]["code"]))
-    backtest.ping, backtest.alive = was
-    assert seen == [("ok", "ok", "udp_silent"), ("warn", "off", "udp_unknown")], seen
+    backtest.ping = was
+    assert seen == [("ok", "ok", "udp_silent"), ("ok", "off", "udp_unknown")], seen
     threading.Thread(target=lambda: [u.sendto(b"ok", u.recvfrom(99)[1]) for _ in range(8)], daemon=True).start()
     r = ask(p, proto="udp")
     assert last(r)["size"] == 2 and r["level"] == "ok", r
