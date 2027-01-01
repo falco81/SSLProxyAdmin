@@ -10,32 +10,26 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
+import shutil
 import struct
 import threading
 import time
 import traceback
+from datetime import datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, fw, model, ngx, release, shield
+from . import __version__, agent, balance, fw, model, ngx, release, remote, shield, store, targets
+from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-DB = os.environ.get("SPA_DB", "/var/lib/sslproxyadmin/web.db")
 PORT = int(os.environ.get("SPA_PORT", "8447"))
 COOKIE = "__Host-spa"
 ROLES = {"viewer": 0, "operator": 1, "admin": 2}
 HOURS = 12
 SUDO = 15 * 60                                                   # seconds for which a repeated password is remembered
 FAILS: dict = {}
-SCHEMA = """
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE, password TEXT, role TEXT, active INTEGER DEFAULT 1, totp TEXT DEFAULT '', prefs TEXT DEFAULT '{}', created INTEGER, last INTEGER);
-CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER REFERENCES users(id) ON DELETE CASCADE, ip TEXT, agent TEXT, at INTEGER, seen INTEGER, sudo INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, user TEXT, ip TEXT, action TEXT, detail TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
-"""
 
 
 class ApiError(Exception):
@@ -44,39 +38,10 @@ class ApiError(Exception):
         self.status, self.extra = status, {**({"code": code} if code else {}), **extra}
 
 
-@contextlib.contextmanager
-def connect():
-    c = sqlite3.connect(DB, timeout=20)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA foreign_keys=ON")
-    try:
-        with c:
-            yield c
-    finally:
-        c.close()
-
-
-def init():
-    with connect() as c:
-        c.executescript(SCHEMA)
-
-
-def one(c, sql, *a):
-    r = c.execute(sql, a).fetchone()
-    return dict(r) if r else None
-
-
-def rows(c, sql, *a):
-    return [dict(r) for r in c.execute(sql, a)]
-
-
-def setting(k, v=None):
-    with connect() as c:
-        if v is not None:
-            c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
-            return v
-        r = one(c, "SELECT v FROM settings WHERE k=?", k)
-        return r["v"] if r else ""
+class Download:
+    """A file sent to the browser piece by piece."""
+    def __init__(self, path):
+        self.path = path
 
 
 # ----------------------------------------------------------------- accounts
@@ -161,11 +126,6 @@ class Req:
             audit(c, self.name, self.ip, action, detail)
 
 
-def audit(c, user, ip, action, detail=""):
-    c.execute("INSERT INTO audit(at,user,ip,action,detail) VALUES(?,?,?,?,?)", (int(time.time()), user, ip, action, str(detail)[:1000]))
-    c.execute("DELETE FROM audit WHERE id < (SELECT MAX(id) FROM audit) - 20000")
-
-
 def session(r: Req):
     if not r.token:
         return None
@@ -225,7 +185,7 @@ def login(r, d):
 
 
 def public(u):
-    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else ""}
+    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else "", "backup": u["role"] == "admin" and remote.trouble()}
 
 
 @route("POST", "/logout")
@@ -787,7 +747,7 @@ def proxy(method, path, op, role="viewer", sudo=False, keys=(), note=None):
         return res
 
 
-USERS = {"fw_apply", "history_back", "job_start", "machine", "ssh_set", "backup_restore"}
+USERS = {"fw_apply", "history_back", "job_start", "machine", "ssh_set"}
 proxy("GET", "/advice", "advice", keys=("now",))
 proxy("POST", "/feeds/update", "feeds_update", "operator", note="feeds")
 proxy("GET", "/overview", "overview")
@@ -827,12 +787,177 @@ proxy("POST", "/updates/auto", "auto_updates", "admin", keys=("on", "type", "reb
 proxy("GET", "/jobs", "jobs", "operator")
 proxy("POST", "/jobs", "job_start", "admin", keys=("kind",), note="job")
 proxy("GET", "/jobs/{id}", "job_log", "operator", keys=("id", "off"))
-proxy("GET", "/backups", "backups", "admin")
-proxy("POST", "/backups", "backups", "admin", keys=("keep", "daily"), note="backup.settings")
-proxy("POST", "/backups/now", "backup_now", "admin", note="backup")
-proxy("POST", "/backups/delete", "backup_delete", "admin", keys=("name",), note="backup.deleted")
-proxy("POST", "/backups/get", "backup_get", "admin", True, ("name", "password"), "backup.downloaded")
-proxy("POST", "/backups/restore", "backup_restore", "admin", True, ("name", "data", "password", "dry"), "backup.restored")
+
+
+# ------------------------------------------------------------- whole backups
+
+@route("GET", "/rbackup", "admin")
+def rbackup(r, d):
+    return remote.view()
+
+
+@route("GET", "/rbackup/file", "admin")
+def rbackup_file(r, d):
+    """A file prepared by a finished task. Only the administrator who sees its random name can take it."""
+    st = remote.STAGED.get(r.q.get("id", ""))
+    if not st or "file" not in st:
+        raise ApiError("backup not found", 404)
+    r.audit("remote.download", os.path.basename(st["file"]))
+    return Download(st["file"])
+
+
+def rb_settings(d, by, ip):
+    with remote.LOCK:
+        old = store.get("rbackup", remote.DEFAULT)
+        s = remote.clean(d, old)
+        store.put("rbackup", s)
+        if (s["enabled"], s["time"], s["weekday"]) != (old["enabled"], old["time"], old["weekday"]) or not old["password"]:
+            store.put("rbackup_state", {**remote.STATUS, "last": datetime.now().isoformat()})      # the first one comes at the chosen time
+    remote.audit(by, ip, "remote.settings", json.dumps({k: v for k, v in s.items() if k not in ("password", "old_password", "hint")}) + (" password changed" if s["password"] != old["password"] else ""))
+    return {"ok": True}
+
+
+def rb_target(d, by, ip):
+    t = remote.set_target(d)
+    remote.audit(by, ip, "remote.target", f"{t['name']} ({t['kind']})")
+    return {"target": targets.public(t)}
+
+
+def rb_switch(d, by, ip):
+    t = remote.find(d["id"])
+    remote.change(t["id"], enabled=bool(d["enabled"]))
+    remote.audit(by, ip, "remote.target", f"{t['name']} {'on' if d['enabled'] else 'off'}")
+    return {"ok": True}
+
+
+def rb_remove(d, by, ip):
+    with remote.LOCK:
+        t = remote.find(d["id"])
+        remote.save_targets([x for x in remote.load_targets() if x["id"] != t["id"]])
+    remote.audit(by, ip, "remote.target.delete", t["name"])
+    return {"ok": True}
+
+
+def rb_stored(d):
+    return remote.find(d["id"])
+
+
+def rb_test(d, by, ip):
+    """Tests what is in the form, also before it is saved. Stored secrets are used when they were not typed again."""
+    if d.get("id"):
+        old = rb_stored(d)
+        t = targets.clean(d, old) if "path" in d else old
+    else:
+        t = targets.clean(d)
+    r = targets.test(t)
+    if d.get("id"):
+        remote.change(t["id"], tested={"at": int(time.time()), "ok": r["ok"], "error": r.get("error", "")})
+    return r
+
+
+def rb_key(d, by, ip):
+    """The SSH key of a target: a new one, an own one, forgotten or shown."""
+    t, do = rb_stored(d), d["do"]
+    if t["kind"] not in ("sftp", "scp"):
+        raise ApiError("this kind of target has no SSH key")
+    if do == "make":
+        k, pub = targets.make_key(f"sslproxyadmin@{remote.HOST}")
+        remote.change(t["id"], key=targets.seal(k), pub=pub, key_pass=None, ssh_cert="")
+    elif do == "own":
+        pw = str(d.get("password") or "")
+        k, pub = targets.public_half(str(d["text"]), pw)
+        remote.change(t["id"], key=targets.seal(k), pub=pub, key_pass=targets.seal(pw) if pw else None, ssh_cert="")
+    elif do == "forget":
+        remote.change(t["id"], key=None, pub=None, key_pass=None, ssh_cert="")
+    else:
+        raise ApiError("unknown action")
+    remote.audit(by, ip, "remote.key." + do, t["name"])
+    return {"target": targets.public(rb_stored(d))}
+
+
+def rb_key_text(d, by, ip):
+    t = rb_stored(d)
+    if not t.get("key"):
+        raise ApiError("there is no key")
+    remote.audit(by, ip, "remote.key.download", t["name"])
+    return {"text": targets.secret(t, "key")}
+
+
+def rb_hostkey(d, by, ip):
+    """Host key of the server: shown, trusted (only the one the server shows right now) or forgotten."""
+    t, do = rb_stored(d), d["do"]
+    if do == "forget":
+        remote.change(t["id"], hostkey=None)
+    else:
+        now = targets.keyscan(t)
+        if do == "show":
+            return {"fingerprints": targets.fingerprints(now), "known": t.get("hostkey") == now}
+        if sorted(targets.fingerprints(now)) != sorted(d.get("fingerprints") or []):
+            raise ApiError("the server shows a different host key than a moment ago, compare it again")
+        remote.change(t["id"], hostkey=now)
+    remote.audit(by, ip, "remote.hostkey." + do, t["name"])
+    return {"target": targets.public(rb_stored(d))}
+
+
+def rb_cert(d, by, ip):
+    """Client certificate for FTPS."""
+    t, do = rb_stored(d), d["do"]
+    if t["kind"] != "ftps":
+        raise ApiError("this kind of target has no certificate")
+    if do == "forget":
+        remote.change(t["id"], client_cert=None, client_key=None)
+    else:
+        k, c = targets.make_cert(f"sslproxyadmin@{remote.HOST}") if do == "make" else targets.own_cert(base64.b64decode(d["data"]), str(d.get("password") or ""))
+        remote.change(t["id"], client_cert=c, client_key=targets.seal(k))
+    remote.audit(by, ip, "remote.cert." + do, t["name"])
+    return {"target": targets.public(rb_stored(d))}
+
+
+def rb_forget(d, by, ip):
+    """Removes entries from the list of runs or of tried backups. The backups stay where they are."""
+    key = {"runs": "rbackup_runs", "verified": "rbackup_verified"}[d["list"]]
+    with remote.LOCK:
+        l = store.get(key, {"l": []})["l"]
+        store.put(key, {"l": [x for x in l if "at" in d and x["at"] != d["at"]]})
+    if "at" not in d:
+        remote.audit(by, ip, "remote.list.clear", d["list"])
+    return {"ok": True}
+
+
+def rb_erase(d, by, ip):
+    t = rb_stored(d)
+    remote.erase(t, str(d["name"]))
+    remote.audit(by, ip, "remote.backup.delete", f"{d['name']} ({t['name']})")
+    return {"ok": True}
+
+
+RB = {
+    "erase": rb_erase,
+    "settings": rb_settings, "target": rb_target, "switch": rb_switch, "remove": rb_remove, "test": rb_test, "key": rb_key, "keytext": rb_key_text, "hostkey": rb_hostkey, "cert": rb_cert, "forget": rb_forget,
+    "job": lambda d, by, ip: remote.job(),
+    "guide": lambda d, by, ip: remote.guide(),
+    "list": lambda d, by, ip: {"items": remote.listing(rb_stored(d))},
+    "upload": lambda d, by, ip: remote.upload(d),
+    "run": lambda d, by, ip: remote.start("backup", lambda step: remote.verify_sent(remote.run(step, by, ip), by, ip)),
+    "verify": lambda d, by, ip: remote.start("verify", lambda step: remote.verify(step, str(d.get("id") or ""), str(d.get("name") or ""), by, ip)),
+    "download": lambda d, by, ip: remote.start("fetch" if d.get("id") else "download", lambda step: remote.offer(step, str(d.get("id") or ""), str(d.get("name") or ""))),
+    "inspect": lambda d, by, ip: remote.start("inspect", lambda step: remote.inspect(step, str(d.get("id") or ""), str(d.get("name") or ""), str(d.get("upload") or ""), str(d.get("password") or ""))),
+    "restore": lambda d, by, ip: remote.start("restore", lambda step: remote.restore(step, str(d["staged"]), list(d["parts"]), by, ip)),
+}
+
+# what lets data out of the server or replaces it asks for the password again
+RB_SUDO = {"target", "download", "keytext", "restore"}
+
+
+@route("POST", "/rbackup/{act}", "admin")
+def rbackup_do(r, d):
+    act = r.q["act"]
+    f = RB.get(act)
+    if not f:
+        raise ApiError("unknown action", 404)
+    if (act in RB_SUDO or act == "settings" and d.get("password")) and time.time() - r.user["sudo"] > SUDO:
+        raise ApiError("enter your password again", 403, code="sudo")
+    return f(d, r.name, r.ip)
 
 
 # ------------------------------------------------- updates of this application
@@ -870,6 +995,8 @@ def app_update_set(r, d):
 
 @route("POST", "/app/update/install", "admin", sudo=True)
 def app_update_install(r, d):
+    if remote.JOB["running"]:                                    # the installation restarts the service in the middle of it
+        raise ApiError("a backup is running, install the update when it finishes")
     data, sig = release.download(update_url(), str(d["version"]))
     agent.call("update", version=d["version"], data=base64.b64encode(data).decode(), signature=base64.b64encode(sig).decode())
     r.audit("update.installed", d["version"])
@@ -954,10 +1081,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("your account does not allow this", 403)
                 if sudo and not d.get("dry") and time.time() - r.user["sudo"] > SUDO:
                     raise ApiError("enter your password again", 403, code="sudo")
-            self.js(fn(r, d), 200, r.cookie)
+            res = fn(r, d)
+            if isinstance(res, Download):
+                return self.file(res.path)
+            self.js(res, 200, r.cookie)
         except ApiError as e:
             self.js({"error": str(e), **e.extra}, e.status)
-        except (model.ModelError, ngx.NgxError, release.ReleaseError) as e:
+        except (model.ModelError, ngx.NgxError, release.ReleaseError, remote.RemoteError, targets.TargetError) as e:
             self.js({"error": str(e)}, 422)
         except agent.AgentError as e:
             s = str(e)
@@ -970,6 +1100,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:                                  # noqa: BLE001
             traceback.print_exc()
             self.js({"error": f"internal error: {type(e).__name__}"}, 500)
+
+    def file(self, path):
+        with open(path, "rb") as f:
+            self.send_response(200)
+            for k, v in {**HEADERS, "Content-Type": "application/octet-stream", "Content-Length": str(os.path.getsize(path)), "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{os.path.basename(path)}"'}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
 
     def static(self, path):
         if self.command not in ("GET", "HEAD"):
@@ -997,6 +1136,7 @@ class Server(ThreadingHTTPServer):
 def main():
     init()
     threading.Thread(target=watch_releases, daemon=True).start()
+    threading.Thread(target=remote.scheduler, daemon=True).start()
     Server(("127.0.0.1", PORT), Handler).serve_forever()
 
 

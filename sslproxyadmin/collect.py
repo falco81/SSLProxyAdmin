@@ -145,6 +145,39 @@ class Collector:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, a)]
 
+    # ---- backups
+    def save(self, path: str) -> None:
+        """A consistent copy for a backup, made while the statistics keep growing."""
+        c = sqlite3.connect(path)
+        try:
+            with self.lock:
+                self.db.backup(c)
+            c.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            c.close()
+
+    def load(self, path: str) -> None:
+        """Statistics from a backup in the place of the present ones. Positions in the logs stay, they belong to this server."""
+        with self.lock:
+            self.db.execute("ATTACH ? AS old", (path,))
+            try:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
+                    for t in ("minute", "hour", "dim", "waf", "sys"):
+                        if t in have:
+                            cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
+                            there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
+                            c = ", ".join(x for x in cols if x in there)
+                            self.db.execute(f"DELETE FROM main.{t}")
+                            self.db.execute(f"INSERT INTO main.{t} ({c}) SELECT {c} FROM old.{t}")
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+            finally:
+                self.db.execute("DETACH old")
+
     # ---- reading
     def _new(self, path: str) -> list[str]:
         """Whole new lines since the last call; a rotated file is read from its start."""

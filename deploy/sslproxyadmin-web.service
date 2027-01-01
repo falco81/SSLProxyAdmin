@@ -1,20 +1,22 @@
 [Unit]
 Description=SSLProxyAdmin, web application
-After=network.target sslproxyadmin-agent.service
+Wants=network-online.target
+After=network-online.target sslproxyadmin-agent.service
 Wants=sslproxyadmin-agent.service
 
 [Service]
 User=sslproxyadmin
 Group=sslproxyadmin
 ExecStart=/usr/bin/python3 -m sslproxyadmin.web
-Environment=PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/var/lib/sslproxyadmin
 Restart=on-failure
 RestartSec=2
 StateDirectory=sslproxyadmin
 StateDirectoryMode=0750
 UMask=0077
 NoNewPrivileges=yes
-ProtectSystem=strict
+# full, not strict: backups go to folders chosen by the administrator; the account itself owns nothing else
+ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -29,7 +31,7 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 MemoryMax=600M

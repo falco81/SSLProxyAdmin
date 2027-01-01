@@ -8,6 +8,7 @@ import contextlib
 import difflib
 import fcntl
 import glob
+import grp
 import hashlib
 import ipaddress
 import json
@@ -17,7 +18,9 @@ import re
 import shutil
 import socket
 import socketserver
+import sqlite3
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -169,8 +172,9 @@ def nginx_test(changes: dict) -> tuple[bool, str]:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(c)
             else:
-                with open(c, "w", encoding="utf-8") as f:
-                    f.write(t)
+                os.makedirs(os.path.dirname(c), exist_ok=True)
+                with open(c, "wb") as f:
+                    f.write(t.encode() if isinstance(t, str) else t)
         code, out = run("unshare", "-m", "sh", "-c", 'mount --make-rprivate / && mount --bind "$1" /etc/nginx || exit 99; nginx -t', "sh", d + "/nginx", timeout=120)
         if code == 99:
             raise AgentError("the configuration could not be tried on a copy: " + out.strip()[-500:])
@@ -1248,89 +1252,283 @@ def auto_ban(events: list[dict]) -> None:
         blocklist(add, "auto", "automatic block: " + ", ".join(ip for ip, _ in bad)[:200])
 
 
-# ----------------------------------------------------------------- backups
+# ------------------------------------------------- whole backups and restores
 
-BK = "/var/backups/sslproxyadmin"
-CONTENT = ["/etc/nginx", "/etc/sysconfig/iptables", "/etc/sysconfig/ip6tables", "/etc/ssh/sshd_config.d", SYSCTL, "/etc/GeoIP.conf", "/etc/NetworkManager/system-connections", "/etc/selinux/config", "/etc/dnf/automatic.conf", "/etc/dnf/dnf.conf",
-           "/etc/yum.repos.d", "/etc/systemd/system", "/etc/logrotate.d", "/etc/hosts", "/etc/hostname", "/etc/acme-agent", "/root/.ssh/authorized_keys", "/var/lib/sslproxyadmin/web.db", STATE + "/config.json", STATE + "/history"]
-
-
-def make_backup(path: str) -> None:
-    have = [p.lstrip("/") for p in CONTENT if os.path.exists(p)]
-    with open("/run/sslproxyadmin-agent/packages.txt", "w") as f:
-        f.write(run("rpm", "-qa")[1])
-    code, out = run("tar", "-czf", path, "-C", "/", "--warning=no-file-changed", "--exclude=etc/nginx/modules", *have, "run/sslproxyadmin-agent/packages.txt", timeout=300)
-    need(code < 2, out.strip()[-500:])
-    os.chmod(path, 0o600)
-
-
-def op_backup_now(_):
-    os.makedirs(BK, mode=0o700, exist_ok=True)
-    p = f"{BK}/{socket.gethostname().split('.')[0]}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
-    make_backup(p)
-    keep = int(config().get("backup_keep", 14))
-    for x in sorted(glob.glob(BK + "/*.tar.gz"), key=os.path.getmtime)[:-keep]:
-        os.unlink(x)
-    return {"name": os.path.basename(p)}
+CERTS = (model.ETC + "/cert/", model.ETC + "/client-ca/")
+STATS = STATE + "/stats.db"
+STAGE, COPY = STATE + "/restore", STATE + "/stats.backup"
+BIG = 512 << 20
+# settings of the whole server; they are only stored, a restore never writes them, the guide says how to use them
+SYSTEM = [re.compile(x) for x in (
+    r"/etc/(hostname|hosts|resolv\.conf|nsswitch\.conf|fstab|os-release|locale\.conf|chrony\.conf|crontab|sysctl\.conf|GeoIP\.conf)",
+    r"/etc/(sysctl\.d|cron\.(d|hourly|daily|weekly|monthly)|logrotate\.d|yum\.repos\.d|sudoers\.d|acme-agent)/[^/]+", r"/etc/dnf/(dnf|automatic)\.conf",
+    r"/etc/sysconfig/(iptables|ip6tables|iptables-config|ip6tables-config|nftables\.conf|network|selinux)", r"/etc/sysconfig/network-scripts/(ifcfg|route|route6|rule)-[^/]+",
+    r"/etc/NetworkManager/(NetworkManager\.conf|(conf\.d|system-connections|dispatcher\.d)/[^/]+)", r"/etc/(firewalld|nftables)/.+", r"/etc/ssh/(sshd_config|sshd_config\.d/[^/]+)", r"/etc/selinux/config",
+    r"/etc/systemd/system/([^/]+\.(service|timer|mount|automount)|[^/]+\.d/[^/]+\.conf)", r"/etc/systemd/(resolved|timesyncd|journald)\.conf", r"/var/spool/cron/[^/]+", re.escape(KEYS))]
+SYSTEM_TOPS = ("/etc", "/etc/sysctl.d", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/logrotate.d", "/etc/yum.repos.d", "/etc/sudoers.d", "/etc/acme-agent", "/etc/dnf",
+               "/etc/sysconfig", "/etc/sysconfig/network-scripts", "/etc/NetworkManager", "/etc/NetworkManager/conf.d", "/etc/NetworkManager/system-connections", "/etc/NetworkManager/dispatcher.d", "/etc/ssh", "/etc/ssh/sshd_config.d",
+               "/etc/selinux", "/etc/systemd", "/etc/systemd/system", "/var/spool/cron", "/root/.ssh")
+RESTORED = ("nginx", "certs", "app")
+NO_FOLDER = ("/etc", "/usr", "/boot", "/dev", "/proc", "/sys", "/run", "/root", "/home", "/bin", "/sbin", "/lib", "/lib64", "/tmp", "/var/tmp", "/var/run", "/var/lock", "/var/lib", "/var/spool", "/var/log", "/var/cache", "/var/backups/sslproxyadmin",
+             "/opt", "/lost+found")
 
 
-def op_backups(a):
-    if "keep" in a:
-        need(1 <= int(a["keep"]) <= 365, "keep 1 to 365 backups")
-        config(backup_keep=int(a["keep"]), backup_daily=bool(a["daily"]))
-    c = config()
-    return {"folder": BK, "keep": c.get("backup_keep", 14), "daily": c.get("backup_daily", True), "list": [{"name": os.path.basename(p), "size": os.path.getsize(p), "at": int(os.path.getmtime(p))} for p in sorted(glob.glob(BK + "/*.tar.gz"), key=os.path.getmtime, reverse=True)]}
+def backup_kind(p: str) -> str:
+    """nginx: its configuration with the WAF; certs: certificates and keys; app: data of this helper; system: settings of the server, never put back; empty: never in a backup."""
+    if not p.startswith("/") or os.path.normpath(p) != p or "\0" in p or os.path.basename(p).startswith(".spa-"):
+        return ""
+    if p == model.ADMIN:                                         # belongs to the installation, it has the name of this server
+        return "system"
+    if any(p.startswith(x) for x in CERTS):
+        return "certs"
+    if p.startswith(model.ETC + "/"):                            # modules are programs and belong to the installed nginx
+        return "" if p.startswith(model.ETC + "/modules/") or re.search(r"\.so(\.|$)", p) else "nginx"
+    if p in (STATS, CONFIG) or re.fullmatch(re.escape(HIST) + r"/[\d-]{10,40}\.json", p):
+        return "app"
+    return "system" if any(x.fullmatch(p) for x in SYSTEM) else ""
 
 
-def _bk(name) -> str:
-    need(re.fullmatch(r"[\w.-]+\.tar\.gz", str(name)) and os.path.isfile(f"{BK}/{name}"), "this backup does not exist")
-    return f"{BK}/{name}"
+def is_program(p: str) -> bool:
+    """A script or a program. The executable bit alone means nothing, files copied from Windows often have it."""
+    if not os.stat(p).st_mode & 0o111:
+        return False
+    with open(p, "rb") as f:
+        return f.read(4).startswith((b"#!", b"\x7fELF"))
 
 
-def op_backup_delete(a):
-    os.unlink(_bk(a["name"]))
+def op_backup_files(a):
+    """Every file a whole backup holds. What cannot be stored is listed, so that nobody relies on it."""
+    paths = {CONFIG, *glob.glob(HIST + "/*.json")}
+    for d in SYSTEM_TOPS:
+        with contextlib.suppress(OSError):
+            paths |= {os.path.join(d, n) for n in os.listdir(d)}
+    for d in glob.glob("/etc/systemd/system/*.d"):
+        paths |= {os.path.join(d, n) for n in os.listdir(d)}
+    for top in (model.ETC, "/etc/firewalld", "/etc/nftables"):
+        for d, _, names in os.walk(top):
+            paths |= {os.path.join(d, n) for n in names}
+    with contextlib.suppress(OSError):
+        os.unlink(COPY)
+    if a.get("log"):
+        need(shutil.disk_usage(STATE).free > 2 * os.path.getsize(STATS) + (100 << 20), "there is not enough free space on this server")
+        COL.save(COPY)
+        paths.add(STATS)
+    out, skipped, links = [], [], []
+    for p in sorted(paths):
+        kind = backup_kind(p)
+        try:
+            if kind in ("nginx", "certs") and os.path.islink(p):     # the target is stored under its own name, or listed as missing
+                links.append([p, os.readlink(p)])
+                if os.path.isfile(p) and not backup_kind(os.path.realpath(p)):
+                    skipped.append(p)
+                continue
+            st = os.stat(COPY if p == STATS else p)
+        except OSError:
+            continue
+        if not kind or not stat.S_ISREG(st.st_mode):
+            continue
+        if kind == "nginx" and is_program(p):
+            kind = "system"
+        if st.st_size > BIG and p != STATS:
+            skipped.append(p)
+            continue
+        try:
+            who = pwd.getpwuid(st.st_uid)[0], grp.getgrgid(st.st_gid)[0]
+        except KeyError:
+            who = "root", "root"
+        out.append({"path": p, "kind": kind, "size": st.st_size, "mode": st.st_mode & 0o777, "owner": who[0], "group": who[1]})
+    return {"files": out, "skipped": skipped, "links": links, "system": system_info() if a.get("system") else ""}
+
+
+def system_info() -> str:
+    """What a new server should look like, as text for people."""
+    out = []
+    for title, cmd in (("System", ["cat", "/etc/os-release"]), ("Kernel", ["uname", "-a"]), ("Addresses", ["ip", "address"]), ("Routes", ["ip", "route"]), ("Routes IPv6", ["ip", "-6", "route"]), ("Disks", ["lsblk", "-f"]),
+                       ("Mounted", ["findmnt", "--real"]), ("nginx", ["nginx", "-V"]), ("SELinux booleans", ["semanage", "boolean", "-l", "-C"]), ("SELinux ports", ["semanage", "port", "-l", "-C"]),
+                       ("Enabled services", ["systemctl", "list-unit-files", "--state=enabled", "--no-pager", "--no-legend"]), ("Packages", ["rpm", "-qa"])):
+        code, text = run(*cmd)
+        if code:
+            continue
+        if title == "Packages":
+            text = "\n".join(sorted(text.splitlines()))
+        out.append(f"# {title}: {' '.join(cmd)}\n\n{text.strip()}\n")
+    return "\n".join(out)
+
+
+def op_backup_read(a):
+    p = str(a["path"])
+    kind = backup_kind(p)
+    need(kind and not (kind in ("nginx", "certs") and os.path.islink(p)), "this file does not belong to a backup")
+    with open(COPY if p == STATS else p, "rb") as f:
+        f.seek(int(a.get("pos", 0)))
+        b = f.read(4 << 20)
+    if p == STATS and not b:
+        os.unlink(COPY)
+    return {"data": base64.b64encode(b).decode()}
+
+
+restore_lock = threading.Lock()
+
+
+def staged(p: str) -> str:
+    return os.path.join(STAGE, sha(p))
+
+
+def op_restore_put(a):
+    """Collects the files of a restore; nothing is used before op_restore_apply."""
+    with restore_lock:
+        if a.get("first"):
+            shutil.rmtree(STAGE, ignore_errors=True)
+            os.mkdir(STAGE, 0o700)
+        need(backup_kind(str(a["path"])) in RESTORED, "this file does not belong to a backup")
+        b = base64.b64decode(a["data"])
+        need(shutil.disk_usage(STAGE).free > len(b) + (100 << 20), "there is not enough free space on this server")
+        with open(staged(str(a["path"])), "ab") as f:
+            f.write(b)
     return {"ok": True}
 
 
-ENC = ("-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-md", "sha256")
+def sha_file(p: str) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
-def op_backup_get(a):
-    """The file locked with a password, it contains private keys."""
-    need(len(str(a.get("password") or "")) >= 10, "the password needs at least 10 characters")
-    p = _bk(a["name"])
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(SOCK)) as d:
-        write(d + "/pw", str(a["password"]), 0o600)
-        run("openssl", "enc", *ENC, "-salt", "-in", p, "-out", d + "/out", "-pass", f"file:{d}/pw", timeout=120, ok=True)
-        with open(d + "/out", "rb") as f:
-            return {"data": base64.b64encode(f.read()).decode()}
+def op_restore_apply(a):
+    """Replaces files as one step: nginx tries them on a copy, then they are written and loaded. When nginx refuses them, the old files come back.
+    With dry=True it only tries whether nginx accepts the whole configuration."""
+    with restore_lock:
+        try:
+            return _restore(a)
+        finally:
+            shutil.rmtree(STAGE, ignore_errors=True)
 
 
-def op_backup_restore(a):
-    """Puts back /etc/nginx from a backup on this server or from an uploaded locked file. Other files are only listed."""
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(SOCK)) as d:
-        if a.get("data"):
-            with open(d + "/in", "wb") as f:
-                f.write(base64.b64decode(a["data"]))
-            write(d + "/pw", str(a.get("password") or ""), 0o600)
-            code, _ = run("openssl", "enc", "-d", *ENC, "-in", d + "/in", "-out", d + "/b.tar.gz", "-pass", f"file:{d}/pw", timeout=120)
-            need(not code, "the password is wrong or this is not a backup")
-            src = d + "/b.tar.gz"
-        else:
-            src = _bk(a["name"])
-        code, lst = run("tar", "-tzf", src)
-        need(not code and "etc/nginx/nginx.conf" in lst.splitlines(), "this is not a backup of this application")
-        need(not any(l.startswith("/") or ".." in l.split("/") for l in lst.splitlines()), "the backup is damaged")
-        os.mkdir(d + "/x")
-        run("tar", "-xzf", src, "-C", d + "/x", "--no-same-owner", "--exclude=etc/nginx/modules", "etc/nginx", timeout=120, ok=True)
-        new = {}
-        for p in glob.glob(d + "/x/etc/nginx/**/*", recursive=True):
-            r = p[len(d) + 2:]
-            if EDITABLE.fullmatch(r) and os.path.isfile(p) and not os.path.islink(p):
-                new[r] = read(p)
-        cur = nginx_files()
-        res = op_apply({"changes": {**{p: None for p in cur if p not in new}, **new}, "dry": a.get("dry"), "user": a.get("user"), "note": "restored from a backup"})
-        return {**res, "others": sorted({"/" + "/".join(l.split("/")[:3]) for l in lst.splitlines() if not l.startswith(("etc/nginx", "run/"))})[:60]}
+def _restore(a) -> dict:
+    files = {str(f["path"]): f for f in a["files"]}
+    for p, f in files.items():
+        need(backup_kind(p) in RESTORED, "this file does not belong to a backup")
+        need(os.path.isfile(staged(p)) and sha_file(staged(p)) == f["sha"], "the backup is damaged")
+    web = [p for p in files if backup_kind(p) != "app"]
+    for p in files:                                              # everything is looked at before the first change
+        if p == STATS:
+            c = sqlite3.connect(staged(p))
+            try:
+                need(c.execute("PRAGMA quick_check").fetchone()[0] == "ok", "the backup is damaged")
+            except sqlite3.DatabaseError:
+                raise AgentError("the backup is damaged") from None
+            finally:
+                c.close()
+        elif backup_kind(p) == "app":
+            d = jload(staged(p), None)
+            need(isinstance(d, dict), "the backup is damaged")
+            need(p == CONFIG or isinstance(d.get("id"), str) and d.get("kind") in ("nginx", "firewall", "system") and all(isinstance(d.get(k), dict) for k in ("before", "after")), "the backup is damaged")
+    with apply_lock:
+        todo: dict = {}
+        before: dict = {}
+        for p in web:
+            if os.path.islink(p) and backup_kind(p) == "certs":  # managed by another program, for example an ACME client
+                continue
+            d = os.path.dirname(p)
+            need(os.path.realpath(d) == d and not os.path.islink(p) and (not os.path.exists(p) or os.path.isfile(p) and not is_program(p)), f"{p}: not a data file")
+            with open(staged(p), "rb") as f:
+                data = f.read()
+            cur = None
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    cur = f.read()
+            if cur != data:
+                todo[p], before[p] = data, cur
+        if any(backup_kind(p) == "nginx" for p in web):          # a site that is not in the backup would stay published
+            for p, t in nginx_files().items():
+                if p not in files and p != model.ADMIN and not os.path.islink(p):
+                    todo[p], before[p] = None, t.encode()
+        if todo:
+            text = {p: b.decode("utf-8", "replace") for p, b in todo.items() if b is not None and EDITABLE.fullmatch(p)}
+            if not a.get("dry"):
+                prepare(text)
+            ok, out = nginx_test(todo)
+            need(ok, "nginx refused the configuration of the backup, nothing was changed: " + out)
+        if a.get("dry"):
+            return {"changed": sorted(todo)}
+        modes = {}
+
+        def put(ch: dict) -> None:
+            for p, b in ch.items():
+                if b is None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(p)
+                    continue
+                os.makedirs(os.path.dirname(p), mode=0o755, exist_ok=True)
+                write(p, b, modes.get(p))
+
+        if todo:
+            for p, b in before.items():
+                if b is not None:
+                    modes[p] = os.stat(p).st_mode & 0o777
+            old = dict(modes)
+            modes.update({p: int(files[p].get("mode", 0o600)) & (0o600 if p.endswith(".key") else 0o644) | 0o600 for p in todo if p in files})
+            try:
+                put(todo)
+                nginx_reload()
+            except BaseException as e:
+                modes.clear()
+                modes.update(old)
+                put(before)
+                with contextlib.suppress(AgentError):
+                    nginx_reload()
+                if isinstance(e, AgentError):
+                    raise AgentError(f"nginx refused the configuration of the backup, the old one is back: {e}") from None
+                raise
+        for p in files:
+            if p == CONFIG:
+                d = jload(staged(p), {})
+                if isinstance(d.get("ban"), dict):
+                    op_ban_config(d["ban"])                      # the same checks as from the web
+                if re.fullmatch(r"[0-9a-f]{64}", str(d.get("secret"))):
+                    config(secret=d["secret"])
+                config(**{k: d[k] for k in ("feeds", "et") if isinstance(d.get(k), dict)})
+                if isinstance(d.get("keep_days"), int):
+                    config(keep_days=d["keep_days"])
+            elif p == STATS:
+                COL.load(staged(p))
+            elif backup_kind(p) == "app":
+                write(p, read(staged(p)), 0o600)
+        hist = {p for p in todo if EDITABLE.fullmatch(p)}
+        if hist:
+            s = lambda b: None if b is None else b.decode("utf-8", "replace")
+            remember({p: s(before[p]) for p in hist}, {p: s(todo[p]) for p in hist}, str(a.get("user", ""))[:80], "restored from a backup")
+        return {"changed": sorted([*todo, *[p for p in files if backup_kind(p) == "app"]])}
+
+
+def op_folder(a):
+    """A folder for backups on this server. An existing one is never given to anybody else, only a new one belongs to the web application."""
+    p = str(a["path"])
+    if not p.startswith("/") or os.path.normpath(p) != p or p.count("/") < 2 or any(p == x or p.startswith(x + "/") for x in NO_FOLDER):
+        raise AgentError("backups cannot be stored in this folder, choose another one, for example /srv/sslproxyadmin-backups")
+    need(os.path.realpath(p) == p, "the folder must not lead through a symbolic link")
+    if os.path.isdir(p):
+        return {"made": False}
+    up = p
+    while not os.path.isdir(up := os.path.dirname(up)):
+        pass
+    u = pwd.getpwnam(USER)
+    need(os.stat(up).st_uid in (0, u.pw_uid) and not os.stat(up).st_mode & 0o022, "the folder above does not belong to root, create this one by hand")
+    q = up
+    while q != "/":
+        m = os.stat(q)
+        need(m.st_mode & 0o001 or m.st_uid == u.pw_uid, f"the account sslproxyadmin may not enter the folder {q}, choose another one, for example /srv/sslproxyadmin-backups")
+        q = os.path.dirname(q)
+    old = os.umask(0o022)                                        # the folders above have to let the web application through
+    try:
+        os.makedirs(p, 0o755)
+    finally:
+        os.umask(old)
+    os.chown(p, u.pw_uid, u.pw_gid)
+    os.chmod(p, 0o700)
+    return {"made": True}
 
 
 # ------------------------------------------------------------- application
@@ -1620,9 +1818,6 @@ def watch_server():
                 if not run("bash", STACK + "/stack.sh", "geo", timeout=300)[0]:
                     countries.clear()
             op_advice({})
-            b = op_backups({})
-            if b["daily"] and time.localtime().tm_hour >= 3 and not any(time.strftime("%Y%m%d") in x["name"] for x in b["list"]):
-                op_backup_now({})
         except Exception as e:                                  # noqa: BLE001
             print("server:", repr(e), flush=True)
         time.sleep(30)

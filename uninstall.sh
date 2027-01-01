@@ -1,7 +1,7 @@
 #!/bin/bash
 # Removes SSLProxyAdmin. The sites, the WAF and the firewall keep running with their current settings.
 #   uninstall.sh           keeps accounts, statistics and history in /var/lib/sslproxyadmin
-#   uninstall.sh --purge   deletes them too; backups in /var/backups/sslproxyadmin stay
+#   uninstall.sh --purge   deletes them too; backups stay where they were sent
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
 case "$#:${1:-}" in 0:) PURGE= ;; 1:--purge) PURGE=1 ;; *) sed -n '2,4p' "$0"; exit 2 ;; esac

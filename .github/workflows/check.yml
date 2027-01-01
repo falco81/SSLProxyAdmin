@@ -15,6 +15,7 @@ jobs:
       - run: python -m compileall -q sslproxyadmin
       - run: python tests/test_core.py
       - run: python tests/test_release.py
+      - run: python tests/test_remote.py
       - run: python tools/check_i18n.py
       - name: Signed release matches the source and no private key is in the repository
         run: python tools/release.py check

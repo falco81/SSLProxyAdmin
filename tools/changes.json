@@ -1,4 +1,22 @@
 {
+  "1.2.0": {
+    "en": [
+      "Backups are new, made the same way as in NSAdmin: one file with everything, always locked with your password, sent to SFTP, SCP, SMB, FTPS, FTP, a folder or a mounted disk, also to more places at once.",
+      "A backup holds nginx with the WAF and certificates, users, settings, history, statistics, settings of the server and the installation package with a guide how to restore it.",
+      "Schedule, how many backups to keep, a regular test that the newest backup can be restored, and a mark in the menu when a backup or its test failed.",
+      "Restore from the web, also only a part, or on an empty server with the command sslproxyadmin restore.",
+      "The former nightly backups in /var/backups/sslproxyadmin are not made any more. Set a password and a place in Settings, Backups. The old files stay, they are not locked.",
+      "Lists without a heading, for example History, no longer have a line at their very edge."
+    ],
+    "cs": [
+      "Zálohy jsou nové, udělané stejně jako v NSAdminu: jeden soubor se vším, vždy zamčený vaším heslem, posílaný na SFTP, SCP, SMB, FTPS, FTP, do složky nebo na připojený disk, i na více míst najednou.",
+      "Záloha obsahuje nginx s WAF a certifikáty, uživatele, nastavení, historii, statistiky, nastavení serveru a instalační balíček s postupem obnovy.",
+      "Plán, počet uchovávaných záloh, pravidelná zkouška, že jde nejnovější záloha obnovit, a značka v menu, když se záloha nebo její zkouška nepovede.",
+      "Obnova z webu, i jen po částech, nebo na prázdném serveru příkazem sslproxyadmin restore.",
+      "Dosavadní noční zálohy do /var/backups/sslproxyadmin se už nedělají. Nastavte heslo a místo v Nastavení, Zálohy. Staré soubory zůstávají, nejsou zamčené.",
+      "Seznamy bez nadpisu, například Historie, už nemají čáru přímo na okraji."
+    ]
+  },
   "1.1.2": {
     "en": [
       "Settings are in the main menu: updates of the application, accounts, backups and who did what.",

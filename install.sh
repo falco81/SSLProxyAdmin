@@ -133,10 +133,12 @@ if [ -n "$FRESH" ]; then
   quiet "Compiler and libraries" bash "$SRC/stack/stack.sh" packages
 fi
 NEED=()
-for p in python3 openssl tar iproute libmaxminddb-devel git-core audit policycoreutils policycoreutils-python-utils util-linux cronie chrony procps-ng dnf-automatic; do rpm -q "$p" >/dev/null 2>&1 || NEED+=("$p"); done
+for p in python3 openssl tar iproute libmaxminddb-devel git-core audit policycoreutils policycoreutils-python-utils util-linux openssh-clients cronie chrony procps-ng dnf-automatic; do rpm -q "$p" >/dev/null 2>&1 || NEED+=("$p"); done
 command -v curl >/dev/null || NEED+=(curl) # curl-minimal is enough and conflicts with curl
 if [ "${FIREWALL:-no}" = yes ] && ! rpm -q --whatprovides iptables-services >/dev/null 2>&1; then NEED+=(iptables-services); fi
 if [ ${#NEED[@]} -gt 0 ]; then quiet "Other packages" dnf -y install --enablerepo=crb "${NEED[@]}"; else echo "everything is here"; fi
+# only for backups to shares of Windows and NAS, the rest works without it
+if ! rpm -q samba-client >/dev/null 2>&1; then timeout 240 dnf -y install samba-client >> "$LOG" 2>&1 < /dev/null && echo "samba-client was installed" || echo "samba-client could not be installed, backups to SMB shares will not work until it is"; fi
 
 say "2/6 Application"
 id sslproxyadmin >/dev/null 2>&1 || useradd -r -M -d $STATE -s /sbin/nologin sslproxyadmin

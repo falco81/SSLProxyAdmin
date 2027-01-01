@@ -19,7 +19,8 @@
 - **Checks security of sites** and explains and fixes what is missing: headers, cookies, hidden files, methods, TLS.
 - **Lets in only chosen countries**, for all sites or differently for each one, on a map.
 - **Everything about nginx.** A form for the whole server, the structure of any file with a catalogue of all 589 directives, and plain text. Diffie-Hellman parameters too.
-- **The whole server.** Firewall, certificates, services, updates, SSH, network, SELinux, kernel settings, logs, backups. It watches the load and says when the machine needs more resources.
+- **The whole server.** Firewall, certificates, services, updates, SSH, network, SELinux, kernel settings, logs. It watches the load and says when the machine needs more resources.
+- **Backups.** Scheduled locked backups of everything to SFTP, SCP, SMB, FTPS, FTP or a folder, with retention, tests and restore on an empty server.
 - **Nothing breaks.** Each change is tried by nginx on a copy and shown as a difference before it is used. Every change can be taken back, including edits made by hand. Changes of the firewall and the network go back by themselves when they are not confirmed.
 - **English and Czech**, dark and light, usable on a phone.
 
@@ -62,9 +63,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.1.2.tar.gz
-tar xzf sslproxyadmin-1.1.2.tar.gz
-bash sslproxyadmin-1.1.2/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.2.0.tar.gz
+tar xzf sslproxyadmin-1.2.0.tar.gz
+bash sslproxyadmin-1.2.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -77,6 +78,30 @@ Settings, accounts, statistics and the configuration of nginx stay.
 
 - **nginx, ModSecurity and the rules**: Server, Updates. They are built for the newest stable nginx, and the previous state comes back when nginx does not start.
 - **The system**: security updates install by themselves every day.
+
+## Backups
+
+**Settings, Backups** makes one file with everything a new server needs, and sends it to other places. The file is always locked with the password of the backups (AES-256, PBKDF2). Nobody can open it without that password, so keep it outside this server too. No backup is made until the password and at least one place are set.
+
+| In the backup | Not in the backup |
+|---|---|
+| nginx with the WAF, countries and blocked addresses, certificates with their keys | programs of the system, nginx and ModSecurity |
+| users, settings, history of changes, statistics, the key that opens stored passwords | log files, the database of countries |
+| settings of the server: network, firewall, name resolution, cron, SSH service, kernel, system services | accounts of the system with their passwords, private keys of the SSH service |
+| the installation package and a list of installed packages, addresses, routes and disks | files over 512 MB, they are named in the result |
+
+- **Places:** a folder on this server or a mounted disk, SFTP, SCP, FTPS, FTP, SMB. A backup goes to every place that is switched on. **Try** signs in, writes, reads and removes a small file. It also shows the key or the certificate of a new server, so that it can be trusted.
+- **When:** every day or every week. A failed backup is repeated every hour, at most three times. The menu shows a mark when the last backup or its test failed.
+- **Try backups:** the newest backup is fetched and everything a restore needs is checked, including that nginx accepts its configuration. Nothing is changed. It runs by hand, after every backup or once a week.
+- **Restore:** from a place or from a file, everything or only a part. The current state is saved first to `/var/lib/sslproxyadmin/before-restore`, the last three are kept. If nginx refuses the restored files, the current ones come back. Settings of the server are never put back by themselves.
+
+After a disaster, install a new server from the package inside the backup and put the data back from the command line. Every backup carries `RESTORE.md` with the exact steps:
+
+```bash
+sslproxyadmin restore sslproxyadmin-SERVER-DATE.tar.gz.enc
+```
+
+A new folder on this server is created for the account `sslproxyadmin`. An existing one stays as it is, so give the account the right to write there. Home and system folders cannot be used.
 
 ## Safety
 
@@ -96,15 +121,16 @@ sslproxyadmin passwd admin
 | | |
 |---|---|
 | `/opt/sslproxyadmin` | the application |
-| `/var/lib/sslproxyadmin` | accounts, statistics, history |
-| `/var/backups/sslproxyadmin` | backups, every night |
+| `/var/lib/sslproxyadmin` | accounts, statistics, history, the key that opens stored passwords |
+| `/var/lib/sslproxyadmin/before-restore` | the state before the last three restores |
+| `/var/backups/sslproxyadmin` | nightly backups of versions before 1.2.0, they are not locked and no new ones are made |
 | `/etc/nginx` | the configuration, the only source of truth |
 
 `uninstall.sh` removes the application. The sites, the WAF and the firewall keep running.
 
 ## Development
 
-The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
+The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py`, `tests/test_remote.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
 
 A release is made by raising the version in `sslproxyadmin/__init__.py`, describing it in `tools/changes.json` and running `python3 tools/release.py build --key FILE`. The private key never belongs to the repository; the tool refuses a key inside it, and `tools/release.py check` and the checks on GitHub look for private keys in all files and packages.
 

@@ -1,4 +1,4 @@
-"""Commands for the server: sslproxyadmin passwd NAME | users | status | migrate."""
+"""Commands for the server: sslproxyadmin passwd NAME | users | status | restore FILE."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ import secrets
 import sys
 import time
 
-from . import __version__, agent, balance, model, shield, web
+from . import __version__, agent, balance, model, remote, shield, targets, web
 
 
 def as_web() -> None:
@@ -55,6 +55,21 @@ def status(_):
         print("nginx configuration:", "correct" if ok["ok"] else ok["text"])
     except agent.AgentError as e:
         sys.exit(f"helper: {e}")
+
+
+def restore(a):
+    """Puts back a whole backup, also on a newly installed server."""
+    try:
+        pw = ""
+        if a.password_file:
+            with open(a.password_file, encoding="utf-8") as f:
+                pw = f.read().rstrip("\r\n")
+        with open(a.file, "rb") as f:                            # opened as root, everything else runs under the account of the web
+            as_web()
+            web.init()
+            sys.exit(remote.restore_cli(a.file, f, a.only or list(remote.PARTS), a.yes, getpass.getpass, pw))
+    except (remote.RemoteError, targets.TargetError, agent.AgentError, OSError) as e:
+        sys.exit(f"Error: {e}")
 
 
 def migrate(a):
@@ -150,6 +165,12 @@ def main():
     x = s.add_parser("passwd", help="set a password, also a forgotten one"); x.add_argument("name"); x.add_argument("--role", default="admin", choices=list(web.ROLES)); x.add_argument("--random", action="store_true"); x.add_argument("--stdin", action="store_true"); x.set_defaults(f=passwd)
     s.add_parser("users", help="list of accounts").set_defaults(f=users)
     s.add_parser("status", help="state of the application and of nginx").set_defaults(f=status)
+    x = s.add_parser("restore", help="put back a whole backup, also on a newly installed server")
+    x.add_argument("file", help="sslproxyadmin-*.tar.gz.enc")
+    x.add_argument("--only", choices=list(remote.PARTS), action="append", help="app: users, settings, history and statistics; nginx: nginx, WAF and countries; certs: certificates (default: all)")
+    x.add_argument("--password-file", default="", help="read the password from a file instead of asking")
+    x.add_argument("--yes", action="store_true", help="do not ask for a confirmation")
+    x.set_defaults(f=restore)
     x = s.add_parser("migrate", help="used by the installer"); x.add_argument("--host", required=True); x.add_argument("--source", required=True); x.add_argument("--names", nargs="*", default=[]); x.set_defaults(f=migrate)
     for n, f, h in (("base", base, ("nets", "countries")), ("rules", rules, ("nets",)), ("inside", inside, ("nets",))):
         x = s.add_parser(n, help="used by the installer")
