@@ -150,6 +150,6 @@ tr.go{cursor:pointer}tr.go:hover td{background:var(--raised)}tbody:last-child tr
 .copyable{display:flex;gap:.4rem;align-items:start;padding:.6rem .7rem;border-radius:9px;background:var(--sunk);min-width:0}.copyable pre{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .md ul{list-style:disc;padding-left:1.2rem}.md h3{margin-top:.8rem}.nowrap{white-space:nowrap}
 .runs td{vertical-align:top}.runs .acts{text-align:right;white-space:nowrap}.runs .acts .btn+.btn{margin-left:.35rem}.runs .mono{overflow-wrap:anywhere}
-@media (max-width:640px){.hero-b .btn{flex:1 1 auto}.runs thead{display:none}.runs tr{display:grid;padding:.6rem 0;border-top:1px solid var(--line)}.runs td{border:0;padding:.15rem 1.3rem;text-align:left}.runs td.acts{white-space:normal;text-align:left}}
+@media (max-width:640px){.hero-b .btn{flex:1 1 auto}.runs thead{display:none}.runs tr{display:grid;padding:.6rem 0;border-top:1px solid var(--line)}.runs td{border:0;padding:.15rem 1.3rem;text-align:left}.runs td.acts{white-space:normal;text-align:left}.runs td[data-l]::before{content:attr(data-l) ": ";color:var(--ink3)}}
 /* lists without a heading start with a space, not with a line at the very edge */
 .panel>.tw:first-child,.panel>.ev:first-child{padding-top:.35rem}.panel>.tw:first-child>table>tbody:first-child>tr:first-child>td,.panel>.ev:first-child{border-top:0}.panel>.tw:last-child{padding-bottom:.35rem}

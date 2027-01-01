@@ -29,7 +29,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import __version__, balance, collect, fw, model, release, shield
+from . import __version__, balance, collect, fw, model, plan, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -1099,6 +1099,141 @@ def op_updates(a):
     return {**o, "have": stack_versions(), "reboot": need_reboot(), "auto": {"installed": bool(c), "on": unit_info("dnf-automatic.timer")["state"] == "active", "apply": g("apply_updates") == "yes", "type": g("upgrade_type"), "reboot": g("reboot") or "never"}}
 
 
+# ---------------------------------------------------- when updates run
+
+TIMERS = {"dnf": "dnf-automatic.timer", "geo": "geoipupdate.timer"}
+
+
+def timer_plan(unit: str) -> dict | None:
+    """What a timer of systemd does now; None when it has a schedule of its own that is not offered here."""
+    p = plan.from_calendar(re.findall(r"OnCalendar=(.*?) ;", run("systemctl", "show", "-p", "TimersCalendar", unit)[1]))
+    return p and {**p, **({} if unit_info(unit)["state"] == "active" else {"every": "off"})}
+
+
+def timer_set(unit: str, p: dict) -> None:
+    """Changes the time in a drop-in, the unit itself stays as its package made it."""
+    if p["every"] != "off":
+        d = f"/etc/systemd/system/{unit}.d"
+        os.makedirs(d, mode=0o755, exist_ok=True)
+        t = f"# made by SSLProxyAdmin, Settings, Updates\n[Timer]\nOnCalendar=\nOnCalendar={plan.calendar(p)}\nRandomizedDelaySec=0\nPersistent=true\n"
+        if read(d + "/sslproxyadmin.conf") != t:
+            write(d + "/sslproxyadmin.conf", t, 0o644)
+            run("systemctl", "daemon-reload", ok=True)
+            run("systemctl", "try-restart", unit)
+    run("systemctl", "disable" if p["every"] == "off" else "enable", "--now", unit, ok=True)
+
+
+def geo_at() -> int:
+    return int(os.path.getmtime(mmdb())) if os.path.exists(mmdb()) else 0
+
+
+def own_geo() -> bool:
+    """With a key of MaxMind its own program downloads the database, started by its timer."""
+    return bool(re.search(r"^LicenseKey\s+\w{10,}", read("/etc/GeoIP.conf"), re.M)) and not unit_info(TIMERS["geo"])["missing"]
+
+
+def plan_of(k: str) -> dict:
+    return {**plan.DEFAULTS[k], **config().get("plans", {}).get(k, {})}
+
+
+def ran(k: str, error: str = "") -> None:
+    config(ran={**config().get("ran", {}), k: {"at": int(time.time()), "error": error[:300]}})
+
+
+def plan_state(k: str) -> dict:
+    """One kind of update for the page: its schedule, the last run, the next one and an error."""
+    f = nginx_files() if k in ("et", "lists") else {}
+    c, o = config(), {"kind": k, "options": plan.KINDS[k], "used": True, "own": ""}
+    r = c.get("ran", {}).get(k, {})
+    if k == "dnf" or k == "geo" and own_geo():
+        u = unit_info(TIMERS[k])
+        p = timer_plan(TIMERS[k])
+        o.update(own="" if p else u["about"] or u["name"], plan=p or {**plan.DEFAULTS[k], "every": "off"}, used=not u["missing"])
+        g = lambda key: (run("date", "-d", u[key], "+%s")[1].strip() or "0") if u[key] not in ("", "n/a") else "0"
+        o.update(last=int(g("last")), next=int(g("next")) if u["state"] == "active" else 0, error="")
+        if run("systemctl", "is-failed", TIMERS[k].replace(".timer", ".service"))[1].strip() == "failed":
+            o["error"] = "the last run failed, see the log of the service " + TIMERS[k].replace(".timer", ".service")
+        if k == "geo":
+            o["last"] = max(o["last"], geo_at())
+        return o
+    p, last, err = plan_of(k), r.get("at", 0), r.get("error", "")
+    if k == "et":
+        x = c.get("et", {})
+        o.update(used=shield.ips_read(f)["et"] != "off", n=x.get("n", 0))
+        last = max(last, x.get("at", 0), x.get("tried", 0) if x.get("error") else 0)
+        err = x.get("error", "")
+    elif k == "lists":
+        on = shield.read(f)["feeds"]
+        x = [c.get("feeds", {}).get(i, {}) for i in on]
+        o.update(used=bool(on), n=sum(i.get("n", 0) for i in x), lists=len(on))
+        last = max(last, *(i.get("at", 0) for i in x), 0)
+        err = "; ".join(f"{shield.FEEDS[i]['name']}: {c['feeds'][i]['error']}" for i in on if c.get("feeds", {}).get(i, {}).get("error"))
+    elif k == "geo":
+        err = "" if geo_at() > last else err                     # downloaded by hand since then
+        last = max(last, geo_at())
+    elif k == "check":
+        u = jload(STATE + "/updates.json", {})
+        last = max(last, u.get("at", 0))
+        err = "; ".join(u.get("errors", []))[:300]
+        o["n"] = len(u.get("packages", []))
+    return {**o, "plan": p, "last": last, "next": plan.following(p, last, bool(err)) if o["used"] else 0, "error": err}
+
+
+def op_plans(a):
+    return {"plans": {k: plan_state(k) for k in ([str(a["kind"])] if a.get("kind") else [x for x in plan.KINDS if x != "app"])}, "now": time.strftime("%H:%M"), "zone": time.strftime("%Z")}
+
+
+def op_plan_set(a):
+    k = str(a["kind"])
+    need(k != "app", "unknown schedule")
+    p = plan.clean(k, a)
+    if k == "dnf":
+        need(os.path.exists("/etc/dnf/automatic.conf"), "the package dnf-automatic is not installed")
+        if p["every"] != "off":
+            write("/etc/dnf/automatic.conf", re.sub(r"(?m)^#?\s*apply_updates\s*=.*$", "apply_updates = yes", read("/etc/dnf/automatic.conf"), count=1))
+        timer_set(TIMERS[k], p)
+    else:
+        if k == "geo" and own_geo():
+            timer_set(TIMERS[k], p)
+            config(geo_timer=True)
+        config(plans={**config().get("plans", {}), k: p})
+    return plan_state(k)
+
+
+def op_plan_run(a):
+    """Runs one update now and waits for it."""
+    k = a["kind"]
+    need(k in ("et", "lists", "check"), "unknown schedule")
+    if k == "check":
+        look_for_updates()
+    else:
+        op_feeds_update({"only": k})
+    return plan_state(k)
+
+
+def run_plans(f: dict) -> None:
+    """Called all the time by the background loop; starts what is due."""
+    for k in ("check", "et", "lists", "geo"):
+        s = plan_state(k)
+        new = k == "lists" and set(shield.read(f)["feeds"]) - set(config().get("feeds", {}))
+        if k == "geo" and own_geo():                             # a schedule chosen before the key was stored
+            p = config().get("plans", {}).get("geo")
+            if p and not config().get("geo_timer"):
+                timer_set(TIMERS["geo"], p)
+                config(geo_timer=True)
+            continue
+        if not s["used"] or not new and not plan.due(s["plan"], s["last"], bool(s["error"])):
+            continue
+        if k == "check":
+            look_for_updates()
+        elif k == "geo":
+            code, out = run("bash", STACK + "/stack.sh", "geo", timeout=300)
+            ran("geo", "" if not code else out.strip()[-300:] or "download failed")
+            countries.clear()
+        else:
+            op_feeds_update({"only": k})
+
+
 def op_auto_updates(a):
     need(os.path.exists("/etc/dnf/automatic.conf"), "the package dnf-automatic is not installed")
     t = read("/etc/dnf/automatic.conf")
@@ -1107,7 +1242,7 @@ def op_auto_updates(a):
         t, n = re.subn(rf"(?m)^#?\s*{k}\s*=.*$", f"{k} = {v}", t, count=1)
         need(n, f"{k} was not found in /etc/dnf/automatic.conf")
     write("/etc/dnf/automatic.conf", t)
-    run("systemctl", "enable" if a["on"] else "disable", "--now", "dnf-automatic.timer", ok=True)
+    run("systemctl", "enable" if a["on"] else "disable", "--now", TIMERS["dnf"], ok=True)
     return {"ok": True}
 
 
@@ -1489,7 +1624,10 @@ def _restore(a) -> dict:
                     op_ban_config(d["ban"])                      # the same checks as from the web
                 if re.fullmatch(r"[0-9a-f]{64}", str(d.get("secret"))):
                     config(secret=d["secret"])
-                config(**{k: d[k] for k in ("feeds", "et") if isinstance(d.get(k), dict)})
+                config(**{k: d[k] for k in ("feeds", "et", "ran") if isinstance(d.get(k), dict)})
+                if isinstance(d.get("plans"), dict):
+                    with contextlib.suppress(plan.PlanError, AttributeError):
+                        config(plans={k: plan.clean(k, x) for k, x in d["plans"].items()})
                 if isinstance(d.get("keep_days"), int):
                     config(keep_days=d["keep_days"])
             elif p == STATS:
@@ -1606,12 +1744,20 @@ def networks(text: str) -> list[str]:
 ET_URL = "https://rules.emergingthreats.net/open/suricata-7.0.3/emerging-all.rules"
 
 
+feeds_lock = threading.Lock()
+
+
 def op_feeds_update(a):
-    """Downloads lists and signatures that are switched on. A failed download keeps the previous one."""
+    """Downloads lists and signatures that are switched on, or only one of them. A failed download keeps the previous one."""
+    with feeds_lock:
+        return _feeds_update(str(a.get("only") or ""))
+
+
+def _feeds_update(only: str) -> dict:
     f = nginx_files()
     s, ips = shield.read(f), shield.ips_read(f)
     st, changed, now = dict(config().get("feeds", {})), False, int(time.time())
-    for k in s["feeds"]:
+    for k in s["feeds"] if only != "et" else ():
         p = f"{shield.LISTS}/{k}.list"
         try:
             l = networks(download(shield.FEEDS[k]["url"]))
@@ -1624,8 +1770,10 @@ def op_feeds_update(a):
         except (OSError, AgentError, ValueError) as e:
             st[k] = {**st.get(k, {}), "error": str(getattr(e, "reason", None) or e)[:200], "tried": now}
     config(feeds=st)
+    if only != "et":
+        ran("lists")
     et = dict(config().get("et", {}))
-    if ips["et"] != "off":
+    if ips["et"] != "off" and only != "lists":
         try:
             t, n, skip = shield.convert(download(ET_URL), ips["et"])
             need(n > 100, "the list is empty")
@@ -1781,11 +1929,7 @@ def watch_logs():
         time.sleep(2)
 
 
-feeds_at, geo_at = [0], [0]
-
-
 def watch_server():
-    last = 0.0
     while True:
         try:
             f = nginx_files()
@@ -1804,19 +1948,7 @@ def watch_server():
             now = int(time.time())
             if any(0 < x["until"] < now for x in model.block_read(f)):
                 blocklist(lambda l: [x for x in l if not 0 < x["until"] < now], "auto", "expired blocks")
-            if time.time() - last > 12 * 3600:
-                last = time.time()
-                if now - jload(STATE + "/updates.json", {}).get("at", 0) > 11 * 3600:
-                    look_for_updates()
-            if now - feeds_at[0] > 6 * 3600 or set(shield.read(f)["feeds"]) - set(config().get("feeds", {})):
-                feeds_at[0] = now
-                if shield.read(f)["feeds"] or shield.ips_read(f)["et"] != "off":
-                    op_feeds_update({})
-            p = mmdb()
-            if (not os.path.exists(p) or now - os.path.getmtime(p) > 31 * 86400) and now - geo_at[0] > 86400 and not op_geo_db({})["key"]:
-                geo_at[0] = now                                  # with a key of MaxMind geoipupdate has its own timer
-                if not run("bash", STACK + "/stack.sh", "geo", timeout=300)[0]:
-                    countries.clear()
+            run_plans(f)
             op_advice({})
         except Exception as e:                                  # noqa: BLE001
             print("server:", repr(e), flush=True)
@@ -1840,7 +1972,7 @@ class Handler(socketserver.StreamRequestHandler):
             op = OPS.get(q.pop("op", ""))
             need(op, "unknown operation")
             r = {"ok": True, "result": op(q)}
-        except (AgentError, model.ModelError, model.NgxError, fw.FwError, release.ReleaseError) as e:
+        except (AgentError, model.ModelError, model.NgxError, fw.FwError, release.ReleaseError, plan.PlanError) as e:
             r = {"ok": False, "error": str(e)}
         except (KeyError, TypeError, ValueError) as e:
             import traceback

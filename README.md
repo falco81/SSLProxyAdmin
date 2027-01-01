@@ -63,9 +63,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.2.0.tar.gz
-tar xzf sslproxyadmin-1.2.0.tar.gz
-bash sslproxyadmin-1.2.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.3.0.tar.gz
+tar xzf sslproxyadmin-1.3.0.tar.gz
+bash sslproxyadmin-1.3.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -78,6 +78,21 @@ Settings, accounts, statistics and the configuration of nginx stay.
 
 - **nginx, ModSecurity and the rules**: Server, Updates. They are built for the newest stable nginx, and the previous state comes back when nginx does not start.
 - **The system**: security updates install by themselves every day.
+
+## Schedules of updates
+
+**Settings, Updates** shows everything that the server downloads by itself in one table: when, the last run, the next run, an error, and a button to run it now.
+
+| What | Until you change it | What can be chosen |
+|---|---|---|
+| new versions of this application, only announced | every day | day, week, off |
+| IPS signatures Emerging Threats, when they are switched on | every 6 hours | 1, 6 or 12 hours, day, week, off |
+| lists of attackers, when some are switched on | every 6 hours | 1, 6 or 12 hours, day, week, off |
+| database of countries | every month from DB-IP, twice a week with a key of MaxMind | day, twice a week, week, month, off |
+| looking for updates of the system, nginx and the WAF | every 12 hours | 6 or 12 hours, day, week, off |
+| installing packages of the system (dnf-automatic) | as its timer on the server | day, week, off |
+
+nginx, ModSecurity and the OWASP rules are updated only by hand in **Server, Updates**. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
 
 ## Backups
 
@@ -130,7 +145,7 @@ sslproxyadmin passwd admin
 
 ## Development
 
-The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py`, `tests/test_remote.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
+The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py`, `tests/test_remote.py`, `tests/test_plan.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
 
 A release is made by raising the version in `sslproxyadmin/__init__.py`, describing it in `tools/changes.json` and running `python3 tools/release.py build --key FILE`. The private key never belongs to the repository; the tool refuses a key inside it, and `tools/release.py check` and the checks on GitHub look for private keys in all files and packages.
 

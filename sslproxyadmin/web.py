@@ -20,7 +20,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, fw, model, ngx, release, remote, shield, store, targets
+from . import __version__, agent, balance, fw, model, ngx, plan, release, remote, shield, store, targets
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -749,7 +749,8 @@ def proxy(method, path, op, role="viewer", sudo=False, keys=(), note=None):
 
 USERS = {"fw_apply", "history_back", "job_start", "machine", "ssh_set"}
 proxy("GET", "/advice", "advice", keys=("now",))
-proxy("POST", "/feeds/update", "feeds_update", "operator", note="feeds")
+proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note="feeds")
+proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
 proxy("GET", "/overview", "overview")
 proxy("GET", "/stats", "stats", keys=("hours", "site"))
 proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "limit", "after", "unit", "priority"))
@@ -976,9 +977,7 @@ def update_url():
 def app_update(r, d):
     o = {"version": __version__, "url": update_url(), "default": release.DEFAULT_URL, "auto": setting("update.auto") != "0", "checked": int(setting("update.at") or 0), "status": agent.call("update_status"), "versions": []}
     if r.q.get("check"):
-        o["versions"] = release.available(o["url"])
-        setting("update.at", str(int(time.time())))
-        setting("update.new", o["versions"][0]["version"] if o["versions"] else "")
+        o["versions"] = look_for_releases()
         o["checked"] = int(time.time())
     return o
 
@@ -1003,14 +1002,66 @@ def app_update_install(r, d):
     return {"ok": True}
 
 
+def app_plan() -> dict:
+    p = {**plan.DEFAULTS["app"], **store.get("update.plan", {})}
+    return {**p, "every": "off"} if setting("update.auto") == "0" else p
+
+
+def app_state() -> dict:
+    p, last, err = app_plan(), int(setting("update.at") or 0), setting("update.error") or ""
+    return {"kind": "app", "options": plan.KINDS["app"], "used": True, "own": "", "plan": p, "last": last, "next": plan.following(p, last, bool(err)), "error": err, "new": new_version()}
+
+
+def look_for_releases() -> list:
+    """Only looks; a new version is installed by the administrator."""
+    setting("update.at", str(int(time.time())))
+    try:
+        v = release.available(update_url())
+    except (release.ReleaseError, OSError, ValueError) as e:
+        setting("update.error", str(e)[:300])
+        raise
+    setting("update.error", "")
+    setting("update.new", v[0]["version"] if v else "")
+    return v
+
+
 def watch_releases():
     while True:
-        time.sleep(600)
+        time.sleep(60)
         with contextlib.suppress(Exception):
-            if setting("update.auto") != "0" and time.time() - int(setting("update.at") or 0) > 86400:
-                setting("update.at", str(int(time.time())))
-                v = release.available(update_url())
-                setting("update.new", v[0]["version"] if v else "")
+            s = app_state()
+            if plan.due(s["plan"], s["last"], bool(s["error"])):
+                look_for_releases()
+
+
+@route("GET", "/plans", "admin")
+def plans(r, d):
+    o = agent.call("plans")
+    o["plans"]["app"] = app_state()
+    return o
+
+
+@route("POST", "/plans", "admin")
+def plans_set(r, d):
+    k = str(d["kind"])
+    p = plan.clean(k, d)
+    if k == "app":
+        setting("update.auto", "0" if p["every"] == "off" else "1")
+        store.put("update.plan", {**p, "every": "day"} if p["every"] == "off" else p)
+    else:
+        agent.call("plan_set", kind=k, **p)
+    r.audit("plan", f"{k}: {p['every']} {p['time']}")
+    return app_state() if k == "app" else {"ok": True}
+
+
+@route("POST", "/plans/run", "admin")
+def plans_run(r, d):
+    k = str(d["kind"])
+    r.audit("plan.run", k)
+    if k == "app":
+        look_for_releases()
+        return app_state()
+    return agent.call("plan_run", kind=k)
 
 
 # ------------------------------------------------------------------- server
@@ -1087,7 +1138,7 @@ class Handler(BaseHTTPRequestHandler):
             self.js(res, 200, r.cookie)
         except ApiError as e:
             self.js({"error": str(e), **e.extra}, e.status)
-        except (model.ModelError, ngx.NgxError, release.ReleaseError, remote.RemoteError, targets.TargetError) as e:
+        except (model.ModelError, ngx.NgxError, release.ReleaseError, remote.RemoteError, targets.TargetError, plan.PlanError) as e:
             self.js({"error": str(e)}, 422)
         except agent.AgentError as e:
             s = str(e)

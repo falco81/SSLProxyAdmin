@@ -1,4 +1,18 @@
 {
+  "1.3.0": {
+    "en": [
+      "Settings, Updates: schedules of all updates in one place, with the last run, the next run, errors and a button to run each of them now.",
+      "IPS signatures, lists of attackers, the database of countries, new versions of this application, looking for updates and packages of the system can run every hour up to every month, at a time you choose, or never.",
+      "WAF and IPS, Robots and AI, and Countries show when their data were downloaded and when it happens next. IPS signatures can be downloaded at once.",
+      "A failed download is tried again after an hour and a restart of the service no longer starts all downloads again."
+    ],
+    "cs": [
+      "Nastavení, Aktualizace: plány všech aktualizací na jednom místě, s posledním a příštím během, chybami a tlačítkem pro okamžité spuštění.",
+      "IPS signatury, seznamy útočníků, databáze zemí, nové verze aplikace, hledání aktualizací a balíčky systému můžou běžet od každé hodiny po každý měsíc, ve zvolený čas, nebo nikdy.",
+      "WAF a IPS, Roboti a AI i Země ukazují, kdy se jejich data stáhla a kdy se stáhnou příště. IPS signatury jde stáhnout hned.",
+      "Nepovedené stažení se zkusí znovu za hodinu a restart služby už nespouští všechna stahování znovu."
+    ]
+  },
   "1.2.0": {
     "en": [
       "Backups are new, made the same way as in NSAdmin: one file with everything, always locked with your password, sent to SFTP, SCP, SMB, FTPS, FTP, a folder or a mounted disk, also to more places at once.",
