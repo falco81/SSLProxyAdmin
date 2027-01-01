@@ -1,4 +1,12 @@
 {
+  "1.4.1": {
+    "en": [
+      "Installing a new version of this application no longer asks a signed-in administrator for the password."
+    ],
+    "cs": [
+      "Instalace nové verze aplikace už po přihlášeném správci nechce znovu heslo."
+    ]
+  },
   "1.4.0": {
     "en": [
       "Settings, Updates is now the one place for updates of everything. Updates moved there from the page Server and from the tab Application.",

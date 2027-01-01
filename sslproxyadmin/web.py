@@ -991,7 +991,7 @@ def app_update_set(r, d):
     return {"ok": True}
 
 
-@route("POST", "/app/update/install", "admin", sudo=True)
+@route("POST", "/app/update/install", "admin")                # without the password: only a signed package can be installed
 def app_update_install(r, d):
     install_release(str(d["version"]))
     r.audit("update.installed", d["version"])
