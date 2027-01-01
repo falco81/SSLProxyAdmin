@@ -1,4 +1,16 @@
 {
+  "1.6.0": {
+    "en": [
+      "Sites: an application that lives in a path of its server, like /mail/, can be published without it. Turn on “hide /mail/ from visitors” at the path, nothing changes on the backend.",
+      "nginx no longer prints a warning for every network that is in more than one list of attackers. Nothing was wrong, the same networks stay blocked.",
+      "The test of a backend follows a path or settings changed by hand and runs again by itself after the site is saved. It kept showing the result for the old path."
+    ],
+    "cs": [
+      "Weby: aplikaci, která má na svém serveru vlastní cestu, třeba /mail/, jde zveřejnit bez ní. Zapni u cesty „skrýt /mail/ před návštěvníky“, na cílovém serveru se nic nemění.",
+      "nginx už nevypisuje varování u každé sítě, která je ve více seznamech útočníků. Nic špatně nebylo a blokují se dál stejné sítě.",
+      "Test backendu se přizpůsobí ručně změněné cestě nebo nastavení a po uložení webu se sám zopakuje. Dosud ukazoval výsledek pro starou cestu."
+    ]
+  },
   "1.5.1": {
     "en": [
       "Test of a backend: a page refused with code 403 is no longer shown as working.",

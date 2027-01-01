@@ -139,6 +139,30 @@ def nginx_files() -> dict:
     return out
 
 
+RAW = STATE + "/lists"
+
+
+def arrange(feeds: list, sure: list | None = None) -> bool:
+    """Writes lists of addresses for nginx without networks that an earlier list has too, nginx warns about each of them.
+    Whole lists stay in RAW, so nothing is missing when one is switched off. sure: lists that are certainly in use."""
+    os.makedirs(RAW, mode=0o700, exist_ok=True)
+    seen, changed = set(), False
+    for k in (f for f in shield.FEEDS if f in feeds):
+        p, raw = f"{shield.LISTS}/{k}.list", f"{RAW}/{k}.list"
+        if not os.path.exists(raw):
+            if not os.path.exists(p):
+                continue
+            write(raw, read(p), 0o600)                           # from a version that did not keep them
+        l = read(raw).splitlines()
+        t = "".join(x + "\n" for x in l if x not in seen)
+        if sure is None or k in sure:
+            seen.update(l)
+        if t != read(p):
+            write(p, t, 0o644)
+            changed = True
+    return changed
+
+
 def prepare(changes: dict) -> None:
     """Folders and downloaded files that the new configuration mentions, and ports that SELinux must know."""
     for d in (balance.STREAM, shield.LISTS, balance.DH):
@@ -147,6 +171,8 @@ def prepare(changes: dict) -> None:
     for p in re.findall(re.escape(shield.LISTS) + r"/\w+\.list", t) + ([shield.ET] if shield.ET in t else []):
         if not os.path.exists(p):
             write(p, "" if p != shield.ET else "# nothing has been downloaded yet\n", 0o644)
+    if changes.get(shield.SHIELD):
+        arrange(shield.read(changes)["feeds"], shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
     if shutil.which("semanage"):
         want = {(m.group(2) and "udp" or "tcp", m.group(1)) for p, x in changes.items() if x for m in re.finditer(r"(?m)^\s*listen\s+(?:\S*:)?(\d+(?:-\d+)?)\b([^;]*\budp\b)?", x)}
         if want:
@@ -1816,20 +1842,21 @@ def _feeds_update(only: str) -> dict:
     f = nginx_files()
     s, ips = shield.read(f), shield.ips_read(f)
     st, changed, now = dict(config().get("feeds", {})), False, int(time.time())
+    arrange(s["feeds"])                                          # keeps whole lists of an older version before they are replaced
     for k in s["feeds"] if only != "et" else ():
-        p = f"{shield.LISTS}/{k}.list"
+        p = f"{RAW}/{k}.list"
         try:
             l = networks(download(shield.FEEDS[k]["url"]))
             need(l, "the list is empty")
             t = "".join(f"{n} 1;\n" for n in l)
             if t != read(p):
-                write(p, t, 0o644)
-                changed = True
+                write(p, t, 0o600)
             st[k] = {"at": now, "n": len(l), "error": ""}
         except (OSError, AgentError, ValueError) as e:
             st[k] = {**st.get(k, {}), "error": str(getattr(e, "reason", None) or e)[:200], "tried": now}
     config(feeds=st)
     if only != "et":
+        changed = arrange(s["feeds"])
         ran("lists")
     et = dict(config().get("et", {}))
     if ips["et"] != "off" and only != "lists":
@@ -2076,6 +2103,8 @@ def main():
     lock = open(STATE + "/lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     COL = collect.Collector(STATE + "/stats.db", country)
+    with contextlib.suppress(OSError):
+        arrange(shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
     u = pwd.getpwnam(USER)
     Handler.allowed = {0, u.pw_uid}
     with contextlib.suppress(FileNotFoundError):

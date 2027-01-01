@@ -41,25 +41,32 @@ const FIX = { ssl_name: f => f.v ? t("Check for {n}", { n: f.v }) : t("Use the n
 const RANK = { bad: 0, warn: 1, tip: 2 };
 const host = s => (s.names.split(/[\s,]+/).find(Boolean) || "").replace(/^\*/, "www");
 
-export function BackendTest({ go, l, set, site, up, close }) {
-  const first = ["~", "~*"].includes(l.mod) ? "/" : l.path || "/", [path, sp] = useState(first), [r, sr] = useState(null), [err, se] = useState(""), [busy, sb] = useState(false), [fixed, sf] = useState(false), n = useRef(0), box = useRef(), again = useRef(false);
-  const run = async () => {
-    const my = ++n.current; sb(true); se("");
+export function BackendTest({ go, saved, l, set, site, up, close }) {
+  const first = ["~", "~*"].includes(l.mod) ? "/" : l.path || "/", [path, sp] = useState(first), [r, sr] = useState(null), [err, se] = useState(""), [busy, sb] = useState(false), [fixed, sf] = useState(false), [old, so] = useState(false), n = useRef(0), box = useRef(), again = useRef(false), done = useRef(saved);
+  const now = useRef(path); now.current = path;
+  const run = async (path = now.current) => {
+    const my = ++n.current; sb(true); se(""); so(false);
     try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify }); if (my === n.current) sr(x); }
     catch (e) { if (my === n.current) { sr(null); se(e.message); } }
     if (my === n.current) sb(false);
   };
   useEffect(() => { run(); return () => { n.current++; }; }, [go]);
+  const asked = [l.mod, l.path, l.target, l.ssl_name || "", !!site.verify].join("\n"), was = useRef(asked);
+  useEffect(() => { if (was.current === asked) return;                                  // changed by hand: the old result would only confuse
+    const before = was.current.split("\n")[1]; was.current = asked;
+    if (path === (before || "/") || !path.startsWith(l.path)) sp(first);
+    if (!again.current) { n.current++; sb(false); sr(null); se(""); sf(false); so(true); } });
+  useEffect(() => { if (saved && saved !== done.current) { done.current = saved; sf(false); run(); } });       // after the site is saved
   useEffect(() => { if (again.current) { again.current = false; run(); } });                 // after a repair the form is new here
   const fix = f => { again.current = true; sf(true); f.do === "verify" ? up({ verify: f.v }) : f.do === "scheme" ? set({ target: l.target.replace(/^https?:/i, f.v + ":") }) : set({ [f.do]: f.v }); };
   const seen = new Set(), all = r ? [...r.problems, ...r.targets.flatMap(x => x.problems)].filter(p => { const k = p.code + JSON.stringify(p.args); return !seen.has(k) && seen.add(k); }).sort((a, b) => RANK[a.level] - RANK[b.level]) : [];
-  const page = r?.targets.map(x => x.steps.find(s => s.k === "page" && s.code)).find(Boolean), wall = all.find(p => p.level === "bad" && !["own_5xx", "behind", "loop", "misdirected", "need_https"].includes(p.code)), level = err ? "bad" : busy && !r ? "run" : r?.level;
+  const page = r?.targets.map(x => x.steps.find(s => s.k === "page" && s.code)).find(Boolean), wall = all.find(p => p.level === "bad" && !["own_5xx", "behind", "loop", "misdirected", "need_https"].includes(p.code)), level = old ? "idle" : err ? "bad" : busy && !r ? "run" : r?.level;
   const gate = wall && (["silent", "timeout"].includes(wall.code) ? 504 : 502);
   return html`<section class=${"bt " + level + (busy ? " busy" : "")} ref=${box} aria-label=${t("Test of the backend")} aria-busy=${busy}>
-    <header><div class="bt-v" role="status"><span class="bt-i"><${Ico} n=${level === "run" ? "refresh-cw" : level === "ok" ? "circle-check" : level === "warn" ? "triangle-alert" : "circle-alert"}/></span><div><b>${level === "run" ? t("Asking the backend…") : err ? t("The test could not run") : level === "ok" ? t("Everything works") : level === "warn" ? all.every(p => p.level !== "warn" || ["forbidden", "missing", "refuses"].includes(p.code)) ? t("The backend answers, but not with the page") : t("It works, with a problem") : t("Visitors would not see the site")}</b>
-      <span>${err || (level === "run" ? l.target : gate ? t("The proxy would answer with error {c}.", { c: gate }) : page ? `${page.code}${page.title ? " · " + page.title : ""}` : "")}</span></div></div>
-      <form class="bt-p" onSubmit=${e => { e.preventDefault(); e.stopPropagation(); run(); }}><${In} mono aria-label=${t("Page to ask for")} v=${path} set=${sp}/><${Btn} cls="s" icon="refresh-cw" busy=${busy} type="submit">${t("Again")}</${Btn}><${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${close}/></form></header>
-    ${(r ? r.targets.length ? r.targets : [{ addr: r.host, level: "bad", steps: [] }] : err ? [] : [{ addr: "", level: "run", steps: [] }]).map(x => html`<${Way} key=${x.addr} x=${x} r=${r}/>`)}
+    <header><div class="bt-v" role="status"><span class="bt-i"><${Ico} n=${level === "run" || old ? "refresh-cw" : level === "ok" ? "circle-check" : level === "warn" ? "triangle-alert" : "circle-alert"}/></span><div><b>${old ? t("The settings have changed") : level === "run" ? t("Asking the backend…") : err ? t("The test could not run") : level === "ok" ? t("Everything works") : level === "warn" ? all.every(p => p.level !== "warn" || ["forbidden", "missing", "refuses"].includes(p.code)) ? t("The backend answers, but not with the page") : t("It works, with a problem") : t("Visitors would not see the site")}</b>
+      <span>${old ? t("The test runs again after the site is saved.") : err || (level === "run" ? l.target : gate ? t("The proxy would answer with error {c}.", { c: gate }) : page ? `${page.code}${page.title ? " · " + page.title : ""}` : "")}</span></div></div>
+      <form class="bt-p" onSubmit=${e => { e.preventDefault(); e.stopPropagation(); run(); }}><${In} mono aria-label=${t("Page to ask for")} v=${path} set=${sp}/><${Btn} cls="s" icon="refresh-cw" busy=${busy} type="submit">${old ? t("Test") : t("Again")}</${Btn}><${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${close}/></form></header>
+    ${(r ? r.targets.length ? r.targets : [{ addr: r.host, level: "bad", steps: [] }] : err || old ? [] : [{ addr: "", level: "run", steps: [] }]).map(x => html`<${Way} key=${x.addr} x=${x} r=${r}/>`)}
     ${all.length > 0 && html`<ul class="bt-l">${all.map(p => { const [a, b] = (SAY[p.code] || (() => [p.code, ""]))(p.args); return html`<li class=${p.level} key=${p.code}><${Ico} n=${p.level === "bad" ? "circle-alert" : p.level === "warn" ? "triangle-alert" : "info"}/><div><b>${a}</b><p>${b}</p></div>${p.fixes.length > 0 && html`<div class="bt-f">${p.fixes.map((f, i) => html`<${Btn} cls="s" kind=${i === 0 && p.level !== "tip" ? "primary" : ""} key=${f.do} disabled=${busy} onClick=${() => fix(f)}>${FIX[f.do](f)}</${Btn}>`)}</div>`}</li>`; })}</ul>`}
     ${fixed && !busy && r && html`<p class="bt-s"><${Ico} n="save"/>${t("The test used the changed settings. Save the site to make them work for visitors.")}</p>`}
   </section>`;

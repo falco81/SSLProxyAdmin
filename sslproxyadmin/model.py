@@ -282,12 +282,41 @@ def ssl_name(n: Node) -> str:
     return next((a for a in n.get("proxy_ssl_name") or [] if "$" not in a), "")
 
 
+HIDE = ("sub_filter", "sub_filter_once", "sub_filter_types", "proxy_redirect", "proxy_cookie_path")
+
+
+def _hides(n: Node) -> bool:
+    """The path of the backend is replaced in its answers, so visitors do not see it."""
+    p = urlsplit((n.get("proxy_pass") or [""])[0]).path
+    return len(p) > 1 and any(x.args and x.args[0] == f'"{p}' for x in n.all("sub_filter"))
+
+
+def _unhide(n: Node) -> None:
+    for k in HIDE:
+        n.remove(k)
+
+
+def _hide(server: Node, n: Node, path: str) -> None:
+    """A page of an application in /mail/ has links that start with /mail/; they are changed to the path of the site."""
+    p = urlsplit(n.get("proxy_pass")[0]).path
+    need(p.endswith("/") and path.endswith("/") and p != path, "to hide a path, the address of the backend and the path of the site must end with / and differ")
+    n.add("proxy_redirect", "default")
+    n.add("proxy_redirect", p, path)
+    n.add("proxy_cookie_path", p, path)
+    n.add("sub_filter_once", "off")
+    n.add("sub_filter_types", "application/json")
+    for q, a, b in (('"', p, path), ("'", p, path), ('"', p.replace("/", "\\/"), path.replace("/", "\\/"))):
+        n.add("sub_filter", q + a, q + b)
+    if not any(x.args and x.args[0].lower() == "accept-encoding" for x in server.all("proxy_set_header")):
+        server.add("proxy_set_header", "Accept-Encoding", "", before=["location"])   # nginx cannot read a compressed page
+
+
 def _loc(n: Node, i: int) -> dict:
     a = n.args
     mod, path = (a[0], a[1]) if len(a) > 1 else ("", a[0] if a else "/")
     o = {"i": i, "mod": mod, "path": path, "kind": "other", "target": "", "code": "", "waf_off": n.get("modsecurity") == ["off"],
          "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"],
-         "ssl_name": ssl_name(n)}
+         "ssl_name": ssl_name(n), "hide": _hides(n)}
     if n.get("proxy_pass"):
         o.update(kind="proxy", target=n.get("proxy_pass")[0])
     elif n.get("return"):
@@ -355,7 +384,9 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
         n = server.add("location", *([mod] if mod else []), path, block=[], after=["location"])
     else:
         n.set(*([mod] if mod else []), path)
-    kind = d.get("kind")
+    kind, hid = d.get("kind"), _hides(n)
+    if kind != "other" and hid:
+        _unhide(n)
     if kind == "proxy":
         n.remove("return")
         n.put("proxy_pass", _target(d.get("target")))
@@ -389,6 +420,9 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
         if kind == "proxy" and "ssl_name" in d and name != was.lower():
             need(not name or NAME.fullmatch(name) and "*" not in name, f"{name} is not a host name")
             _toggle(n, "proxy_ssl_name", name, name, before=["proxy_pass"])
+        if kind == "proxy" and d.get("hide"):
+            need(not n.all("sub_filter"), "this path already changes pages with sub_filter, edit it in the file")
+            _hide(server, n, path)
     order.append(n)
 
 
@@ -460,16 +494,16 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     need(TIME.fullmatch(tmo), "the time is a number with s, m or h, for example 120s")
     at = {"after": ["modsecurity_rules_file", "include"]}
     if body.lower() != "16m" or s.get("client_max_body_size"):
-        s.put("client_max_body_size", body, **at)
+        s.put("client_max_body_size", body)
     if tmo != "120s" or s.get("proxy_read_timeout"):
-        s.put("proxy_read_timeout", tmo, **at)
+        s.put("proxy_read_timeout", tmo)
         if s.get("proxy_send_timeout"):
             s.put("proxy_send_timeout", tmo)
     if bool(d.get("buffering", True)) != (s.get("proxy_buffering") != ["off"]):
-        _toggle(s, "proxy_buffering", not d.get("buffering", True), "off", **at)
-        _toggle(s, "proxy_request_buffering", not d.get("buffering", True), "off", **at)
+        _toggle(s, "proxy_buffering", not d.get("buffering", True), "off")
+        _toggle(s, "proxy_request_buffering", not d.get("buffering", True), "off")
     if d.get("verify"):
-        s.put("proxy_ssl_verify", "on", **at)
+        s.put("proxy_ssl_verify", "on")
         s.get("proxy_ssl_verify_depth") or s.add("proxy_ssl_verify_depth", "3", after=["proxy_ssl_verify"])
         s.get("proxy_ssl_trusted_certificate") or s.add("proxy_ssl_trusted_certificate", CA_BUNDLE, after=["proxy_ssl_verify_depth"])
     else:

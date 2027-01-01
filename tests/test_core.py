@@ -207,6 +207,45 @@ def test_visitor_check():
     assert guard.check("192.0.2.1", {"c": c, "n": n}) and not guard.check("192.0.2.2", {"c": c, "n": n}) and not guard.check("192.0.2.1", {"c": c, "n": n, "w": True})
 
 
+def test_hide():
+    """A path of the backend is hidden, the setting survives another save and can be taken back."""
+    from sslproxyadmin import model
+    f = {model.CONF + "/20-w.conf": "server {\n    listen 443 ssl;\n    server_name w.example.com;\n    include snippets/proxy.conf;\n    location / { proxy_pass https://192.0.2.9/mail/; }\n}\n",
+         model.DEFAULT: "server {\n    listen 80;\n    server_name w.example.com;\n}\n"}
+    s = model.sites(f)[0]
+    assert s["locations"][0]["hide"] is False
+    def save(f, hide):
+        s = model.sites(f)[0]
+        s["locations"][0]["hide"] = hide
+        ch, _ = model.site_save(f, s["id"], {**s, "waf": "off"})
+        return {k: v for k, v in {**f, **ch}.items() if v is not None}
+    a = save(f, True)
+    t = a[model.CONF + "/20-w.conf"]
+    assert "proxy_redirect /mail/ /;" in t and "Accept-Encoding" in t and model.sites(a)[0]["locations"][0]["hide"] is True, t
+    assert save(a, True)[model.CONF + "/20-w.conf"] == t
+    assert "sub_filter" not in save(a, False)[model.CONF + "/20-w.conf"]
+
+
+def test_lists():
+    """A network is in one list only, and nothing is lost when another list is switched off."""
+    import tempfile
+    from sslproxyadmin import agent, shield
+    was = agent.RAW, shield.LISTS
+    with tempfile.TemporaryDirectory() as d:
+        agent.RAW, shield.LISTS = d + "/raw", d
+        a, b = list(shield.FEEDS)[:2]
+        get = lambda k: open(f"{d}/{k}.list").read().split("\n")[:-1]
+        for k, l in ((a, ("192.0.2.0/24 1;", "198.51.100.0/24 1;")), (b, ("192.0.2.0/24 1;", "203.0.113.0/24 1;"))):
+            with open(f"{d}/{k}.list", "w") as f:
+                f.write("".join(x + "\n" for x in l))
+        assert agent.arrange([a, b]) and get(b) == ["203.0.113.0/24 1;"] and len(get(a)) == 2
+        assert not agent.arrange([a, b])
+        assert agent.arrange([b], [a, b]) and len(get(b)) == 2
+        agent.arrange([a, b], [b])                               # the first one may still be refused, so the second stays whole
+        assert len(get(b)) == 2
+    agent.RAW, shield.LISTS = was
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):
