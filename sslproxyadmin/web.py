@@ -274,6 +274,12 @@ def audit_list(r, d):
         return {"audit": rows(c, "SELECT at,user,ip,action,detail FROM audit WHERE user LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ? ORDER BY id DESC LIMIT 2000", q, q, q, q)}
 
 
+@route("GET", "/cc")
+def countries(r, d):
+    """Countries of addresses, for flags in lists that do not have them."""
+    return agent.call("cc", ips=r.q.get("ips", "").split(",")[:100])
+
+
 @route("GET", "/access", "admin")
 def access(r, d):
     """From where the administration can be opened, who signed in and who was refused."""
@@ -352,9 +358,29 @@ def sites(r, d):
     return {"sites": model.sites(f), "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f)}
 
 
+def own_cert(s: dict) -> None:
+    """A site names only its certificate, the key that belongs to it is known here."""
+    t = s.get("tls")
+    if isinstance(t, dict) and t.get("cert") is not None:
+        x = next((x for x in agent.call("certs")["list"] if x["path"] == t["cert"]), None) if t["cert"] else {"key_path": ""}
+        if x:
+            t["key"] = x["key_path"]
+
+
+@route("POST", "/certs/use", "admin")
+def cert_use(r, d):
+    """A certificate or an authority for all sites that do not have their own."""
+    f, ca = files(), d.get("kind") == "ca"
+    x = next((x for x in agent.call("certs")["cas" if ca else "list"] if x["id"] == d.get("id")), None)
+    if not x:
+        raise ApiError("the certificate is not here any more")
+    return change(r, f, model.ca_default(f["files"], x["path"]) if ca else model.tls_default(f["files"], x["path"], x["key_path"]), "certificate for all sites", d)
+
+
 @route("POST", "/sites", "operator")
 def site_save(r, d):
     f = files()
+    own_cert(d["site"])
     ch, sid = model.site_save(f["files"], d.get("id"), d["site"])
     return {**change(r, f, ch, f"site {d['site']['names'][0]}", d), "site": sid}
 
@@ -637,6 +663,7 @@ def publish(r, d):
     """The wizard of a new site: a group of servers when there are more, the site and its protection in one change."""
     f = files()
     cur, ch, s = dict(f["files"]), {}, dict(d["site"])
+    own_cert(s)
 
     def put(x):
         ch.update(x)
@@ -834,7 +861,8 @@ proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"),
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")
 proxy("POST", "/firewall/cancel", "fw_cancel", "admin", note="firewall.cancelled")
 proxy("GET", "/certs", "certs", "operator")
-proxy("POST", "/certs", "cert_put", "admin", True, ("kind", "cert", "key"), "certificate")
+proxy("POST", "/certs", "cert_put", "admin", True, ("kind", "cert", "key", "id", "new", "add"), "certificate")
+proxy("POST", "/certs/delete", "cert_delete", "admin", True, ("kind", "id"), "certificate")
 proxy("GET", "/history", "history", "operator", keys=("limit",))
 proxy("GET", "/history/{id}", "history_get", "operator", keys=("id",))
 proxy("POST", "/history/back", "history_back", "admin", keys=("id", "mode", "dry"), note="history")
@@ -1307,7 +1335,7 @@ class Handler(BaseHTTPRequestHandler):
         with open(p, "rb") as f:
             b = f.read()
         t = mimetypes.guess_type(p)[0] or "application/octet-stream"
-        self.out(200, b, t + ("; charset=utf-8" if t.startswith("text/") else ""), {"ETag": tag, "Cache-Control": "public, max-age=31536000, immutable" if p.endswith(".woff2") else "no-cache"})
+        self.out(200, b, t + ("; charset=utf-8" if t.startswith("text/") else ""), {"ETag": tag, "Cache-Control": "public, max-age=31536000, immutable" if p.endswith(".woff2") or "/flags/" in p else "no-cache"})
 
     do_GET = do_HEAD = do_POST = handle_any
 

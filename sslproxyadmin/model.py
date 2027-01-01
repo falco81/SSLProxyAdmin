@@ -414,11 +414,67 @@ def sites(files: dict) -> list[dict]:
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
             out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
-                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": "snippets/mtls.conf" in inc or LINKS in inc, "links": LINKS in inc, "common": "snippets/site-common.conf" in inc,
+                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": bool(_asks(s)), "links": any("-links" in n.args[0] for n in _asks(s)), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
                         "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
     return out
+
+
+def site_tls(files: dict, s: Node) -> dict:
+    """What a site has of its own; empty values are the same as for all sites."""
+    one = lambda k: (s.get(k) or [""])[0]
+    m = next((MTLS.fullmatch(n.args[0]) for n in _asks(s)), None)
+    return {"cert": one("ssl_certificate"), "key": one("ssl_certificate_key"), "protocols": " ".join(s.get("ssl_protocols") or []), "ciphers": one("ssl_ciphers"), "dh": one("ssl_dhparam"),
+            "ca": ca_of(files.get("/etc/nginx/" + m[0], "")) if m and m[2] else ""}
+
+
+PROTOCOLS = ("", "TLSv1.3", "TLSv1.2 TLSv1.3")
+DHE = "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256"
+
+
+def site_tls_write(files: dict, s: Node, d: dict) -> None:
+    """Certificate, versions, ciphers and Diffie-Hellman of one site. What was written by hand stays when it is not changed."""
+    was = site_tls(files, s)
+    v = {k: str(d.get(k) if d.get(k) is not None else was[k]).strip() for k in was}
+    if (v["cert"], v["key"]) != (was["cert"], was["key"]):
+        need(bool(v["cert"]) == bool(v["key"]) and (not v["cert"] or CERT_FILE.fullmatch(v["cert"]) and CERT_FILE.fullmatch(v["key"])), "choose a certificate from the list")
+        for k in ("cert", "key"):
+            _toggle(s, "ssl_certificate" + ("_key" if k == "key" else ""), v[k], v[k], after=["ssl_certificate", "server_name"])
+    if v["protocols"] != was["protocols"]:
+        need(v["protocols"] in PROTOCOLS, "unknown versions of TLS")
+        s.put("ssl_protocols", *v["protocols"].split(), after=["ssl_certificate_key", "server_name"]) if v["protocols"] else s.remove("ssl_protocols")
+    if v["dh"] != was["dh"]:
+        need(not v["dh"] or re.fullmatch(r"/etc/nginx/dh/[a-z0-9][a-z0-9-]{0,40}\.pem", v["dh"]), "wrong name of parameters")
+        _toggle(s, "ssl_dhparam", v["dh"], v["dh"], after=["ssl_protocols", "ssl_certificate_key", "server_name"])
+    c = v["ciphers"]
+    need(not c or c == was["ciphers"] or re.fullmatch(r"[A-Za-z0-9:+!@_-]{5,2000}", c), "wrong list of ciphers")
+    if v["dh"] != was["dh"] or c != was["ciphers"]:              # parameters are used only with ciphers of the DHE family
+        if v["dh"] and "DHE-RSA" not in re.sub(r"ECDHE-\w+", "", c):
+            c = ":".join(dict.fromkeys([*(c or tls_read(files)["ciphers"] or CIPHERS).split(":"), *DHE.split(":")]))
+        elif not v["dh"] and was["dh"] and c == was["ciphers"]:
+            c = ":".join(x for x in c.split(":") if x not in DHE.split(":"))
+            c = "" if c == tls_read(files)["ciphers"] else c
+        _toggle(s, "ssl_ciphers", c, c, after=["ssl_protocols", "ssl_certificate_key", "server_name"])
+
+
+def tls_default(files: dict, cert: str, key: str) -> dict:
+    """Another certificate for all sites that do not have their own."""
+    need(CERT_FILE.fullmatch(cert) and CERT_FILE.fullmatch(key), "choose a certificate from the list")
+    r = parse(files[TLS])
+    r.put("ssl_certificate", cert)
+    r.put("ssl_certificate_key", key, after=["ssl_certificate"])
+    return {TLS: dump(r)}
+
+
+def ca_default(files: dict, ca: str) -> dict:
+    """Another authority for all sites that do not have their own."""
+    need(CA_FILE.fullmatch(ca), "choose an authority from the list")
+    p = SNIP + "/mtls.conf"
+    need(len(CA_LINE.findall(files.get(p, ""))) == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
+    out = {p: CA_LINE.sub(lambda m: f"{m[1]}{ca};", files[p])}
+    out.update(again({**files, **out}))
+    return {k: t for k, t in out.items() if files.get(k) != t}
 
 
 # a client certificate for everything except links that were shared with the public
@@ -444,9 +500,34 @@ if ($without_cert = "") { return 403; }
 """
 
 
-def links_snippet(files: dict) -> str:
-    """The same authority as in mtls.conf, which may have been edited by hand."""
+# snippets that ask for a client certificate: of the common authority, or of another one from the folder client-ca
+MTLS = re.compile(r"snippets/mtls(-links)?(?:-ca-([\w.-]+))?\.conf")
+CA_FILE = re.compile(r"/etc/nginx/client-ca/[A-Za-z0-9][\w.-]*\.(?:pem|crt|cer)")
+CERT_FILE = re.compile(r"/etc/nginx/cert/[A-Za-z0-9][\w.-]*\.(?:pem|crt|cer|key)")
+CA_LINE = re.compile(r"(?m)^(\s*ssl_client_certificate\s+)([^\s;]+);")
+
+
+def ca_of(t: str) -> str:
+    m = CA_LINE.search(t)
+    return m[2] if m else ""
+
+
+def _asks(s: Node) -> list[Node]:
+    return [n for n in s.all("include") if n.args and MTLS.fullmatch(n.args[0])]
+
+
+def ca_snippet(files: dict, ca: str) -> str:
+    """mtls.conf with another authority."""
+    need(CA_FILE.fullmatch(ca), "choose an authority from the list")
     t = files.get(SNIP + "/mtls.conf", "")
+    need(len(CA_LINE.findall(t)) == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
+    t = re.sub(r"(?m)^(\s*ssl_verify_depth\s+)1;", r"\g<1>2;", CA_LINE.sub(lambda m: f"{m[1]}{ca};", t))
+    return "# Written by SSLProxyAdmin from mtls.conf, with another authority\n" + re.sub(r"\A(?:#[^\n]*\n)+", "", t)
+
+
+def links_snippet(files: dict, ca: str = "") -> str:
+    """The same authority as in mtls.conf, which may have been edited by hand, or another one."""
+    t = ca_snippet(files, ca) if ca else files.get(SNIP + "/mtls.conf", "")
     t, n = re.subn(r"(?m)^(\s*ssl_verify_client\s+)on;", r"\1optional;", t)
     t, k = re.subn(r"(?m)^\s*if \(\$ssl_client_verify != SUCCESS\)\s*\{[^}]*\}[^\n]*\n?", "", t)
     need(n == 1 and k == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
@@ -456,9 +537,12 @@ def links_snippet(files: dict) -> str:
 def again(files: dict) -> dict:
     """An upgrade writes the parts of saved sites that this application makes again, so corrections reach them without saving every site."""
     out = {}
-    if "/etc/nginx/" + LINKS in files:
-        with contextlib.suppress(ModelError):                    # mtls.conf edited by hand stays as it was
-            out["/etc/nginx/" + LINKS] = links_snippet(files)
+    for p, t in files.items():
+        m = MTLS.fullmatch(p[len("/etc/nginx/"):])
+        if m and (m[1] or m[2]):
+            with contextlib.suppress(ModelError):                # mtls.conf edited by hand stays as it was
+                ca = ca_of(t) if m[2] else ""
+                out[p] = links_snippet(files, ca) if m[1] else ca_snippet(files, ca)
     for p, t in files.items():
         if not p.startswith(CONF + "/") or "sub_filter" not in t:
             continue
@@ -597,12 +681,17 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     s = [n for n in root.block if n.name == "server"][idx]
     s.put("server_name", *names)
     # client certificate: must be before site-common, nginx does not mind, people do
-    inc = [n for n in s.all("include") if n.args in (["snippets/mtls.conf"], [LINKS])]
+    inc, own = _asks(s), d.get("tls") if isinstance(d.get("tls"), dict) else {}
+    ca = str(own.get("ca") if own.get("ca") is not None else site_tls(files, s)["ca"])
+    ca = "" if ca == ca_of(files.get(SNIP + "/mtls.conf", "")) else ca
     which = LINKS if d.get("links") else "snippets/mtls.conf"
-    if d.get("mtls") and d.get("links"):
-        t = links_snippet(files)
-        if files.get("/etc/nginx/" + LINKS) != t:
-            out["/etc/nginx/" + LINKS] = t
+    if ca and d.get("mtls"):
+        which = which[:-5] + "-ca-" + re.sub(r"\.\w+$", "", ca.rsplit("/", 1)[1]) + ".conf"
+    if d.get("mtls") and (d.get("links") or ca):
+        t = links_snippet(files, ca) if d.get("links") else ca_snippet(files, ca)
+        if files.get("/etc/nginx/" + which) != t:
+            out["/etc/nginx/" + which] = t
+    site_tls_write(files, s, own)
     if d.get("mtls") and inc:
         if inc[0].args != [which]:
             inc[0].set(which)
@@ -676,6 +765,11 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     out[new] = dump(root)
     f.update(out)
     out.update(redirects({k: v for k, v in f.items() if v is not None}))
+    every = "\n".join(t for p, t in f.items() if t and p.startswith(CONF + "/"))
+    for p in f:                                                  # an authority that no site uses any more
+        m = MTLS.fullmatch(p[len("/etc/nginx/"):])
+        if m and m[2] and p in files and m[0] not in every:
+            out[p] = None
     return {p: t for p, t in out.items() if files.get(p) != t}, slug
 
 

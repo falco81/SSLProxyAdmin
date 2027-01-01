@@ -405,6 +405,55 @@ def test_lists():
     agent.RAW, shield.LISTS = was
 
 
+def test_site_tls():
+    f = {model.CONF + "/20-a.conf": model.TEMPLATE.format(name="a.example.com", slug="a"), model.CONF + "/20-b.conf": model.TEMPLATE.format(name="b.example.com", slug="b"), model.WAF + "/site-a.conf": "", model.WAF + "/site-b.conf": "", model.DEFAULT: open(os.path.join(os.path.dirname(__file__), "../stack/base/conf.d/10-default.conf")).read(),
+         model.TLS: f"ssl_certificate /etc/nginx/cert/wild.pem;\nssl_certificate_key /etc/nginx/cert/wild.key;\nssl_protocols TLSv1.2 TLSv1.3;\nssl_ciphers {model.CIPHERS};\n",
+         model.GEO: model.geo_write({"db": "/x.mmdb", "trusted": [], "admin": [], "mode": "allow", "countries": ["CZ"], "sites": {}}),
+         model.SNIP + "/mtls.conf": "# own\nssl_client_certificate /etc/nginx/client-ca/ca.pem;\nssl_verify_client      on;\nssl_verify_depth       1;\nif ($ssl_client_verify != SUCCESS) { return 403; }\n"}
+
+    def save(sid, **k):
+        s = next(x for x in model.sites(f) if x["id"] == sid)
+        s = {**s, "locations": [{"mod": "", "path": "/", "kind": "proxy", "target": "http://192.0.2.1", "code": ""}] if not s["locations"] else s["locations"], **{a: b for a, b in k.items() if a != "tls"}, "tls": {**s["tls"], **k.get("tls", {})}}
+        ch, _ = model.site_save(f, sid, s)
+        for p, t in ch.items():
+            f.pop(p, None) if t is None else f.__setitem__(p, t)
+        return ch, next(x for x in model.sites(f) if x["id"] == sid)
+    save("b")
+    clean = save("a")[1] and f[model.CONF + "/20-a.conf"]
+    assert "ssl_certificate" not in clean and "ssl_protocols" not in clean
+    # everything of its own, the other site and common files stay
+    other = {p: t for p, t in f.items() if "20-a" not in p}
+    _, a = save("a", tls={"cert": "/etc/nginx/cert/own.pem", "key": "/etc/nginx/cert/own.key", "protocols": "TLSv1.3", "dh": "/etc/nginx/dh/ffdhe4096.pem"})
+    t = f[model.CONF + "/20-a.conf"]
+    assert "ssl_certificate /etc/nginx/cert/own.pem;" in t and "ssl_certificate_key /etc/nginx/cert/own.key;" in t and "ssl_protocols TLSv1.3;" in t and "ssl_dhparam" in t and a["tls"]["ciphers"].endswith(model.DHE), t
+    assert {p: t for p, t in f.items() if "20-a" not in p} == other
+    assert save("a")[0] == {}
+    _, a = save("a", tls={"cert": "", "key": "", "protocols": "", "dh": ""})
+    assert f[model.CONF + "/20-a.conf"] == clean, f[model.CONF + "/20-a.conf"]
+    for bad in ({"cert": "/etc/shadow", "key": "/etc/shadow"}, {"cert": "/etc/nginx/cert/../x.pem", "key": "/etc/nginx/cert/x.key"}, {"cert": "/etc/nginx/cert/x.pem", "key": ""}, {"protocols": "SSLv3"}, {"ciphers": "A;\nload_module x"}, {"dh": "/etc/passwd"}, {"ca": "/etc/nginx/client-ca/x y.pem"}):
+        try:
+            save("a", mtls=True, tls=bad)
+            raise AssertionError(bad)
+        except model.ModelError:
+            pass
+    # authorities: another one for a site, with and without public links, and back
+    own = model.SNIP + "/mtls-ca-firm.conf"
+    _, a = save("a", mtls=True, tls={"ca": "/etc/nginx/client-ca/firm.pem"})
+    assert a["mtls"] and a["tls"]["ca"].endswith("firm.pem") and "client-ca/firm.pem;" in f[own] and "return 403" in f[own] and "include snippets/mtls-ca-firm.conf;" in f[model.CONF + "/20-a.conf"]
+    _, b = save("b", mtls=True)
+    assert b["mtls"] and not b["tls"]["ca"] and "include snippets/mtls.conf;" in f[model.CONF + "/20-b.conf"]
+    _, a = save("a", links=True)
+    links = model.SNIP + "/mtls-links-ca-firm.conf"
+    assert a["links"] and own not in f and "client-ca/firm.pem;" in f[links] and "optional;" in f[links] and "without_cert" in f[links]
+    assert model.again({**f, links: f[links].replace("dav", "xxx")})[links] == f[links]
+    ch = model.ca_default(f, "/etc/nginx/client-ca/new.pem")
+    assert "client-ca/new.pem;" in ch[model.SNIP + "/mtls.conf"] and links not in ch
+    _, a = save("a", mtls=False)
+    assert links not in f and "mtls" not in f[model.CONF + "/20-a.conf"]
+    ch = model.tls_default(f, "/etc/nginx/cert/new.pem", "/etc/nginx/cert/new.key")
+    assert list(ch) == [model.TLS] and "cert/new.pem" in ch[model.TLS] and "TLSv1.2" in ch[model.TLS]
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

@@ -11,7 +11,19 @@ export const Empty = ({ children }) => html`<div class="empty">${children}</div>
 export const Load = () => html`<div class="load" role="status">${t("Loading")}</div>`;
 export const Head = ({ title, back, children, sub }) => html`<header class="head"><div class="ht">${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}</h1>${sub && html`<p title=${sub}>${sub}</p>`}</div>${children}</header>`;
 export const Panel = ({ title, acts, children, flush, cls = "" }) => html`<section class=${"panel " + cls}>${title && html`<div class="ph"><h2>${title}</h2>${acts}</div>`}${flush ? children : html`<div class="pb">${children}</div>`}</section>`;
-export const CC = ({ c, state = "" }) => html`<span class=${"cc " + state} title=${land(c)}>${c && c !== "--" ? c : "?"}</span>`;
+const PRIV = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1|f[cd]|fe[89ab])/i, known = new Map(); let asked = null;
+/** Countries of addresses that come without them. Everything that one page needs goes in one question. */
+function lookup(ip) {
+  if (known.has(ip)) return Promise.resolve(known.get(ip));
+  asked ||= { l: new Set(), p: new Promise(ok => setTimeout(async () => { const l = [...asked.l]; asked = null; for (let i = 0; i < l.length; i += 100) try { Object.entries((await api("/cc?ips=" + l.slice(i, i + 100).join(","))).cc).forEach(([a, c]) => known.set(a, c)); } catch { } ok(); }, 40)) };
+  asked.l.add(ip); return asked.p.then(() => known.get(ip));
+}
+/** The flag and code of a country: given, or found by the address. */
+export function CC({ c, ip, state = "" }) {
+  const a = String(ip || "").split("/")[0], own = PRIV.test(a), [f, sf] = useState(known.get(a)); useEffect(() => { let on = true; if (!c && a && !own) lookup(a).then(x => on && sf(x)); return () => { on = false; }; }, [a, c]);
+  const k = c || f, ok = /^[A-Z]{2}$/.test(k || "");
+  return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : "?"}</span>`;
+}
 let uid = 0;
 export function Field({ label, hint, children }) {
   const [id] = useState(() => "f" + ++uid), ch = [children].flat().filter(Boolean)[0]; if (ch?.props) { ch.props.id ??= id; if (hint) ch.props["aria-describedby"] = id + "h"; }

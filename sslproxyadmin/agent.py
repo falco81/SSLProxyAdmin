@@ -432,6 +432,16 @@ def country(ip: str) -> str:
     return countries[ip]
 
 
+def op_cc(a):
+    out = {}
+    for ip in a["ips"][:100]:
+        try:
+            out[ip] = country(ipaddress.ip_address(ip).compressed)
+        except ValueError:
+            out[ip] = "--"
+    return {"cc": out}
+
+
 def op_stats(a):
     h = int(a.get("hours", 24))
     need(1 <= h <= 9600, "wrong time")
@@ -680,6 +690,19 @@ def ca_path() -> str:
 
 
 def cert_info(pem: str) -> list[dict]:
+    """Every certificate in the text. Results are remembered, pages ask for the same ones all the time."""
+    k = sha(pem)
+    if k not in seen_certs:
+        if len(seen_certs) > 200:
+            seen_certs.clear()
+        seen_certs[k] = read_certs(pem)
+    return [dict(c) for c in seen_certs[k]]
+
+
+seen_certs: dict = {}
+
+
+def read_certs(pem: str) -> list[dict]:
     out = []
     for c in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S)[:10]:
         code, t = run("openssl", "x509", "-noout", "-subject", "-issuer", "-startdate", "-enddate", "-serial", "-fingerprint", "-sha256", "-ext", "subjectAltName", "-nameopt", "RFC2253", stdin=c)
@@ -694,10 +717,52 @@ def cert_info(pem: str) -> list[dict]:
     return out
 
 
+def library(files: dict) -> tuple[list[dict], list[dict]]:
+    """Every certificate with its key and every authority: where it is and which sites use it."""
+    sites = [s for s in model.sites(files)]
+    text = {p: t for p, t in files.items() if p.startswith(("/etc/nginx/conf.d/", "/etc/nginx/stream.d/", "/etc/nginx/nginx.conf"))}
+    c, k = cert_paths()
+    pairs = {c: k}
+    for s in sites:
+        if s["tls"]["cert"]:
+            pairs[s["tls"]["cert"]] = s["tls"]["key"]
+    for p in sorted(glob.glob(model.ETC + "/cert/*")):
+        if model.CERT_FILE.fullmatch(p) and not p.endswith(".key") and p not in pairs and os.path.exists(p.rsplit(".", 1)[0] + ".key"):
+            pairs[p] = p.rsplit(".", 1)[0] + ".key"
+    certs = []
+    for p, q in pairs.items():
+        if not p.startswith(model.ETC + "/") or ".." in p:       # written by hand, somewhere else
+            certs.append({"id": p, "path": p, "key_path": q, "chain": [], "default": p == c, "linked": True, "used": [s["names"][0] for s in sites if s["tls"]["cert"] == p], "other": [], "mtime": 0})
+            continue
+        used = [s["names"][0] for s in sites if (s["tls"]["cert"] or c) == p and s["names"]]
+        certs.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "key_path": q, "chain": cert_info(read(p)), "default": p == c, "linked": os.path.islink(p) or os.path.islink(q), "used": used,
+                      "other": sorted(os.path.basename(f) for f, t in text.items() if f.startswith("/etc/nginx/stream.d/") and re.search(rf"ssl_certificate\s+{re.escape(p)};", t)), "mtime": int(os.path.getmtime(p)) if os.path.exists(p) else 0})
+    d, cas = ca_path(), []
+    for p in dict.fromkeys([*([d] if d else []), *sorted(glob.glob(model.ETC + "/client-ca/*"))]):
+        if p == d or model.CA_FILE.fullmatch(p):
+            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p]})
+    return certs, cas
+
+
+def op_cert_delete(a):
+    """Removes a certificate with its key, or an authority, that nothing uses."""
+    with apply_lock:
+        l = library(nginx_files())[a.get("kind") == "ca"]
+        x = next((x for x in l if x["id"] == a.get("id")), None)
+        need(x, "the certificate is not here any more")
+        need(not x["default"] and not x["used"] and not x.get("other"), "the certificate is in use")
+        for p in (x["path"], x.get("key_path")):
+            if p:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(p)
+    return {"ok": True}
+
+
 def op_certs(_):
     c, k = cert_paths()
     ca = ca_path()
     o = {"path": c, "key_path": k, "chain": cert_info(read(c)), "ca_path": ca, "ca": cert_info(read(ca)) if ca else [], "mtime": int(os.path.getmtime(c)) if os.path.exists(c) else 0}
+    o["list"], o["cas"] = library(nginx_files())
     if os.path.exists("/usr/local/sbin/acme-agent"):
         o["acme"] = {"policy": run("/usr/local/sbin/acme-agent", "policy", "show")[1].strip()[-3000:], "service": unit_info("acme-agent.service"), "root": unit_info("acme-agent-root.service"),
                      "log": [l for l in run("journalctl", "-t", "acme-agent", "-n", "60", "--no-pager", "-o", "cat")[1].splitlines() if l.startswith("{")][-12:]}
@@ -711,17 +776,29 @@ def same_key(pem: str, key: str) -> bool:
 
 
 def op_cert_put(a):
-    """kind site: certificate with its chain and key. kind ca: authority of client certificates."""
+    """kind site: certificate with its chain and key. kind ca: authority of client certificates. Without an id it replaces the one for all sites;
+    with an id it replaces that one or adds a new one. add: certificates are added to the authority."""
     pem = str(a.get("cert") or "").strip() + "\n"
     info = cert_info(pem)
     need(info, "the certificate is not in the PEM format")
+    name = str(a.get("id") or "")
     with apply_lock:
+        certs, cas = library(nginx_files()) if name else ([], [])
+        x = next((x for x in (cas if a.get("kind") == "ca" else certs) if x["id"] == name), None)
+        need(not name or x or re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,60}", name) and not re.search(r"\.(pem|crt|cer|key)$", name), "the name has small letters, digits, dots and dashes")
+        need(not x or not a.get("new"), "this name is already used")
+        need(not x or not x["linked"], "this certificate belongs to another program, change it there")
         if a.get("kind") == "ca":
-            p = ca_path()
+            p = x["path"] if x else f"{model.ETC}/client-ca/{name}.pem" if name else ca_path()
             need(p, "no site uses client certificates, the path is not set in snippets/mtls.conf")
+            if a.get("add"):
+                have = {c["sha256"] for c in cert_info(read(p))}
+                fresh = [c for c in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S) if (cert_info(c) or [{"sha256": ""}])[0]["sha256"] not in have]
+                pem = "\n".join([read(p).strip(), *fresh]).strip() + "\n"
             new = {p: (pem, 0o644)}
         else:
-            c, k = cert_paths()
+            c, k = (x["path"], x["key_path"]) if x else (f"{model.ETC}/cert/{name}.pem", f"{model.ETC}/cert/{name}.key") if name else cert_paths()
+            need(x or not name or not os.path.lexists(c) and not os.path.lexists(k), "this name is already used")
             key = str(a.get("key") or "").strip() + "\n"
             need("PRIVATE KEY-----" in key and "ENCRYPTED" not in key, "the key is not in the PEM format or it is locked with a password")
             need(same_key(pem, key), "the key does not belong to this certificate")
@@ -738,6 +815,8 @@ def op_cert_put(a):
             for p, t in old.items():
                 if t is not None:
                     write(p, t, new[p][1])
+                else:
+                    os.unlink(p)
             with contextlib.suppress(AgentError):
                 nginx_reload()
             raise
@@ -763,6 +842,11 @@ def op_overview(_):
     c = []
     with contextlib.suppress(AgentError):
         c = cert_info(read(cert_paths()[0]))[:1]
+        for s in model.sites(nginx_files()):                     # the one of all sites, or an own one that ends sooner
+            if s["enabled"] and re.fullmatch(r"/etc/nginx/[\w./-]+", s["tls"]["cert"]) and ".." not in s["tls"]["cert"]:
+                o = cert_info(read(s["tls"]["cert"], ""))[:1]
+                if o and (not c or o[0]["to"] < c[0]["to"]):
+                    c = [{**o[0], "site": s["names"][0]}]
     return {"live": live, "advice": [x for x in advisor.get("list", []) if x["level"] > 1], "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
             "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
             "kernel": os.uname().release, "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),

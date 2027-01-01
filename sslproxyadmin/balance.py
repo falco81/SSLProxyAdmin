@@ -366,7 +366,7 @@ def port_delete(files: dict, i: str) -> dict:
 
 # ------------------------------------------------------------ Diffie-Hellman
 
-DHE = "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256"
+DHE = model.DHE
 
 
 def dh_set(files: dict, name: str, site: str | None = None) -> dict:
@@ -378,14 +378,14 @@ def dh_set(files: dict, name: str, site: str | None = None) -> dict:
         need(s, "the site does not exist any more")
         root = parse(files[s["file"]])
         n = [n for n in root.block if n.name == "server"][s["index"]]
-        n.put("ssl_dhparam", v, after=["server_name"]) if name else n.remove("ssl_dhparam")
-        out = {s["file"]: dump(root)}
+        model.site_tls_write(files, n, {"dh": v if name else ""})
+        return {p: t for p, t in {s["file"]: dump(root)}.items() if files.get(p) != t}
     else:
         root = parse(files[model.TLS])
         root.put("ssl_dhparam", v, after=["ssl_ciphers"]) if name else root.remove("ssl_dhparam")
         out = {model.TLS: dump(root)}
     f = {**files, **out}
-    used = any("ssl_dhparam" in t for p, t in f.items() if p.startswith(CONF))
+    used = bool(name) or any("ssl_dhparam" in t and "ssl_ciphers" not in t for p, t in f.items() if p.startswith(CONF) and p != model.TLS)
     root = parse(f[model.TLS])
     c = [x for x in (root.get("ssl_ciphers") or [model.CIPHERS])[0].split(":") if not x.startswith("DHE-")]
     root.put("ssl_ciphers", ":".join(c + (DHE.split(":") if used else [])))

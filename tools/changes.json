@@ -1,4 +1,18 @@
 {
+  "1.16.0": {
+    "en": [
+      "Each site can have its own certificate, versions of TLS, ciphers and Diffie-Hellman parameters. Sites that exist stay with the common certificate until you choose another one.",
+      "Certificates are managed in one place: add, replace, delete and see which sites use them. Client authorities too, each site can trust another one.",
+      "A new site gets a certificate that covers its name by itself. The overview warns about own certificates of sites that end soon.",
+      "Flags of countries are next to addresses in logs, attacks, blocked addresses, sign-ins and elsewhere. A house marks an own network."
+    ],
+    "cs": [
+      "Každý web může mít vlastní certifikát, verze TLS, šifry a parametry Diffie-Hellman. Současné weby zůstávají na společném certifikátu, dokud jim nevybereš jiný.",
+      "Certifikáty se spravují na jednom místě: přidání, výměna, smazání a přehled, které weby je používají. Stejně tak autority klientských certifikátů, každý web může důvěřovat jiné.",
+      "Nový web dostane sám certifikát, který jeho název pokrývá. Přehled upozorní i na brzký konec vlastních certifikátů webů.",
+      "U adres v záznamech, útocích, blokovaných adresách, přihlášeních i jinde jsou vlajky zemí. Domeček značí vlastní síť."
+    ]
+  },
   "1.15.0": {
     "en": [
       "Settings have Export and import: one locked file with the whole configuration and logs, and a wizard that shows what differs and takes only what you choose, for example one site.",
