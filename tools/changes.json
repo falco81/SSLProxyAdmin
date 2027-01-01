@@ -1,4 +1,16 @@
 {
+  "1.8.0": {
+    "en": [
+      "Sites, published ports and load balancing have the same two buttons: a wizard and the advanced form.",
+      "The wizard asks one question at a time, finds the port and encryption of the application by itself and sets everything up at the end. It also tries the result.",
+      "The advanced form of a new site shows everything at once."
+    ],
+    "cs": [
+      "Weby, porty i rozložení zátěže mají stejná dvě tlačítka: průvodce a pokročilý formulář.",
+      "Průvodce se ptá postupně, port a šifrování aplikace zjistí sám a nakonec všechno nastaví. Výsledek také vyzkouší.",
+      "Pokročilý formulář nového webu ukazuje všechno najednou."
+    ]
+  },
   "1.7.0": {
     "en": [
       "A refused visitor sees a page with a number. Find the event by it in WAF and IPS, in the log or with Ctrl K.",

@@ -13,6 +13,7 @@
 - **Balances load** among groups of servers: in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
 - **Tests a backend** with a real request, step by step from the name to the page, explains why visitors would get error 502 and offers a repair.
 - **Explains every refusal**: a visitor sees the number of the request, the administrator finds the event by it and repairs the rule in two clicks, only for that path and part of the request.
+- **Easy wizards** for a new site, port or group of servers: one question at a time, the rest is found and set up by itself.
 - **Publishes TCP and UDP ports** (L4) for mail, databases, DNS or remote access, with the same balancing, TLS that ends here or goes through by name, and rules of who may connect.
 - **Blocks attacks.** ModSecurity with OWASP CRS, settings and exceptions for each site, an exception from an event with one click, a test of any request, own rules.
 - **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.

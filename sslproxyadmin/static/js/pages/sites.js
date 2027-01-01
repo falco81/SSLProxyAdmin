@@ -6,9 +6,10 @@ import { api, can, go, leave } from "../state.js";
 const clone = x => JSON.parse(JSON.stringify(x));
 export const WAF = () => ({ on: t("WAF blocks"), detect: t("WAF only records"), off: t("WAF is off") });
 const wk = { on: "good", detect: "warn", off: "bad" };
-export function Sites() {
-  const s = useApi(() => api("/sites")), o = useApi(() => api("/overview"), [], 20000);
-  return html`<${Head} title=${t("Sites")} sub=${t("Everything published through this proxy.")}>${can("operator") && html`<${A} href="/sites/new" kind="primary" icon="plus">${t("New site")}</${A}>`}</${Head}>
+export function Sites({ start = "" }) {
+  const [make, sm] = useState(start), c = useApi(() => api("/certs").catch(() => null)), s = useApi(() => api("/sites")), o = useApi(() => api("/overview"), [], 20000);
+  const done = ok => { sm(""); start ? go("/sites") : ok && s.reload(true); };
+  return html`<${Head} title=${t("Sites")} sub=${t("Everything published through this proxy.")}><${New} easy=${() => sm("easy")} adv=${() => sm("adv")}/></${Head}>${make && can("operator") && s.data && !c.loading && (make === "easy" ? html`<${SiteWizard} d=${s.data} certs=${c.data?.chain?.[0]?.names} close=${done}/>` : html`<${Publish} d=${s.data} certs=${c.data?.chain?.[0]?.names} close=${done}/>`)}
   <${State} s=${s}>${d => html`<div class="sites">${d.sites.map(x => { const up = x.locations.filter(l => l.kind === "proxy"), tg = [...new Set(up.map(l => l.target))], b = o.data?.backends || {}, down = tg.filter(u => b[(u.match(/^https?:\/\/[^/]+/) || [])[0]]?.ok === false);
     return html`<a class=${"site" + (x.enabled ? "" : " off")} href=${x.admin ? "/settings" : "/sites/" + x.id} key=${x.id}><div class="stack-s"><h2>${x.names[0]}</h2>${x.names.length > 1 && html`<span class="dim small any">${x.names.slice(1).join(", ")}</span>`}</div>
       <div class="stack-s to">${x.admin ? html`<span style="font-family:var(--text)">${t("This administration")}</span>` : tg.length ? tg.slice(0, 3).map(u => html`<span class="row"><span class=${"dot " + (down.includes(u) ? "bad" : b[(u.match(/^https?:\/\/[^/]+/) || [])[0]] ? "good" : "")} title=${down.includes(u) ? t("does not answer") : ""}></span><span class="any">${u}</span></span>`) : html`<span>${t("no backend")}</span>`}</div>
@@ -16,7 +17,8 @@ export function Sites() {
 }
 const EMPTY = { names: [""], enabled: true, locations: [{ mod: "", path: "/", kind: "proxy", target: "https://", code: "" }], mtls: false, waf: "on", pl: 0, geo: { mode: "inherit", countries: [] }, body: "100m", buffering: true, timeout: "120s", verify: false };
 import { Publish } from "./publish.js";
-export const Site = ({ id }) => id === "new" ? html`<${Publish}/>` : html`<${SiteForm} id=${id}/>`;
+import { New, SiteWizard } from "./wizard.js";
+export const Site = ({ id }) => id === "new" ? html`<${Sites} start="easy"/>` : html`<${SiteForm} id=${id}/>`;
 function SiteForm({ id }) {
   const fresh = false, pools = useApi(() => api("/balance")), s = useApi(() => api("/sites"), [id]), [f, sf] = useState(null), [b, run] = useBusy(), [saved, sd] = useState(0), src = s.data && (fresh ? EMPTY : s.data.sites.find(x => x.id === id));
   useEffect(() => { if (src) sf({ ...clone(src), names: src.names.join("\n") }); }, [s.data]);

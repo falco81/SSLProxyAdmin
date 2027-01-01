@@ -617,9 +617,12 @@ def publish(r, d):
         base = base if re.match("[a-z]", base) else "site-" + base
         target = next(n for n in [base, *(f"{base}-{i}" for i in range(2, 99))] if n not in names)
         put(balance.pool_save(cur, None, {"name": target, "servers": sv, "method": d.get("method") or "", "sticky": d.get("sticky") or "", "keepalive": 32}))
+    prefix = str(d.get("prefix") or "")                          # the path of the application on its server
+    if prefix and not re.fullmatch(r"/[\w./~-]*/", prefix):
+        raise ApiError(f"wrong path {prefix}")
     for x in s["locations"]:
         if x["kind"] == "proxy":
-            x["target"] = f"{d['scheme']}://{target}"
+            x["target"] = f"{d['scheme']}://{target}" + (prefix.rstrip("/") + x["path"] if prefix else "")
     x, sid = model.site_save(cur, None, s)
     put(x)
     sh = shield.summary(cur)
@@ -627,6 +630,10 @@ def publish(r, d):
     for a in balance.advice(cur, sid, sh, d.get("profile") or "web"):
         if a["on"] and a["fix"] and "guard" in a["fix"]:
             g.update(a["fix"]["guard"])
+    if d.get("own"):
+        g["nets"] = [x["net"] for x in model.geo_read(cur)["trusted"]]
+        if not g["nets"]:
+            raise ApiError("own networks are not set, add them in Countries")
     put(balance.guard_write(cur, sid, g))
     res = change(r, f, {p: t for p, t in ch.items() if f["files"].get(p) != t}, f"site {s['names'][0]}", d)
     return {**res, "site": sid}

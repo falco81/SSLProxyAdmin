@@ -5,7 +5,7 @@ import { api } from "../state.js";
 const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Connection")], tls: ["lock", t("Encryption")], cert: ["badge-check", t("Certificate")], page: ["file-text", t("Page")] });
 const MARK = { ok: "check", warn: "triangle-alert", bad: "x", off: "minus", skip: "minus" };
 /** What is wrong, in one sentence, and what it means. */
-const SAY = {
+export const SAY = {
   dns: a => [t("The proxy cannot find the name {h}", a), t("The DNS server that this proxy uses does not know it. Add the name there or enter an IP address.")],
   dns_slow: a => [t("The name was found only after {n} ms", { n: nf(a.n) }), t("nginx asks for it when it starts, so a slow DNS server can delay or stop its start. An IP address does not need DNS.")],
   group_empty: () => [t("The group has no server that can be used"), t("Every server of the group is switched off or its name is not known.")],
