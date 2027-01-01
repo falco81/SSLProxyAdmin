@@ -368,12 +368,37 @@ def _hide(server: Node, n: Node, path: str) -> None:
         server.add("proxy_set_header", "Accept-Encoding", "", before=["location"])   # nginx cannot read a compressed page
 
 
+OUT_TLS = {"cert": "proxy_ssl_certificate", "key": "proxy_ssl_certificate_key", "protocols": "proxy_ssl_protocols", "ciphers": "proxy_ssl_ciphers"}
+OUT_PROTOCOLS = ("", "TLSv1.3", "TLSv1.2")
+
+
+def out_tls(n: Node) -> dict:
+    """The certificate that the proxy shows to a server, and what encryption it offers there. Empty values are the common ones."""
+    return {k: " ".join(n.get(d) or []) for k, d in OUT_TLS.items()}
+
+
+def out_tls_write(n: Node, d: dict, before: str = "proxy_pass") -> None:
+    """What was written by hand stays when it is not changed."""
+    was = out_tls(n)
+    v = {k: str(d.get(k) if d.get(k) is not None else was[k]).strip() for k in was}
+    if (v["cert"], v["key"]) != (was["cert"], was["key"]):
+        need(bool(v["cert"]) == bool(v["key"]) and (not v["cert"] or CERT_FILE.fullmatch(v["cert"]) and CERT_FILE.fullmatch(v["key"])), "choose a certificate from the list")
+    need(v["protocols"] == was["protocols"] or v["protocols"] in OUT_PROTOCOLS, "unknown versions of TLS")
+    need(not v["ciphers"] or v["ciphers"] == was["ciphers"] or re.fullmatch(r"[A-Za-z0-9:+!@_-]{5,2000}", v["ciphers"]), "wrong list of ciphers")
+    for k, name in OUT_TLS.items():
+        if v[k] != was[k]:
+            if v[k]:
+                n.put(name, *v[k].split(), before=[before])
+            else:
+                n.remove(name)
+
+
 def _loc(n: Node, i: int) -> dict:
     a = n.args
     mod, path = (a[0], a[1]) if len(a) > 1 else ("", a[0] if a else "/")
     o = {"i": i, "mod": mod, "path": path, "kind": "other", "target": "", "code": "", "waf_off": n.get("modsecurity") == ["off"],
          "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"],
-         "ssl_name": ssl_name(n), "hide": _hides(n)}
+         "ssl_name": ssl_name(n), "hide": _hides(n), "out": out_tls(n)}
     if n.get("proxy_pass"):
         o.update(kind="proxy", target=n.get("proxy_pass")[0])
     elif n.get("return"):
@@ -636,6 +661,8 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
         if kind == "proxy" and "ssl_name" in d and name != was.lower():
             need(not name or NAME.fullmatch(name) and "*" not in name, f"{name} is not a host name")
             _toggle(n, "proxy_ssl_name", name, name, before=["proxy_pass"])
+        if kind == "proxy" and isinstance(d.get("out"), dict):
+            out_tls_write(n, d["out"] if n.get("proxy_pass")[0].lower().startswith("https:") else dict.fromkeys(OUT_TLS, ""))
         if kind == "proxy" and d.get("hide"):
             need(not n.all("sub_filter"), "this path already changes pages with sub_filter, edit it in the file")
             _hide(server, n, path)

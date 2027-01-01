@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.18.0.tar.gz
-tar xzf sslproxyadmin-1.18.0.tar.gz
-bash sslproxyadmin-1.18.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.19.0.tar.gz
+tar xzf sslproxyadmin-1.19.0.tar.gz
+bash sslproxyadmin-1.19.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -117,6 +117,17 @@ A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a gro
 nginx alone notices a broken server only when a request of a visitor fails. With **Watch the servers** the application checks every server itself: a page with a method, headers, body, expected codes and text, or a TCP, UDP or ping check. After a chosen number of failures the server is taken out of use, after successes it returns. When all servers fail, all of them stay in use. Every such change loads the configuration of nginx, which closes running UDP connections of published ports.
 
 Settings of checks are a comment in the group in `/etc/nginx/conf.d/05-pools.conf`. Changes made by checks are listed in Load balancing and not in the history.
+
+## Encryption with servers
+
+A path of a website with an `https://` target and a TCP port with an encrypted connection to the server can have:
+
+- **a client certificate** that the proxy shows to the server,
+- **versions of TLS and ciphers** that it offers.
+
+Checks of groups can sign in with a client certificate too, and can require a version of TLS, one of chosen ciphers, and a certificate of the server that stays valid for some days. TCP checks can be encrypted, for example for IMAPS.
+
+The certificates are chosen from **Certificates**. They are files in `/etc/nginx/cert`, `NAME.pem` with `NAME.key`, so acme-agent or another program can renew them. nginx takes a new file after a reload, checks with the next check. The same name must be allowed in the policy of acme-agent.
 
 ## Rules for client certificates
 

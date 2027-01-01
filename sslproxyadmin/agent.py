@@ -423,7 +423,9 @@ def op_monitors(_):
 
 def op_monitor_test(a):
     """One check of each server with settings that may not be saved yet."""
-    m = monitor.clean(a["monitor"])
+    m = a["monitor"]
+    need(isinstance(m, dict), "wrong request")
+    m = monitor.clean({**m, **{k: v for k, v in backend_cert({"cert": m.get("cert")}).items() if k in ("cert", "key")}})
     l = list(dict.fromkeys(balance.server_addr(s) for s in a["servers"] if str(s).strip()))[:20]
     need(l, "a group needs at least one server")
     with ThreadPoolExecutor(8) as ex:
@@ -766,6 +768,7 @@ def cert_info(pem: str) -> list[dict]:
 
 
 seen_certs: dict = {}
+monitor.expiry = lambda der: (cert_info(ssl.DER_cert_to_PEM_cert(der)) or [{"to": 0}])[0]["to"]
 
 
 def read_certs(pem: str) -> list[dict]:
@@ -795,14 +798,22 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
     for p in sorted(glob.glob(model.ETC + "/cert/*")):
         if model.CERT_FILE.fullmatch(p) and not p.endswith(".key") and p not in pairs and os.path.exists(p.rsplit(".", 1)[0] + ".key"):
             pairs[p] = p.rsplit(".", 1)[0] + ".key"
-    certs = []
+    certs, shown = [], {}                                        # certificates that the proxy shows to servers, by websites, ports and checks
+    for s in sites:
+        for l in s["locations"]:
+            l["out"]["cert"] and shown.setdefault(l["out"]["cert"], []).append(s["names"][0])
+    for x in balance.ports(files):
+        (x.get("out") or {}).get("cert") and shown.setdefault(x["out"]["cert"], []).append(x["name"])
+    for x in balance.pools(files):
+        (x["monitor"] or {}).get("cert") and shown.setdefault(x["monitor"]["cert"], []).append(x["name"])
+    shown = {k: list(dict.fromkeys(l)) for k, l in shown.items()}
     for p, q in pairs.items():
         if not p.startswith(model.ETC + "/") or ".." in p:       # written by hand, somewhere else
-            certs.append({"id": p, "path": p, "key_path": q, "chain": [], "default": p == c, "linked": True, "used": [s["names"][0] for s in sites if s["tls"]["cert"] == p], "other": [], "mtime": 0})
+            certs.append({"id": p, "path": p, "key_path": q, "chain": [], "default": p == c, "linked": True, "out": [], "used": [s["names"][0] for s in sites if s["tls"]["cert"] == p], "other": [], "mtime": 0})
             continue
         used = [s["names"][0] for s in sites if (s["tls"]["cert"] or c) == p and s["names"]]
-        certs.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "key_path": q, "chain": cert_info(read(p)), "default": p == c, "linked": os.path.islink(p) or os.path.islink(q), "used": used,
-                      "other": sorted(os.path.basename(f) for f, t in text.items() if f.startswith("/etc/nginx/stream.d/") and re.search(rf"ssl_certificate\s+{re.escape(p)};", t)), "mtime": int(os.path.getmtime(p)) if os.path.exists(p) else 0})
+        certs.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "key_path": q, "chain": cert_info(read(p)), "default": p == c, "linked": os.path.islink(p) or os.path.islink(q), "used": used, "out": shown.get(p, []),
+                      "other": sorted(os.path.basename(f) for f, t in text.items() if f.startswith("/etc/nginx/stream.d/") and re.search(rf"\bssl_certificate\s+{re.escape(p)};", t)), "mtime": int(os.path.getmtime(p)) if os.path.exists(p) else 0})
     d, cas = ca_path(), []
     for p in dict.fromkeys([*([d] if d else []), *sorted(glob.glob(model.ETC + "/client-ca/*"))]):
         if p == d or model.CA_FILE.fullmatch(p):
@@ -816,7 +827,7 @@ def op_cert_delete(a):
         l = library(nginx_files())[a.get("kind") == "ca"]
         x = next((x for x in l if x["id"] == a.get("id")), None)
         need(x, "the certificate is not here any more")
-        need(not x["default"] and not x["used"] and not x.get("other"), "the certificate is in use")
+        need(not x["default"] and not x["used"] and not x.get("other") and not x.get("out"), "the certificate is in use")
         for p in (x["path"], x.get("key_path")):
             if p:
                 with contextlib.suppress(FileNotFoundError):
@@ -2152,7 +2163,18 @@ def op_port_test(a):
     l = list(dict.fromkeys(balance.server_addr(balance.with_port(s, port if port.isdigit() else "")) for s in (a.get("servers") or [])[:backtest.MOST]))
     need(l, "a group needs at least one server")
     need(not name or model.NAME.fullmatch(name), f"{name} is not a host name")
-    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "name": name.replace("*", "www", 1), "info": lambda pem: (cert_info(pem) or [{}])[0]})
+    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "out": backend_cert(a.get("out")), "name": name.replace("*", "www", 1), "info": lambda pem: (cert_info(pem) or [{}])[0]})
+
+
+def backend_cert(o) -> dict:
+    """The certificate that a test shows to a server, only one from the list."""
+    o = o if isinstance(o, dict) else {}
+    c, x = str(o.get("cert") or ""), None
+    if c:
+        x = next((x for x in library(nginx_files())[0] if x["path"] == c), None)
+        need(x, "choose a certificate from the list")
+    need(str(o.get("protocols") or "") in model.OUT_PROTOCOLS and re.fullmatch(r"[A-Za-z0-9:+!@_-]{0,2000}", str(o.get("ciphers") or "")), "wrong list of ciphers")
+    return {"cert": c, "key": x["key_path"] if x else "", "protocols": str(o.get("protocols") or ""), "ciphers": str(o.get("ciphers") or "")}
 
 
 def op_backend_test(a):
@@ -2167,7 +2189,7 @@ def op_backend_test(a):
     ca = site["ca"] if site and os.path.isfile(site["ca"]) else model.CA_BUNDLE
     m = re.search(r"(?m)^\s*proxy_buffer_size\s+(\d+)([kKmM]?);", f.get(model.SNIP + "/proxy.conf", ""))
     group = next((p for p in balance.pools(f) if p["name"] == urlsplit(u).hostname), None)
-    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "verify": bool(a.get("verify")), "ca": ca, "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
+    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "verify": bool(a.get("verify")), "ca": ca, "out": backend_cert(a.get("out")), "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
                             "buffer": int(m[1]) * {"": 1, "k": 1024, "m": 1 << 20}[m[2].lower()] if m else 4096, "info": lambda pem: (cert_info(pem) or [{}])[0]},
                         [s["addr"] for s in group["servers"] if not s["down"]] if group else None)
 

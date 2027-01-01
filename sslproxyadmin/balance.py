@@ -258,7 +258,7 @@ def ports(files: dict) -> list[dict]:
     return out
 
 
-PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
+PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "out", "timeout", "connect", "conn", "responses", "cert")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
 
 
@@ -342,6 +342,9 @@ def _port_text(d: dict, v6: bool) -> str:
     s.add("proxy_timeout", d.get("timeout") or ("30s" if u else "1h"))
     if d.get("tls_backend"):
         s.add("proxy_ssl", "on")
+        for k, v in (d.get("out") or {}).items():
+            if v:
+                s.add(model.OUT_TLS[k], *v.split())
     if d.get("proxy_protocol"):
         s.add("proxy_protocol", "on")
     if u and d.get("responses") not in (None, ""):
@@ -420,6 +423,10 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     if fam:
         o["family"] = fam
     need(o.get("group") or o["servers"] or kind == "sni", "choose a server or a group")
+    if o["tls_backend"] and any((d.get("out") or {}).values()):
+        x = Node("server", [], [])
+        model.out_tls_write(x, d["out"], "")
+        o["out"] = {k: v for k, v in model.out_tls(x).items() if v}
     if kind == "tls":
         t = model.tls_read(files)
         o["cert"] = [t["cert"], t["key"]]

@@ -365,6 +365,17 @@ def own_cert(s: dict) -> None:
         x = next((x for x in agent.call("certs")["list"] if x["path"] == t["cert"]), None) if t["cert"] else {"key_path": ""}
         if x:
             t["key"] = x["key_path"]
+    for l in s.get("locations") or []:
+        if isinstance(l, dict):
+            out_key(l.get("out"))
+
+
+def out_key(o) -> None:
+    """The same for a certificate that is shown to a server."""
+    if isinstance(o, dict) and o.get("cert") is not None:
+        x = next((x for x in agent.call("certs")["list"] if x["path"] == o["cert"]), None) if o["cert"] else {"key_path": ""}
+        if x:
+            o["key"] = x["key_path"]
 
 
 @route("POST", "/certs/use", "admin")
@@ -520,6 +531,7 @@ def balance_get(r, d):
 @route("POST", "/pools", "operator")
 def pool_save(r, d):
     f = files()
+    out_key((d.get("pool") or {}).get("monitor"))
     ch = balance.pool_delete(f["files"], d["delete"]) if d.get("delete") else balance.pool_save(f["files"], d.get("old"), d["pool"])
     return change(r, f, ch, "group " + (f"{d['delete']} deleted" if d.get("delete") else d["pool"]["name"]), d)
 
@@ -546,6 +558,8 @@ def port_save(r, d):
     f = files()
     if d.get("delete"):
         return {**change(r, f, balance.port_delete(f["files"], d["delete"]), f"port {d['delete']} deleted", d), "extra": list(port_rules(None, d["delete"]))}
+    out_key(d["port"].get("out"))
+    out_key(d["port"].get("monitor"))
     ch = balance.port_save(f["files"], d.get("old"), d["port"], agent.call("shield_info")["geo_module"])
     return {**change(r, f, ch, f"port {d['port']['name']}", d), "closed": list(port_rules({**d["port"], "id": d["port"]["name"]}))}
 
@@ -688,6 +702,7 @@ def publish(r, d):
         base = re.sub(r"[^a-z0-9-]", "-", str((s.get("names") or ["site"])[0]).split(".")[0].lower()).strip("-")
         base = base if re.match("[a-z]", base) else "site-" + base
         target = next(n for n in [base, *(f"{base}-{i}" for i in range(2, 99))] if n not in names)
+        out_key(d.get("monitor"))
         put(balance.pool_save(cur, None, {"name": target, "servers": sv, "method": d.get("method") or "", "sticky": d.get("sticky") or "", "keepalive": 32, "monitor": d.get("monitor")}))
     prefix = str(d.get("prefix") or "")                          # the path of the application on its server
     if prefix and not re.fullmatch(r"/[\w./~-]*/", prefix):
@@ -862,9 +877,9 @@ proxy("POST", "/mikrotik/ban", "mikrotik_ban", "admin", keys=("net", "hours", "n
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))
-proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify"))
+proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify", "out"))
 proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "monitor"))
-proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name"))
+proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name", "out"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")

@@ -1,6 +1,7 @@
 import { html, useState, useEffect, Ico, Btn, A, Note, Head, Panel, Field, In, Sel, Switch, Seg, Choice, Empty, Load, State, useApi, save, confirm, toast, fail, useBusy } from "../ui.js";
 import { Countries } from "./geoip.js";
 import { SiteTls, SiteCa } from "./certs.js";
+import { OutTls } from "./outtls.js";
 import { ClientCert } from "./clientcert.js";
 import { PickGroup } from "./balance.js";
 import { BackendTest } from "./backend.js";
@@ -55,6 +56,7 @@ function Path({ saved, l, set, del, pools, reload, site, up }) {
     ${del ? html`<${Btn} kind="quiet" cls="sq rm" icon="trash-2" label=${t("Remove the path")} onClick=${del}/>` : html`<span class="rm"></span>`}</div>
     ${l.kind === "proxy" && (group ? html`<${PickGroup} pools=${pools} v=${grp} reload=${reload} set=${v => v && set({ target: `${scheme}://${v}${grp ? to[3] : ""}` })} before=${html`<${Sel} cls="w" aria-label=${t("Encryption")} v=${scheme} set=${v => set({ target: `${v}://${grp}${grp ? to[3] : ""}` })} opts=${[["https", "https://"], ["http", "http://"]]}/>`} after=${grp && to[3] && html`<div style="width:min(100%,220px)"><${In} mono aria-label=${t("Path on the servers")} v=${to[3]} set=${v => set({ target: `${scheme}://${grp}${v}` })}/></div>`}/>` : html`<${In} mono aria-label=${t("Address of the backend")} v=${l.target} set=${v => set({ target: v })} placeholder="https://192.0.2.10:8443"/>`)}
     ${l.kind === "proxy" && /^https:/i.test(l.target) && (site.verify || l.ssl_name) && html`<label class="certname"><${Ico} n="badge-check"/><span>${t("Certificate of the backend is for")}</span><${In} mono v=${l.ssl_name || ""} set=${v => set({ ssl_name: v })} placeholder=${site.names.split(/[\s,]+/)[0]}/><span class="dim">${t("Empty means the name of this site.")}</span></label>`}
+    ${l.kind === "proxy" && /^https:/i.test(l.target) && html`<${OutTls} v=${l.out} set=${v => set({ out: v })}/>`}
     ${l.kind === "proxy" && test > 0 && html`<${BackendTest} go=${test} saved=${saved} l=${l} set=${set} site=${site} up=${up} close=${() => st(0)}/>`}
     ${l.kind === "proxy" && html`<div class="row wrap small" style="gap:.5rem 1.6rem"><label class="row"><input type="checkbox" checked=${l.login} onChange=${e => set({ login: e.target.checked })}/>${t("sign-in page, strict limit")}</label><label class="row"><input type="checkbox" checked=${l.nobuffer} onChange=${e => set({ nobuffer: e.target.checked })}/>${t("without storing")}</label><label class="row"><input type="checkbox" checked=${l.waf_off} onChange=${e => set({ waf_off: e.target.checked })}/>${t("WAF off for this path")}</label>${(inner(l) || l.hide) && html`<label class="row"><input type="checkbox" checked=${l.hide} onChange=${e => set({ hide: e.target.checked })}/>${t("hide {p} from visitors", { p: inner(l) || "…" })}</label>`}</div>`}</div>`;
 }

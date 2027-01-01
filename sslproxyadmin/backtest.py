@@ -14,6 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
+from .ngx import ModelError
+
 CONNECT, ANSWER, MOST = 5, 15, 8
 # nginx refuses an answer with these headers twice; others it only ignores
 ONCE = ("content-length", "transfer-encoding")
@@ -61,15 +63,33 @@ def resolve(host: str, port: int) -> tuple[list, int, str]:
         return [], int((time.monotonic() - t) * 1000), str(e.strerror or e)
 
 
-def context(ca: str | None) -> ssl.SSLContext:
+ALERT = re.compile(r"(?i)certificate.required|alert.(?:bad|unknown|unsupported|certificate|no)[ _](?:certificate|ca|expired|revoked|unknown)")   # the server wants another client certificate
+
+
+def context(ca: str | None, out: dict | None = None) -> ssl.SSLContext:
     c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     c.check_hostname = False
     c.minimum_version = ssl.TLSVersion.TLSv1_2
     c.verify_mode = ssl.CERT_REQUIRED if ca else ssl.CERT_NONE
     if ca:
         c.load_verify_locations(ca)
-    c.set_ciphers("DEFAULT")
+    offer(c, out or {})
     return c
+
+
+def offer(c: ssl.SSLContext, out: dict) -> None:
+    """The client certificate, versions and ciphers of a connection to a server, the same as nginx has."""
+    try:
+        c.set_ciphers(out.get("ciphers") or "DEFAULT")
+    except ssl.SSLError:
+        raise ModelError("OpenSSL does not know any of these ciphers") from None
+    if out.get("protocols"):
+        c.minimum_version = c.maximum_version = ssl.TLSVersion.TLSv1_3 if out["protocols"] == "TLSv1.3" else ssl.TLSVersion.TLSv1_2
+    if out.get("cert"):
+        try:
+            c.load_cert_chain(out["cert"], out["key"])
+        except (OSError, ssl.SSLError):
+            raise ModelError("the certificate for the server cannot be used, its file or key is wrong") from None
 
 
 def _request(s, o: dict) -> dict:
@@ -104,7 +124,7 @@ def _request(s, o: dict) -> dict:
     ti = re.search(rb"<title[^>]*>(.*?)</title>", b[end.end():], re.S | re.I)
     return {"ms": ms, "code": int(m.group(1)), "size": end.end(), "type": g("content-type")[:100], "server": g("server")[:100], "location": g("location")[:500],
             "title": html.unescape(ti.group(1).decode("utf-8", "replace")).strip()[:120] if ti else "",
-            "twice": [k for k in ONCE if sum(n == k for n, _ in hs) > 1], "tls": bool(re.search(rb"HTTPS port|SSL-enabled|TLS-enabled|HTTP request to an HTTPS", b[end.end():])), "both": all(any(n == k for n, _ in hs) for k in ONCE)}
+            "twice": [k for k in ONCE if sum(n == k for n, _ in hs) > 1], "ask": bool(re.search(rb"No required SSL certificate|SSL certificate error", b[end.end():])), "tls": bool(re.search(rb"HTTPS port|SSL-enabled|TLS-enabled|HTTP request to an HTTPS", b[end.end():])), "both": all(any(n == k for n, _ in hs) for k in ONCE)}
 
 
 def one(addr: tuple, o: dict) -> dict:
@@ -132,11 +152,11 @@ def one(addr: tuple, o: dict) -> dict:
         if o["https"]:
             t = time.monotonic()
             try:
-                s = context(None).wrap_socket(s, server_hostname=None if is_ip(o["name"]) else o["name"])
+                s = context(None, o.get("out")).wrap_socket(s, server_hostname=None if is_ip(o["name"]) else o["name"])
             except (OSError, ValueError) as e:
                 step("tls", "bad", ms(), error=str(getattr(e, "reason", None) or e)[:200])
                 plain = "WRONG_VERSION_NUMBER" in str(e) or "HTTP_REQUEST" in str(e)
-                problem("plain" if plain else "tls", "bad", "tls", [{"do": "scheme", "v": "http"}] if plain else [], e=str(getattr(e, "reason", None) or e)[:200])
+                problem("plain" if plain else "need_cert" if ALERT.search(str(e)) else "tls", "bad", "tls", [{"do": "scheme", "v": "http"}] if plain else [], have=bool((o.get("out") or {}).get("cert")), e=str(getattr(e, "reason", None) or e)[:200])
                 return r
             step("tls", "ok", ms(), proto=s.version(), cipher=s.cipher()[0])
             _cert(addr, s, o, step, problem)
@@ -146,9 +166,12 @@ def one(addr: tuple, o: dict) -> dict:
         except OSError as e:
             slow = isinstance(e, socket.timeout)
             step("page", "bad", ms(), error=str(e.strerror or e)[:200])
-            problem("silent" if slow else "closed", "bad", "page", n=ANSWER)
+            problem("need_cert" if ALERT.search(str(e)) else "silent" if slow else "closed", "bad", "page", n=ANSWER, have=bool((o.get("out") or {}).get("cert")))
             return r
         _page(p, o, step, problem)
+        if p.get("ask"):
+            r["problems"] = [x for x in r["problems"] if x["step"] != "page"]
+            problem("need_cert", "bad", "page", have=bool((o.get("out") or {}).get("cert")))
     finally:
         s.close()
     return r
@@ -159,7 +182,7 @@ def _cert(addr, s, o, step, problem):
     c = o["info"](ssl.DER_cert_to_PEM_cert(s.getpeercert(True)))
     err = ""
     try:
-        with socket.create_connection(addr, CONNECT) as x, context(o["ca"]).wrap_socket(x, server_hostname=None if is_ip(o["name"]) else o["name"]):
+        with socket.create_connection(addr, CONNECT) as x, context(o["ca"], o.get("out")).wrap_socket(x, server_hostname=None if is_ip(o["name"]) else o["name"]):
             pass
     except ssl.SSLCertVerificationError as e:
         err = "expired" if e.verify_code == 10 else "self" if e.verify_code in (18, 19, 20, 21) else e.verify_message
@@ -295,9 +318,9 @@ def _why(e: OSError) -> str:
     return "timeout" if isinstance(e, socket.timeout) or e.errno == 110 else "refused" if isinstance(e, ConnectionRefusedError) else "unreachable"
 
 
-def _secure(s, name: str, info) -> dict:
+def _secure(s, name: str, info, out=None) -> dict:
     """Encryption with a service, without a check of the certificate, as nginx does it for ports."""
-    c = context(None)
+    c = context(None, out)
     with c.wrap_socket(s, server_hostname=name or None) as x:
         i = info(ssl.DER_cert_to_PEM_cert(x.getpeercert(True)))
         return {"proto": x.version(), "names": (i.get("names") or [])[:4], "to": i.get("to", 0)}
@@ -319,7 +342,7 @@ def _tcp(a: tuple, o: dict, step, problem) -> None:
         if o["tls"]:
             t = time.monotonic()
             try:
-                step("tls", "ok", ms(), **_secure(s, "", o["info"]))
+                step("tls", "ok", ms(), **_secure(s, "", o["info"], o.get("out")))
             except (OSError, ValueError) as e:
                 e = str(getattr(e, "reason", None) or e)[:200]
                 plain = "WRONG_VERSION_NUMBER" in e

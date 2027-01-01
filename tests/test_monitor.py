@@ -3,7 +3,10 @@ import contextlib
 import http.server
 import os
 import socket
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -180,6 +183,84 @@ def test_decisions():
     finally:
         monitor.check = old
 
+
+
+def pki(d):
+    """An authority, a server and two clients, one of them from elsewhere."""
+    sh = lambda *a: subprocess.run(["openssl", *a], cwd=d, check=True, capture_output=True)
+    for ca in ("ca", "other"):
+        sh("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca + ".key", "-out", ca + ".pem", "-days", "300", "-subj", f"/CN={ca}")
+    for n, ca, days in (("server", "ca", "9"), ("client", "ca", "300"), ("stranger", "other", "300")):
+        sh("req", "-newkey", "rsa:2048", "-nodes", "-keyout", n + ".key", "-out", n + ".csr", "-subj", f"/CN={n}.example.com")
+        sh("x509", "-req", "-in", n + ".csr", "-CA", ca + ".pem", "-CAkey", ca + ".key", "-CAcreateserial", "-days", days, "-out", n + ".pem")
+
+
+def test_tls():
+    """Client certificate, versions, ciphers and the end of a certificate against real servers."""
+    with tempfile.TemporaryDirectory() as d:
+        pki(d)
+
+        def server(ver=None, ciphers="", ask=False):
+            s, a = web()
+            c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            c.load_cert_chain(d + "/server.pem", d + "/server.key")
+            if ver:
+                c.minimum_version = c.maximum_version = ver
+            if ciphers:
+                c.set_ciphers(ciphers)
+            if ask:
+                c.load_verify_locations(d + "/ca.pem")
+                c.verify_mode = ssl.CERT_REQUIRED
+            s.handle_error = lambda *a: None
+            s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
+            return a
+
+        def look(a, who="", **o):
+            m = monitor.clean({"type": "https", **o})
+            return monitor.check(a, {**m, "cert": f"{d}/{who}.pem", "key": f"{d}/{who}.key"} if who else m)
+        v2, v3 = ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3
+        old, new = server(v2, "ECDHE-RSA-AES128-GCM-SHA256"), server(v3)
+        assert look(old)["ok"] and look(new)["tls"].startswith("TLSv1.3 TLS_")
+        assert look(old, protocols="TLSv1.3")["why"] == "tls" and look(new, protocols="TLSv1.3")["ok"] and look(new, protocols="TLSv1.2")["why"] == "tls"
+        assert look(old, ciphers="ECDHE-RSA-AES128-GCM-SHA256")["ok"] and look(old, ciphers="ECDHE-RSA-AES256-GCM-SHA384")["why"] == "tls"
+        assert look(new, ciphers="TLS_AES_128_GCM_SHA256")["why"] == "cipher" and look(new, ciphers="TLS_AES_256_GCM_SHA384:ECDHE-RSA-AES256-GCM-SHA384")["ok"]
+        for ver in (v2, v3):
+            a = server(ver, ask=True)
+            assert look(a, "client")["ok"]
+            assert look(a)["why"] in (("need_cert", "tls") if ver == v2 else ("need_cert", "closed")) and look(a, "stranger")["why"] == "need_cert", (ver, look(a), look(a, "stranger"))
+        assert look(old, "nobody")["why"] == "own_cert"
+        was, monitor.expiry = monitor.expiry, lambda der: time.time() + 9 * 86400 - 60
+        try:
+            assert look(new, days=7)["ok"] and look(new, days=14)["why"] == "expires" and look(new, days=14)["days"] == 8
+        finally:
+            monitor.expiry = was
+        assert look(new, verify=True)["why"] == "cert"
+        m = monitor.clean({"type": "tcp", "tls": True, "send": "GET / HTTP/1.0\\r\\n\\r\\n", "expect": "all ok"})
+        assert monitor.check(new, m)["ok"]
+
+
+def test_tls_settings():
+    bad = lambda **o: _refused(lambda: monitor.clean({"type": "https", **o}))
+    bad(cert="/etc/shadow", key="/etc/shadow"), bad(cert="/etc/nginx/cert/../x.pem", key="/etc/nginx/cert/a.key"), bad(cert="/etc/nginx/cert/a.pem"), bad(protocols="SSLv3"), bad(ciphers="A;B"), bad(days=999)
+    m = monitor.clean({"type": "https", "cert": "/etc/nginx/cert/a.pem", "key": "/etc/nginx/cert/a.key", "days": "14"})
+    assert m["cert"] and m["days"] == 14 and "protocols" not in m
+    assert "cert" not in monitor.clean({"type": "http", "cert": "/etc/nginx/cert/a.pem", "key": "/etc/nginx/cert/a.key"})
+    from sslproxyadmin.ngx import parse
+    n = parse("location / {\n    proxy_pass https://192.0.2.1;\n}\n").block[0]
+    model.out_tls_write(n, {"cert": "/etc/nginx/cert/a.pem", "key": "/etc/nginx/cert/a.key", "protocols": "TLSv1.3"})
+    assert n.get("proxy_ssl_certificate") == ["/etc/nginx/cert/a.pem"] and n.get("proxy_ssl_protocols") == ["TLSv1.3"]
+    _refused(lambda: model.out_tls_write(n, {"cert": "/root/x.pem", "key": "/root/x.key"}))
+    _refused(lambda: model.out_tls_write(n, {"ciphers": "HIGH; evil on"}))
+    model.out_tls_write(n, {"cert": "", "key": "", "protocols": "", "ciphers": ""})
+    assert not any(model.out_tls(n).values())
+
+
+def _refused(f):
+    try:
+        f()
+    except model.ModelError:
+        return
+    raise AssertionError("it had to be refused")
 
 if __name__ == "__main__":
     for k, v in list(globals().items()):

@@ -14,8 +14,8 @@ const MORE = {
 const RANK = { bad: 0, warn: 1, tip: 2 };
 
 /** servers: addresses; port is added where it is missing. fix(f): applies a repair to the form, the test then runs again. */
-export function PortTest({ go, servers, proto, port = "", tls = false, pp = false, name = "", fix, close }) {
-  const [r, sr] = useState(null), [err, se] = useState(""), [busy, sb] = useState(false), [fixed, sf] = useState(false), n = useRef(0), q = { servers, proto, port, tls: !!tls, pp: !!pp, name: name || "" }, key = JSON.stringify(q);
+export function PortTest({ go, servers, proto, port = "", tls = false, out, pp = false, name = "", fix, close }) {
+  const [r, sr] = useState(null), [err, se] = useState(""), [busy, sb] = useState(false), [fixed, sf] = useState(false), n = useRef(0), q = { servers, proto, port, tls: !!tls, ...(tls && out ? { out } : {}), pp: !!pp, name: name || "" }, key = JSON.stringify(q);
   const run = async () => { const my = ++n.current; sb(true); se(""); let x, e = ""; try { x = await api("/ports/test", q); } catch (z) { e = z.message; } if (my === n.current) { sr(x || null); se(e); sb(false); } };
   useEffect(() => { const first = !r && !err, w = setTimeout(run, first ? 0 : 700); return () => { clearTimeout(w); n.current++; }; }, [go, key]);
   const seen = new Set(), all = r ? r.targets.flatMap(x => x.problems).filter(p => { const k = p.code + JSON.stringify(p.args); return !seen.has(k) && seen.add(k); }).sort((a, b) => RANK[a.level] - RANK[b.level]) : [];

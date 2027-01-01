@@ -16,11 +16,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import backtest, balance
-from .model import NAME, _num, need
+from .model import CERT_FILE, NAME, OUT_PROTOCOLS, ModelError, _num, need
 
 TYPES = ("http", "https", "tcp", "udp", "ping")
 METHODS = ("GET", "HEAD", "POST", "OPTIONS")
-DEFAULT = {"type": "http", "method": "GET", "path": "/", "host": "", "headers": [], "body": "", "codes": "200-399", "has": "", "hasnt": "", "verify": False, "port": "", "send": "", "expect": "", "pp": False,
+DEFAULT = {"type": "http", "method": "GET", "path": "/", "host": "", "headers": [], "body": "", "codes": "200-399", "has": "", "hasnt": "", "verify": False, "tls": False, "cert": "", "key": "", "protocols": "", "ciphers": "", "days": 0, "port": "", "send": "", "expect": "", "pp": False,
            "interval": 10, "timeout": 5, "fall": 3, "rise": 2, "act": True}
 TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}")
 READ = 256 << 10
@@ -75,17 +75,56 @@ def clean(d: dict) -> dict:
         r.update(method=o["method"], path=o["path"], host=host, headers=hs, codes=str(o["codes"]).strip(), has=o["has"] if o["method"] != "HEAD" else "", hasnt=o["hasnt"] if o["method"] != "HEAD" else "")
         if o["method"] == "POST":
             r["body"] = o["body"]
-        if o["type"] == "https":
-            r["verify"] = bool(o["verify"])
     elif o["type"] in ("tcp", "udp"):
         raw(o["send"]), raw(o["expect"])
         r.update(send=o["send"], expect=o["expect"])
+        if o["type"] == "tcp" and o["tls"]:
+            host = str(o["host"]).strip().lower()
+            need(not host or NAME.fullmatch(host), f"{host} is not a host name")
+            r.update(tls=True, host=host)
+    if r["type"] == "https" or r.get("tls"):
+        r["verify"] = bool(o["verify"])
+        if o["cert"]:
+            need(CERT_FILE.fullmatch(str(o["cert"])) and CERT_FILE.fullmatch(str(o["key"])), "choose a certificate from the list")
+            r.update(cert=o["cert"], key=o["key"])
+        need(o["protocols"] in OUT_PROTOCOLS, "unknown versions of TLS")
+        need(len(str(o["ciphers"])) <= 2000 and all(re.fullmatch(r"[A-Za-z0-9_-]{3,60}", x) for x in str(o["ciphers"]).split(":") if x), "wrong list of ciphers")
+        r.update({k: o[k] for k in ("protocols", "ciphers") if o[k]})
+        days = _num(o["days"] or 0, 0, 365, "the number of days")
+        if days:
+            r["days"] = days
     if o["type"] != "ping":
         r["port"] = str(_num(o["port"], 1, 65535, "the port")) if o["port"] not in ("", 0) else ""
     if o["type"] in ("http", "https", "tcp") and o["pp"]:
         r["pp"] = True
     r.update(interval=_num(o["interval"], 2, 3600, "the interval"), timeout=_num(o["timeout"], 1, 60, "the time limit"), fall=_num(o["fall"], 1, 20, "the number of checks"), rise=_num(o["rise"], 1, 20, "the number of checks"), act=bool(o["act"]))
     return r
+
+
+expiry = None                                                    # reads when a certificate ends, set by the agent
+
+
+def secure(s, m: dict, name: str, end: float):
+    """Encryption with a server as the monitor wants it: who we are, which versions and ciphers, a certificate that does not end soon."""
+    c, want = ssl.create_default_context(), [x for x in m.get("ciphers", "").split(":") if x]
+    if not m["verify"]:
+        c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+    old = [x for x in want if not x.startswith("TLS_")]          # names of TLS 1.2, those of 1.3 cannot be offered one by one
+    only = m.get("protocols") or ("TLSv1.3" if want and not old else "TLSv1.2" if want and len(old) == len(want) else "")
+    backtest.offer(c, {"cert": m.get("cert"), "key": m.get("key"), "protocols": only, "ciphers": ":".join(old)})
+    s.settimeout(_left(end))
+    s = c.wrap_socket(s, server_hostname=name)
+    try:
+        if want and s.cipher()[0] not in want:
+            raise Bad("cipher", got=s.cipher()[0])
+        if m.get("days") and expiry:
+            left = int((expiry(s.getpeercert(True)) - time.time()) // 86400)
+            if left < m["days"]:
+                raise Bad("expires", days=left)
+    except Bad:
+        s.close()
+        raise
+    return s
 
 
 class Bad(Exception):
@@ -135,6 +174,8 @@ def _web(s, m: dict, host: str, end: float) -> dict:
         s.settimeout(_left(end))
         r.begin()
         if not any(a <= r.status <= b for a, b in codes(m["codes"])):
+            if r.status == 400 and m["type"] == "https" and re.search(rb"No required SSL certificate|SSL certificate error", r.read1(4096)):
+                raise Bad("need_cert")
             raise Bad("code", code=r.status)
         if m.get("has") or m.get("hasnt"):
             b = b""
@@ -183,13 +224,9 @@ def check(addr: str, m: dict) -> dict:
             with socket.create_connection(where[:2], _left(end)) as s:
                 if m.get("pp"):
                     s.sendall(b"PROXY UNKNOWN\r\n")
-                if m["type"] == "https":
-                    c = ssl.create_default_context()
-                    name = m["host"] or host
-                    if not m["verify"]:
-                        c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
-                    s.settimeout(_left(end))
-                    s = c.wrap_socket(s, server_hostname=name)
+                if m["type"] == "https" or m.get("tls"):
+                    s = secure(s, m, m.get("host") or host, end)
+                    out["tls"] = f"{s.version()} {s.cipher()[0]}"
                 if m["type"] == "tcp":
                     if m["send"]:
                         s.sendall(raw(m["send"]))
@@ -200,15 +237,17 @@ def check(addr: str, m: dict) -> dict:
                         out["got"] = _show(b)
                 else:
                     out.update(_web(s, m, m["host"] or addr, end))
-                if m["type"] == "https":
+                if m["type"] == "https" or m.get("tls"):
                     s.close()
         out["ok"] = True
     except Bad as e:
         out = {"ok": False, **e.d}
     except ssl.SSLCertVerificationError as e:
         out = {"ok": False, "why": "cert", "got": str(e.verify_message)[:120]}
-    except ssl.SSLError:
-        out = {"ok": False, "why": "tls"}
+    except ModelError:
+        out = {"ok": False, "why": "own_cert"}
+    except ssl.SSLError as e:
+        out = {"ok": False, "why": "need_cert" if backtest.ALERT.search(str(e)) else "tls", "got": str(e.reason or "").replace("_", " ").lower()[:80]}
     except OSError as e:
         out = {"ok": False, "why": "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, (ConnectionResetError, BrokenPipeError)) else backtest._why(e)}
     return {**out, "ms": int((time.monotonic() - t) * 1000)}

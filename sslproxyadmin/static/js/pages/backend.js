@@ -6,6 +6,7 @@ const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Conne
 export const MARK = { ok: "check", warn: "triangle-alert", bad: "x", off: "minus", skip: "minus" };
 /** What is wrong, in one sentence, and what it means. */
 export const SAY = {
+  need_cert: a => a.have ? [t("The server does not accept this client certificate"), t("Another authority may have issued it, or it has expired. Choose another one under Encryption with the server.")] : [t("The server asks for a client certificate"), t("Choose one under Encryption with the server. The server must trust the authority that issued it.")],
   dns: a => [t("The proxy cannot find the name {h}", a), t("The DNS server that this proxy uses does not know it. Add the name there or enter an IP address.")],
   dns_slow: a => [t("The name was found only after {n} ms", { n: nf(a.n) }), t("nginx asks for it when it starts, so a slow DNS server can delay or stop its start. An IP address does not need DNS.")],
   group_empty: () => [t("The group has no server that can be used"), t("Every server of the group is switched off or its name is not known.")],
@@ -46,7 +47,7 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
   const now = useRef(path); now.current = path;
   const run = async (path = now.current) => {
     const my = ++n.current; sb(true); se(""); so(false);
-    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify }); if (my === n.current) sr(x); }
+    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify, out: l.out || {} }); if (my === n.current) sr(x); }
     catch (e) { if (my === n.current) { sr(null); se(e.message); } }
     if (my === n.current) sb(false);
   };

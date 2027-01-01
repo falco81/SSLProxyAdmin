@@ -1,4 +1,20 @@
 {
+  "1.19.0": {
+    "en": [
+      "The proxy can show a client certificate to servers of websites and ports, and offer chosen versions of TLS and ciphers.",
+      "Checks of groups can sign in with a client certificate and require a version of TLS, one of chosen ciphers and a server certificate that stays valid for some days. TCP checks can be encrypted.",
+      "Client certificates for servers are chosen from Certificates. They stay files in /etc/nginx/cert, so acme-agent can renew them.",
+      "The test of a backend uses the same certificate and says when the server asks for one.",
+      "Long forms in windows do not overlap any more."
+    ],
+    "cs": [
+      "Proxy se může serverům webů a portů prokázat klientským certifikátem a nabízet jim vybrané verze TLS a šifry.",
+      "Kontroly skupin se umí přihlásit klientským certifikátem a vyžadovat verzi TLS, jednu z vybraných šifer a certifikát serveru, který ještě nějakou dobu platí. Kontroly TCP mohou být šifrované.",
+      "Klientské certifikáty k serverům se vybírají z Certifikátů. Zůstávají soubory v /etc/nginx/cert, takže je acme-agent může obnovovat.",
+      "Test backendu používá stejný certifikát a řekne, když ho server vyžaduje.",
+      "Dlouhé formuláře v oknech se už nepřekrývají."
+    ]
+  },
   "1.18.0": {
     "en": [
       "Rules for client certificates of each site: where a certificate is needed, which names, e-mails, organizations, serial numbers or fingerprints get in, blocked certificates, networks without a certificate, what the others see and headers for the backend.",
