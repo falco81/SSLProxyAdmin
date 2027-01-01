@@ -1,0 +1,24 @@
+name: Checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: python -m compileall -q sslproxyadmin
+      - run: python tests/test_core.py
+      - run: python tests/test_release.py
+      - run: python tools/check_i18n.py
+      - name: Signed release matches the source and no private key is in the repository
+        run: python tools/release.py check
+      - run: bash -n install.sh && bash -n uninstall.sh && bash -n stack/stack.sh
+      - name: JavaScript syntax
+        run: |
+          for f in $(find sslproxyadmin/static/js -name '*.js'); do node --input-type=module --check < "$f" || exit 1; done

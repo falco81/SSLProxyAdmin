@@ -1,0 +1,612 @@
+"""Groups of servers, published TCP and UDP ports, Diffie-Hellman parameters, settings of the whole nginx and the check of security of sites."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+
+from . import model
+from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
+from .ngx import Node, dump, parse
+
+POOLS = CONF + "/05-pools.conf"
+MAIN = ETC + "/nginx.conf"
+STREAM = ETC + "/stream.d"
+SCOMMON = STREAM + "/00-common.conf"
+DH = ETC + "/dh"
+ID = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+SERVER = re.compile(r"(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]{1,253}):(\d{1,5})")
+REFUSE = 8079                                                    # a local listener that closes refused connections of published ports
+
+
+def server_addr(s) -> str:
+    s = str(s or "").strip()
+    m = SERVER.fullmatch(s)
+    need(m and 0 < int(m.group(2)) < 65536, f"{s or 'The server'} is not an address with a port like 192.168.1.10:8443")
+    if m.group(1)[0] == "[":
+        try:
+            ipaddress.IPv6Address(m.group(1)[1:-1])
+        except ValueError:
+            raise ModelError(f"{s} is not an address with a port like 192.168.1.10:8443") from None
+    return s
+
+
+# -------------------------------------------------------------------- groups
+
+METHODS = {"": (), "least_conn": ("least_conn",), "ip_hash": ("ip_hash",), "hash": ("hash", "$remote_addr", "consistent"), "uri": ("hash", "$request_uri", "consistent"), "random": ("random", "two", "least_conn")}
+
+
+def _member(n: Node) -> dict:
+    o = {"addr": n.args[0], "weight": 1, "backup": False, "down": False, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0}
+    for a in n.args[1:]:
+        k, _, v = a.partition("=")
+        if k in ("backup", "down"):
+            o[k] = True
+        elif k in ("weight", "max_fails", "max_conns"):
+            o[k] = int(v)
+        elif k == "fail_timeout":
+            o[k] = v
+    return o
+
+
+def _members(n: Node, l: list, method="") -> None:
+    need(l, "a group needs at least one server")
+    need(len({str(x.get("addr")).strip() for x in l}) == len(l), "a server is in the group twice")
+    need(any(not x.get("down") and not x.get("backup") for x in l), "at least one server must be in use and not only a backup")
+    need(not any(x.get("backup") for x in l) or METHODS.get(method, ())[:1] not in (("ip_hash",), ("hash",), ("random",)), "backup servers do not work with this way of choosing a server")
+    for x in l:
+        t = str(x.get("fail_timeout") or "10s")
+        need(model.TIME.fullmatch(t), "the time is a number with s, m or h, for example 120s")
+        a = [server_addr(x.get("addr"))]
+        if _num(x.get("weight") or 1, 1, 1000, "the weight") != 1:
+            a.append(f"weight={int(x['weight'])}")
+        mf = _num(x.get("max_fails") if x.get("max_fails") not in (None, "") else 1, 0, 1000, "the number of failures")
+        if (mf, t) != (1, "10s"):
+            a += [f"max_fails={mf}", f"fail_timeout={t}"]
+        if _num(x.get("max_conns") or 0, 0, 1000000, "the number of connections"):
+            a.append(f"max_conns={int(x['max_conns'])}")
+        a += [k for k in ("backup", "down") if x.get(k)]
+        n.add("server", *a)
+
+
+def _method(n: Node) -> str:
+    for k, v in METHODS.items():
+        if v and n.get(v[0]) is not None and [v[0], *n.get(v[0])][:2] == list(v)[:2]:
+            return k
+    return "other" if n.get("hash") else ""
+
+
+def pools(files: dict) -> list[dict]:
+    out = []
+    for p in sorted(files):
+        if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p]:
+            continue
+        for n in parse(files[p]).block:
+            if n.name == "upstream":
+                st = n.get("sticky")
+                out.append({"name": n.args[0], "file": p, "method": _method(n), "servers": [_member(s) for s in n.all("server")], "keepalive": int((n.get("keepalive") or ["0"])[0]),
+                            "sticky": st[1] if st and st[0] == "cookie" else "", "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
+    return out
+
+
+def pool_save(files: dict, old: str | None, d: dict) -> dict:
+    name = str(d.get("name") or "").strip().lower()
+    need(ID.fullmatch(name), "the name of a group starts with a letter and has letters, digits and dashes")
+    need("." not in name and name != "localhost", "the name of a group starts with a letter and has letters, digits and dashes")
+    cur = {x["name"]: x for x in pools(files)}
+    need(name == old or name not in cur, f"the group {name} already exists")
+    p = cur[old]["file"] if old in cur else POOLS
+    need(not old or old in cur, "this group does not exist any more")
+    root = parse(files.get(p, ""))
+    n = Node("upstream", [name], [], "\n" if root.block else "# GROUPS OF SERVERS - written by SSLProxyAdmin\n" if p not in files else "")
+    n.tail = "\n"
+    m = str(d.get("method") or "")
+    was = next((x for x in root.block if x.name == "upstream" and x.args == [old]), None)
+    n.add("zone", "pool_" + name.replace("-", "_"), "128k")
+    if m == "other" and was:
+        n.add("hash", *was.get("hash"))
+    else:
+        need(m in METHODS, "unknown way of choosing a server")
+        if METHODS[m]:
+            n.add(*METHODS[m])
+    if d.get("sticky"):
+        need(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(d["sticky"])), "the name of a cookie has letters, digits and dashes")
+        need(m in ("", "least_conn", "random"), "a cookie works only with in turn, least busy or random choice")
+        n.add("sticky", "cookie", d["sticky"], "path=/", "secure", "httponly", "samesite=lax")
+    _members(n, d.get("servers") or [], m)
+    k = _num(d.get("keepalive") or 0, 0, 10000, "the number of connections")
+    if k:
+        n.add("keepalive", k)
+    if was:
+        n.pre = was.pre
+        root.block[root.block.index(was)] = n
+    else:
+        root.block.append(n)
+        root.tail = root.tail or "\n"
+    out = {p: dump(root)}
+    if old and old != name:                                      # sites that use it follow the new name
+        for f, t in files.items():
+            if f.startswith(CONF) and f != p:
+                x = re.sub(r"(https?://)" + re.escape(old) + r"(?=[/;\s])", r"\1" + name, t)
+                if x != t:
+                    out[f] = x
+    return {f: t for f, t in out.items() if files.get(f) != t}
+
+
+def pool_delete(files: dict, name: str) -> dict:
+    x = next((x for x in pools(files) if x["name"] == name), None)
+    need(x, "this group does not exist any more")
+    need(not x["used"], "the group is used by " + ", ".join(x["used"]))
+    root = parse(files[x["file"]])
+    root.drop(next(n for n in root.block if n.name == "upstream" and n.args == [name]))
+    return {x["file"]: dump(root)}
+
+
+# ------------------------------------------------------------ published ports
+
+LOG = "log_format  l4  '$remote_addr [$l4_cc] [$time_local] $server_port $protocol $status $bytes_sent $bytes_received $session_time up=$upstream_addr';"
+
+
+def stream_common(files: dict, geo_module: bool) -> str:
+    """Shared part of published ports: own networks, countries and blocked addresses are the same as for sites."""
+    g = model.geo_read(files)
+    geo = files.get(GEO, "")
+    nets = re.search(r"^geo\s+\$trusted_net\s*\{.*?^\}", geo, re.S | re.M)
+    cc = re.search(r"^map\s+\$geoip2_cc\s+\$geo_cc_ok\s*\{(.*?)^\}", geo, re.S | re.M)
+    t = "# PUBLISHED PORTS, shared part - written by SSLProxyAdmin from the settings of countries\n"
+    if geo_module:
+        t += f"geoip2 {g['db']} {{\n    auto_reload 60m;\n    $l4_cc default=-- source=$remote_addr country iso_code;\n}}\n"
+    else:
+        t += "map $remote_addr $l4_cc { default --; }\n"
+    t += (nets.group(0) if nets else "geo $trusted_net { default 0; }") + "\n"
+    t += "map $l4_cc $l4_cc_ok {" + (cc.group(1) if cc and geo_module else " default 0; ") + "}\n"
+    t += f"include {model.BLOCK};\n" if model.BLOCK in files else "geo $blocked_ip { default 0; }\n"
+    return t + f"""limit_conn_zone $binary_remote_addr zone=l4_conn:10m;
+{LOG}
+access_log  /var/log/nginx/stream.log  l4;
+upstream l4_refuse {{ server 127.0.0.1:{REFUSE}; }}
+server {{ listen 127.0.0.1:{REFUSE}; return ""; access_log off; }}
+server {{ listen 127.0.0.1:{REFUSE} udp; return ""; access_log off; }}
+"""
+
+
+def ports(files: dict) -> list[dict]:
+    """Everything is kept in the first line of the file, the rest is made from it."""
+    out = []
+    for p in sorted(files):
+        m = re.fullmatch(re.escape(STREAM) + r"/20-([\w-]+)\.conf(\.off)?", p)
+        j = re.match(r"#@ (\{.*\})\n", files[p]) if m else None
+        if j:
+            d = json.loads(j.group(1))
+            d.update(id=m.group(1), file=p, enabled=not m.group(2), edited=_port_text(d, "listen [::]" in files.get(DEFAULT, "")) != files[p])
+            out.append(d)
+    return out
+
+
+PORT_KEYS = ("name", "note", "listen", "proto", "kind", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "timeout", "connect", "conn", "responses", "cert")
+ACCESS = ("own", "same", "allow", "block", "any", "nets")
+
+
+def _port_text(d: dict, v6: bool) -> str:
+    i = "l4_" + re.sub(r"[^a-z0-9]", "_", d["name"])
+    sl = lambda l: "".join(x.text() for x in l)
+    groups: dict = {}
+
+    def group(name, servers):
+        n = Node("upstream", [name], [], "\n")
+        n.tail = "\n"
+        m = d.get("method") or ""
+        n.add("zone", name, "64k")
+        if METHODS[m]:
+            n.add(*METHODS[m])
+        _members(n, servers, m)
+        groups[name] = n
+    group(i, d["servers"]) if d.get("servers") else None
+    t = "#@ " + json.dumps({k: d[k] for k in PORT_KEYS if k in d}, ensure_ascii=False, sort_keys=True) + f"\n# {d['name']}: written by SSLProxyAdmin, changes made here are lost when the port is saved again"
+    target = i if d.get("servers") else "l4_refuse"
+    maps = ""
+    if d["kind"] == "sni":
+        maps += f"\nmap $ssl_preread_server_name ${i}_to {{\n    hostnames;\n    default  {target};\n"
+        for k, r in enumerate(d["routes"]):
+            group(f"{i}_{k + 1}", r["servers"])
+            maps += "".join(f"    {n:<30} {i}_{k + 1};\n" for n in r["names"])
+        maps += "}"
+        target = f"${i}_to"
+    a = d["access"]
+    if a in ("allow", "block"):
+        ok = a == "allow"
+        maps += f"\nmap $l4_cc ${i}_cc {{\n    default  {0 if ok else 1};\n" + "".join(f"    {c}       {1 if ok else 0};\n" for c in d["countries"]) + "}"
+    if a == "nets":
+        maps += f"\ngeo ${i}_net {{\n    default                      0;\n" + "".join(f"    {n:<28} 1;\n" for n in d["nets"]) + "}"
+    var = {"own": "$trusted_net", "same": "$trusted_net$l4_cc_ok", "allow": f"$trusted_net${i}_cc", "block": f"$trusted_net${i}_cc", "nets": f"${i}_net", "any": "1"}[a]
+    maps += f"\nmap \"$blocked_ip:{var}\" ${i}_go {{\n    default     l4_refuse;\n    \"~^.:.*1\"  {target};\n}}"
+    u = d["proto"] == "udp"
+    s = Node("server", [], [], "\n")
+    s.tail = "\n"
+    for addr in ("", *(["[::]:"] if v6 else [])):
+        s.add("listen", addr + d["listen"], *(["udp"] if u else []), *(["ssl"] if d["kind"] == "tls" else []), *(["reuseport"] if u else []))
+    if d["kind"] == "tls":
+        s.add("ssl_certificate", d["cert"][0])
+        s.add("ssl_certificate_key", d["cert"][1])
+        s.add("ssl_protocols", "TLSv1.2", "TLSv1.3")
+        s.add("ssl_session_cache", "shared:L4TLS:5m")
+    if d["kind"] == "sni":
+        s.add("ssl_preread", "on")
+    if d.get("conn"):
+        s.add("limit_conn", "l4_conn", d["conn"])
+    s.add("proxy_connect_timeout", d.get("connect") or "5s")
+    s.add("proxy_timeout", d.get("timeout") or ("30s" if u else "1h"))
+    if d.get("tls_backend"):
+        s.add("proxy_ssl", "on")
+    if d.get("proxy_protocol"):
+        s.add("proxy_protocol", "on")
+    if u and d.get("responses") not in (None, ""):
+        s.add("proxy_responses", d["responses"])
+    s.add("proxy_pass", f"${i}_go")
+    return t + sl(groups.values()) + maps + s.text() + "\n"
+
+
+def port_list(s: str) -> range:
+    a, _, b = s.partition("-")
+    return range(int(a), int(b or a) + 1)
+
+
+TAKEN = {22: "SSH", 80: "http", 443: "https", 8446: "acme-agent", 8447: "SSLProxyAdmin", 8448: "SSLProxyAdmin", 8080: "nginx", REFUSE: "nginx"}
+
+
+def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
+    name = str(d.get("name") or "").strip().lower()
+    need(ID.fullmatch(name), "the name starts with a letter and has letters, digits and dashes")
+    have = {x["id"]: x for x in ports(files)}
+    need(not old or old in have, "this port does not exist any more")
+    need(name == old or name not in have, f"the name {name} is already used")
+    l = str(d.get("listen") or "").replace(" ", "")
+    m = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", l)
+    need(m and 0 < int(m.group(1)) <= int(m.group(2) or m.group(1)) < 65536 and int(m.group(2) or m.group(1)) - int(m.group(1)) < 1000, "enter a port or a range, for example 993 or 5000-5010")
+    proto, kind = d.get("proto"), d.get("kind") or "plain"
+    need(proto in ("tcp", "udp"), "choose TCP or UDP for a port")
+    need(kind in ("plain", "tls", "sni") and (proto == "tcp" or kind == "plain"), "TLS works only with TCP")
+    for p, who in TAKEN.items():
+        need(proto == "udp" or p not in port_list(l), f"port {p} is used by {who}")
+    for x in have.values():
+        need(x["id"] == old or x["proto"] != proto or not set(port_list(x["listen"])) & set(port_list(l)), f"the port is already published as {x['name']}")
+    a = d.get("access") or "own"
+    need(a in ACCESS, "choose who may connect")
+    need(geo_module or a not in ("same", "allow", "block"), "countries of ports need a module that is added by the update of nginx and the WAF")
+    cs = sorted({str(c).upper() for c in d.get("countries") or []})
+    need(all(re.fullmatch("[A-Z]{2}", c) for c in cs) and (cs or a not in ("allow", "block")), "choose at least one country")
+    nets = [network(x) for x in d.get("nets") or [] if str(x).strip()]
+    need(nets or a != "nets", "enter at least one network")
+    for k in ("timeout", "connect"):
+        need(not d.get(k) or model.TIME.fullmatch(str(d[k])), "the time is a number with s, m or h, for example 120s")
+    routes = []
+    if kind == "sni":
+        seen: set = set()
+        for r in d.get("routes") or []:
+            ns = model._names(r.get("names"))
+            need(not seen & set(ns), "a name is there twice")
+            seen |= set(ns)
+            routes.append({"names": ns, "servers": r.get("servers") or []})
+        need(routes, "add at least one name")
+    o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, "servers": [s for s in d.get("servers") or [] if str(s.get("addr") or "").strip()], "method": d.get("method") or "", "routes": routes, "access": a, "countries": cs, "nets": nets,
+         "proxy_protocol": bool(d.get("proxy_protocol")), "tls_backend": bool(d.get("tls_backend")) and proto == "tcp" and kind != "sni", "timeout": str(d.get("timeout") or ""), "connect": str(d.get("connect") or ""),
+         "conn": _num(d.get("conn") or 0, 0, 100000, "the number of connections"), "responses": _num(d["responses"], 0, 100000, "the number of answers") if proto == "udp" and d.get("responses") not in (None, "") else ""}
+    need(o["servers"] or kind == "sni", "a group needs at least one server")
+    need(o["method"] in ("", "least_conn", "hash", "random"), "unknown way of choosing a server")
+    if kind == "tls":
+        t = model.tls_read(files)
+        o["cert"] = [t["cert"], t["key"]]
+    out = dict(stream_base(files, geo_module))
+    if old and have[old]["file"]:
+        out[have[old]["file"]] = None
+    out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, "listen [::]" in files.get(DEFAULT, ""))
+    return {p: t for p, t in out.items() if files.get(p) != t}
+
+
+def stream_base(files: dict, geo_module: bool) -> dict:
+    """The block stream in nginx.conf and the shared part."""
+    out = {SCOMMON: stream_common(files, geo_module)}
+    root = parse(files[MAIN])
+    s = _find(root, "stream")
+    if not s:
+        s = Node("stream", [], [], "\n\n")
+        s.tail = "\n"
+        root.block.append(s)
+    if [STREAM + "/*.conf"] not in [n.args for n in s.all("include")]:
+        s.add("include", STREAM + "/*.conf")
+    mod = "modules/ngx_stream_geoip2_module.so"
+    if geo_module and [mod] not in [n.args for n in root.all("load_module")]:
+        n = Node("load_module", [mod], None, "\n")
+        at = [k for k, x in enumerate(root.block) if x.name == "load_module"]
+        root.block.insert(at[-1] + 1 if at else 0, n)
+    out[MAIN] = dump(root)
+    return out
+
+
+def follow(files: dict, ch: dict) -> dict:
+    """Published ports use the same networks, countries and certificate as sites: they change together."""
+    f = {k: v for k, v in {**files, **ch}.items() if v is not None}
+    if SCOMMON not in f:
+        return ch
+    out = dict(ch)
+    new = stream_common(f, "geoip2 " in f[SCOMMON])
+    if new != f[SCOMMON]:
+        out[SCOMMON] = new
+    return out
+
+
+def port_delete(files: dict, i: str) -> dict:
+    x = next((x for x in ports(files) if x["id"] == i), None)
+    need(x, "this port does not exist any more")
+    return {x["file"]: None}
+
+
+# ------------------------------------------------------------ Diffie-Hellman
+
+DHE = "DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256"
+
+
+def dh_set(files: dict, name: str, site: str | None = None) -> dict:
+    """Uses parameters for all sites or one. Empty name: they are not used. Ciphers of the same family are switched with them."""
+    need(not name or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,40}", name), "wrong name of parameters")
+    v = f"{DH}/{name}.pem"
+    if site:
+        s = next((s for s in model.sites(files) if s["id"] == site), None)
+        need(s, "the site does not exist any more")
+        root = parse(files[s["file"]])
+        n = [n for n in root.block if n.name == "server"][s["index"]]
+        n.put("ssl_dhparam", v, after=["server_name"]) if name else n.remove("ssl_dhparam")
+        out = {s["file"]: dump(root)}
+    else:
+        root = parse(files[model.TLS])
+        root.put("ssl_dhparam", v, after=["ssl_ciphers"]) if name else root.remove("ssl_dhparam")
+        out = {model.TLS: dump(root)}
+    f = {**files, **out}
+    used = any("ssl_dhparam" in t for p, t in f.items() if p.startswith(CONF))
+    root = parse(f[model.TLS])
+    c = [x for x in (root.get("ssl_ciphers") or [model.CIPHERS])[0].split(":") if not x.startswith("DHE-")]
+    root.put("ssl_ciphers", ":".join(c + (DHE.split(":") if used else [])))
+    f[model.TLS] = out[model.TLS] = dump(root)
+    return {p: t for p, t in out.items() if files.get(p) != t}
+
+
+def dh_used(files: dict) -> dict:
+    o: dict = {}
+    for p, t in files.items():
+        for m in re.finditer(r"(?m)^\s*ssl_dhparam\s+" + re.escape(DH) + r"/([\w-]+)\.pem;", t) if p.startswith(CONF) else ():
+            o.setdefault(m.group(1), []).append("*" if p == model.TLS else model.slug_of(p))
+    return o
+
+
+# ------------------------------------------------- settings of the whole nginx
+
+# key: (block, directive, kind, lowest, highest or choices)
+OPTIONS = {
+    "worker_processes": ("", "auto"), "worker_rlimit_nofile": ("", "int", 1024, 10000000), "worker_shutdown_timeout": ("", "time"), "worker_connections": ("events", "int", 64, 1000000), "multi_accept": ("events", "flag"),
+    "keepalive_timeout": ("http", "time"), "keepalive_requests": ("http", "int", 1, 1000000), "client_header_timeout": ("http", "time"), "client_body_timeout": ("http", "time"), "send_timeout": ("http", "time"), "reset_timedout_connection": ("http", "flag"),
+    "client_max_body_size": ("http", "size"), "client_body_buffer_size": ("http", "size"), "client_header_buffer_size": ("http", "size"), "large_client_header_buffers": ("http", "text"),
+    "http2_max_concurrent_streams": ("http", "int", 1, 10000), "server_tokens": ("http", "flag"), "server_names_hash_bucket_size": ("http", "int", 32, 1024), "types_hash_max_size": ("http", "int", 512, 65536),
+    "sendfile": ("http", "flag"), "tcp_nopush": ("http", "flag"), "tcp_nodelay": ("http", "flag"), "aio": ("http", "choice", ("off", "on", "threads")), "open_file_cache": ("http", "text"),
+    "gzip": ("http", "flag"), "gzip_comp_level": ("http", "int", 1, 9), "gzip_min_length": ("http", "int", 0, 10000000), "gzip_types": ("http", "text"), "gzip_proxied": ("http", "text"), "gzip_vary": ("http", "flag"),
+    "proxy_connect_timeout": ("http", "time"), "proxy_send_timeout": ("http", "time"), "proxy_read_timeout": ("http", "time"), "proxy_next_upstream": ("http", "text"), "proxy_next_upstream_tries": ("http", "int", 0, 100), "proxy_next_upstream_timeout": ("http", "time"),
+    "proxy_buffer_size": ("http", "size"), "proxy_buffers": ("http", "text"), "proxy_max_temp_file_size": ("http", "size"), "proxy_socket_keepalive": ("http", "flag"),
+    "resolver": ("http", "text"), "resolver_timeout": ("http", "time"), "error_log_level": ("", "choice", ("debug", "info", "notice", "warn", "error", "crit")),
+}
+
+
+def options_read(files: dict) -> dict:
+    root = parse(files[MAIN])
+    b = {"": root, "events": _find(root, "events"), "http": _find(root, "http")}
+    o = {k: " ".join(b[v[0]].get(k) or []) if k != "error_log_level" and b[v[0]] else "" for k, v in OPTIONS.items()}
+    o["error_log_level"] = (root.get("error_log") or ["", "error"])[1:][0] if len(root.get("error_log") or []) > 1 else "error"
+    return {"values": o, "kinds": {k: [v[0], v[1], *([list(v[2])] if v[1] == "choice" else v[2:])] for k, v in OPTIONS.items()}}
+
+
+def options_write(files: dict, d: dict) -> dict:
+    root = parse(files[MAIN])
+    b = {"": root, "events": _find(root, "events"), "http": _find(root, "http")}
+    for k, v in d.items():
+        need(k in OPTIONS, "unknown setting")
+        o, v = OPTIONS[k], str(v).strip()
+        n = b[o[0]]
+        need(n is not None, f"the block {o[0]} was not found in {MAIN}")
+        if k == "error_log_level":
+            need(v in o[2], f"wrong value of {k}")
+            e = root.get("error_log") or ["/var/log/nginx/error.log"]
+            root.put("error_log", e[0], v)
+            continue
+        if not v:
+            n.remove(k)
+            continue
+        kind = o[1]
+        ok = {"int": lambda: v.isdigit() and o[2] <= int(v) <= o[3], "time": lambda: model.TIME.fullmatch(v), "size": lambda: model.SIZE.fullmatch(v) or v == "0", "flag": lambda: v in ("on", "off"),
+              "choice": lambda: v in o[2], "auto": lambda: v == "auto" or v.isdigit() and 0 < int(v) < 1025, "text": lambda: len(v) < 1000 and not re.search(r"[;{}\"'\\\x00-\x1f]", v)}[kind]()
+        need(ok, f"wrong value of {k}")
+        n.put(k, *v.split())
+    t = dump(root)
+    return {MAIN: t} if t != files[MAIN] else {}
+
+
+# -------------------------------------------------------------- tree of a file
+
+def tree(text: str) -> list:
+    def one(n):
+        o = {"n": n.name, "a": " ".join(n.raw)}
+        c = "\n".join(x.strip()[1:].strip() for x in n.pre.split("\n")[1 if "\n" in n.pre else 0:] if x.strip().startswith("#"))
+        if c:
+            o["c"] = c
+        if n.block is not None:
+            o["b"] = [one(x) for x in n.block]
+        return o
+    return [one(n) for n in parse(text).block]
+
+
+def tree_edit(text: str, op: dict) -> str:
+    """op: {do: set|add|del|move|off, at: [indexes], name, args, block, to}."""
+    root = parse(text)
+    at = [int(x) for x in op["at"]]
+    up = root
+    for i in at[:-1]:
+        need(up.block is not None and 0 <= i < len(up.block), "the file was changed in the meantime, load the page again")
+        up = up.block[i]
+    i, do = at[-1], op["do"]
+    need(up.block is not None and 0 <= i <= len(up.block) and (i < len(up.block) or do == "add"), "the file was changed in the meantime, load the page again")
+    if do in ("set", "add"):
+        name, args = str(op.get("name") or "").strip(), str(op.get("args") or "").strip()
+        need(re.fullmatch(r"[A-Za-z0-9_.*$/~+-]{1,200}|\"[^\"]*\"|'[^']*'", name), "wrong name of a directive")
+        blk = bool(op.get("block"))
+        x = parse(f"{name} {args}" + (" {}" if blk else ";")).block
+        need(len(x) == 1 and (x[0].block is not None) == blk, "write only values, without a semicolon or braces")
+        if do == "set":
+            n = up.block[i]
+            n.name, n.raw = x[0].name, x[0].raw
+            n._head()
+        else:
+            ind = "" if up is root else up.indent()
+            n = Node(x[0].name, x[0].raw, [] if blk else None, "\n" + ind if up is not root or i else "")
+            if blk:
+                n.tail = "\n" + ind
+            if i < len(up.block) and not up.block[i].pre.startswith("\n"):
+                up.block[i].pre = "\n" + up.block[i].pre
+            up.block.insert(i, n)
+            if up is root and not root.tail.endswith("\n"):
+                root.tail += "\n"
+    elif do == "del":
+        up.drop(up.block[i])
+    elif do == "move":
+        j = int(op["to"])
+        need(0 <= j < len(up.block), "it cannot be moved there")
+        up.block.insert(j, up.block.pop(i))
+        for k, n in enumerate(up.block):
+            if k and "\n" not in n.pre:
+                n.pre = "\n" + n.pre
+    else:
+        raise ModelError("unknown action")
+    return dump(root)
+
+
+# -------------------------------------------------------- protection of a site
+
+CSP = {"strict": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' wss:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'",
+       "compatible": "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https: wss:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'", "frame": "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"}
+HEADERS = {"frame": ("X-Frame-Options", ("SAMEORIGIN", "DENY")), "permissions": ("Permissions-Policy", None), "coop": ("Cross-Origin-Opener-Policy", ("same-origin", "same-origin-allow-popups")), "corp": ("Cross-Origin-Resource-Policy", ("same-origin", "same-site", "cross-origin"))}
+PERMISSIONS = "accelerometer=(), browsing-topics=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+HIDDEN = r"/\.(?:git|svn|hg|bzr|env|aws|ssh|ht|DS_Store|vscode|idea)|/(?:\.?composer|package-lock|docker-compose|phpinfo)[^/]*$|\.(?:bak|old|orig|swp|sql|log)$"
+
+
+def _server(files, sid):
+    s = next((s for s in model.sites(files) if s["id"] == sid and not s["admin"]), None)
+    need(s, "the site does not exist any more")
+    root = parse(files[s["file"]])
+    return s, root, [n for n in root.block if n.name == "server"][s["index"]]
+
+
+def guard_read(files: dict, sid: str) -> dict:
+    """What is set for a site beyond the basic form."""
+    s, _, n = _server(files, sid)
+    h = {x.args[0].lower(): x for x in n.all("add_header") if len(x.args) > 1}
+    csp = h.get("content-security-policy") or h.get("content-security-policy-report-only")
+    return {"csp": csp.args[1] if csp else "", "csp_report": "content-security-policy-report-only" in h, **{k: h[v[0].lower()].args[1] if v[0].lower() in h else "" for k, v in HEADERS.items()},
+            "cookies": n.get("proxy_cookie_flags") is not None, "hidden": any(x.raw and "git|svn" in x.raw[-1] for x in n.all("location")), "methods": ((_lim := next((x for x in n.all("if") if "$request_method" in " ".join(x.args)), None)) and re.sub(r"^.*\^\(|\)\$.*$", "", " ".join(_lim.args)).split("|")) or [],
+            "nets": [x.args[0] for x in n.all("allow")], "dh": next((m.group(1) for m in [re.search(r"/([\w-]+)\.pem$", (n.get("ssl_dhparam") or [""])[0])] if m), ""), "http3": any("quic" in x.args for x in n.all("listen"))}
+
+
+def guard_write(files: dict, sid: str, d: dict) -> dict:
+    s, root, n = _server(files, sid)
+
+    def header(name, v):
+        l = [x for x in n.all("add_header") if x.args[:1] and x.args[0].lower() == name.lower()]
+        if not v:
+            for x in l:
+                n.drop(x)
+        elif l:
+            l[0].set(name, v, "always")
+        else:
+            n.add("add_header", name, v, "always", after=["add_header", "include"])
+        have = [x for x in n.all("proxy_hide_header") if x.args[0].lower() == name.lower()]
+        if v and not have:                                       # the same header of the application would be there twice
+            n.add("proxy_hide_header", name, after=["add_header"])
+        elif not v:
+            for x in have:
+                n.drop(x)
+    if "csp" in d:
+        v = re.sub(r"\s+", " ", str(d["csp"] or "")).strip()
+        need(len(v) < 4000 and "\\" not in v and '"' not in v and "$" not in v, "the policy of content has no quotes or backslashes")
+        header("Content-Security-Policy", v if not d.get("csp_report") else "")
+        header("Content-Security-Policy-Report-Only", v if d.get("csp_report") else "")
+    for k, (name, ch) in HEADERS.items():
+        if k in d:
+            need(not d[k] or (d[k] in ch if ch else re.fullmatch(r"[a-z0-9=(),\s*\-]{1,1000}", d[k])), f"wrong value of {name}")
+            header(name, d[k])
+    if "cookies" in d:
+        n.put("proxy_cookie_flags", "~", "secure", "httponly", "samesite=lax", after=["include"]) if d["cookies"] else n.remove("proxy_cookie_flags")
+    if "hidden" in d:
+        for x in [x for x in n.all("location") if x.raw and "git|svn" in x.raw[-1]]:
+            n.drop(x)
+        if d["hidden"]:
+            x = n.add("location", "~*", HIDDEN, block=[], before=["location"])
+            x.add("return", "404")
+    if "methods" in d:
+        for x in [x for x in n.all("if") if "$request_method" in " ".join(x.args)]:
+            n.drop(x)
+        ms = [str(m).upper() for m in d["methods"] or []]
+        need(all(re.fullmatch(r"[A-Z]{3,12}", m) for m in ms), "unknown method")
+        if ms:
+            x = Node("if", ["($request_method", "!~", f"^({'|'.join(ms)})$)"], [], "\n" + n.indent())
+            x.tail = "\n" + n.indent()
+            x.add("return", "405")
+            at = max([k for k, c in enumerate(n.block) if c.name == "include"] or [0]) + 1
+            n.block.insert(at, x)
+    if "nets" in d:
+        n.remove("allow")
+        n.remove("deny")
+        l = [network(x) for x in d["nets"] if str(x).strip()]
+        for x in l:
+            n.add("allow", x, after=["allow", "include"])
+        if l:
+            n.add("deny", "all", after=["allow"])
+    t = dump(root)
+    out = {s["file"]: t} if t != files[s["file"]] else {}
+    if "dh" in d:
+        out.update(dh_set({**files, **out}, d["dh"], sid))
+    return out
+
+
+PROFILES = ("web", "login", "api", "cloud", "mail", "video", "admin", "static")
+
+
+def advice(files: dict, sid: str, shield: dict, profile: str) -> list[dict]:
+    """Findings for a site: {id, level, ok, value}. Texts are in the page; the fix of each is a part of guard, site, shield or tls."""
+    need(profile in PROFILES, "unknown kind of an application")
+    s = next((s for s in model.sites(files) if s["id"] == sid and not s["admin"]), None)
+    need(s, "the site does not exist any more")
+    g, t, w, l = guard_read(files, sid), model.tls_read(files), model.waf_global(files), model.limits_read(files)
+    rw = profile in ("cloud", "video")
+    out = []
+
+    def add(i, level, ok, fix=None, on=True):
+        out.append({"id": i, "level": level, "ok": bool(ok), "fix": fix, "on": on and not ok})
+    add("waf", 3, s["waf"] == "on", {"site": {"waf": "on"}})
+    want = 2 if profile in ("login", "admin", "api") else 1
+    add("level", 1, (s["pl"] or w["pl"]) >= want, {"site": {"pl": want}}, on=False)
+    add("geo", 2, s["geo"]["mode"] != "off", {"site": {"geo": {"mode": "inherit", "countries": []}}})
+    add("mtls", 2 if profile == "admin" else 0, s["mtls"], {"site": {"mtls": True}}, on=False)
+    add("login", 2, profile in ("static", "api") or any(x["login"] for x in s["locations"]), None)
+    add("hsts", 2, t["hsts"] and t["hsts_days"] >= 180, {"tls": {"hsts": True, "hsts_days": 365}})
+    add("tls", 2, "TLSv1" not in t["protocols"] and "TLSv1.1" not in t["protocols"], {"tls": {"modern": False}})
+    add("csp", 2, g["csp"] and not g["csp_report"], {"guard": {"csp": CSP["strict" if profile == "static" else "frame"], "csp_report": False}}, on=profile not in ("api", "video"))
+    add("frame", 1, g["frame"], {"guard": {"frame": "SAMEORIGIN"}}, on=profile != "video")
+    add("permissions", 1, g["permissions"], {"guard": {"permissions": PERMISSIONS if profile != "video" else "browsing-topics=(), payment=(), usb=()"}})
+    add("coop", 1, g["coop"], {"guard": {"coop": "same-origin-allow-popups"}}, on=profile not in ("api", "video", "cloud"))
+    add("cookies", 2, g["cookies"] or profile == "static", {"guard": {"cookies": True}}, on=profile in ("login", "mail", "admin", "web"))
+    add("hidden", 2, g["hidden"], {"guard": {"hidden": True}}, on=not rw)
+    add("methods", 1, g["methods"], {"guard": {"methods": ["GET", "HEAD", "POST", "OPTIONS"] + (["PUT", "PATCH", "DELETE"] if profile == "api" else []) if profile != "static" else ["GET", "HEAD"]}}, on=not rw and profile != "web")
+    add("verify", 1, s["verify"] or not any(x["target"].startswith("https:") for x in s["locations"]), {"site": {"verify": True}}, on=False)
+    add("plain", 2, not any(x["kind"] == "proxy" and x["target"].startswith("http:") for x in s["locations"]), None)
+    add("bots", 2, shield.get("bots_on"), {"shield": "bots"})
+    add("ai", 1, shield.get("ai"), {"shield": "ai"}, on=not rw)
+    add("ips", 3, shield.get("ips"), {"shield": "ips"})
+    add("rep", 2, shield.get("rep"), {"shield": "rep"})
+    add("limits", 1, l["web_rate"] and l["web_rate"] <= 100, {"limits": {"web_rate": 50}})
+    add("exceptions", 1, s["exceptions"] < 15, None)
+    return out

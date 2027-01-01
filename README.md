@@ -1,0 +1,115 @@
+# SSLProxyAdmin
+
+**Web administration of an nginx reverse proxy that protects what it publishes.** Sites, load balancing, TCP and UDP ports, WAF, signatures of known attacks, robots, countries, certificates, the firewall and the server itself in a browser, while editing the files by hand keeps working.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.md)
+[![Checks](https://github.com/falco81/SSLProxyAdmin/actions/workflows/check.yml/badge.svg)](https://github.com/falco81/SSLProxyAdmin/actions/workflows/check.yml)
+
+![Overview](docs/screenshots/overview.png)
+
+## What it does
+
+- **Publishes sites.** A wizard asks for the name, the servers, who may enter and what kind of application it is, and sets everything else by good practice. Every site is redirected from http to https.
+- **Balances load** among groups of servers: in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
+- **Publishes TCP and UDP ports** (L4) for mail, databases, DNS or remote access, with the same balancing, TLS that ends here or goes through by name, and rules of who may connect.
+- **Blocks attacks.** ModSecurity with OWASP CRS, settings and exceptions for each site, an exception from an event with one click, a test of any request, own rules.
+- **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
+- **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
+- **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
+- **Checks security of sites** and explains and fixes what is missing: headers, cookies, hidden files, methods, TLS.
+- **Lets in only chosen countries**, for all sites or differently for each one, on a map.
+- **Everything about nginx.** A form for the whole server, the structure of any file with a catalogue of all 589 directives, and plain text. Diffie-Hellman parameters too.
+- **The whole server.** Firewall, certificates, services, updates, SSH, network, SELinux, kernel settings, logs, backups. It watches the load and says when the machine needs more resources.
+- **Nothing breaks.** Each change is tried by nginx on a copy and shown as a difference before it is used. Every change can be taken back, including edits made by hand. Changes of the firewall and the network go back by themselves when they are not confirmed.
+- **English and Czech**, dark and light, usable on a phone.
+
+| | |
+|---|---|
+| ![Load balancing](docs/screenshots/balance.png) | ![Published ports](docs/screenshots/ports.png) |
+| ![Security of a site](docs/screenshots/secure.png) | ![Event of the WAF](docs/screenshots/waf.png) |
+| ![Robots and AI](docs/screenshots/bots.png) | ![Countries](docs/screenshots/countries.png) |
+| ![Structure of nginx](docs/screenshots/nginx.png) | ![Firewall](docs/screenshots/firewall.png) |
+
+The screenshots show an invented network.
+
+## Requirements
+
+- AlmaLinux or RHEL 9, a clean installation is enough. Two processors and 4 GB of memory are recommended, 2 GB is the minimum.
+- Internet access during installation. The WAF is built on the server, which takes 5 to 15 minutes.
+- A name for the administration in DNS and a certificate, best a wildcard. Without one a temporary certificate is made.
+
+## Installation
+
+```bash
+dnf -y install git-core
+git clone https://github.com/falco81/SSLProxyAdmin
+cd SSLProxyAdmin
+bash install.sh
+```
+
+The installer asks for the name, your networks, countries, certificate and firewall, shows a summary and does the rest. At the end it prints the address and the password of the user `admin`.
+
+`install.sh --yes` takes the answers from the environment, `install.sh --help` lists them. It can be run again at any time.
+
+On a server that already has nginx in the same layout (see `stack/base` and `tests/nginx`) it only adds the application and keeps the sites. Any other configuration of nginx is moved to `/root/nginx-before-…` and its sites have to be entered again.
+
+## Updates
+
+### The application
+
+**In the browser.** Settings, Application, *Look for a new version* lists everything newer than the running version with its changes and installs the version you choose. The sites keep running. If the new version does not start, the previous one comes back. The address of releases is set on the same page, by default it is the folder [`release`](release) of this repository.
+
+**From the command line**, also without access to the internet when the package is copied to the server:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.1.0.tar.gz
+tar xzf sslproxyadmin-1.1.0.tar.gz
+bash sslproxyadmin-1.1.0/install.sh --upgrade
+```
+
+Settings, accounts, statistics and the configuration of nginx stay.
+
+**Version 1.0.0 has to be upgraded once from the command line**, because releases are signed with a new key since 1.1.0. Later versions install from the browser.
+
+**Signatures.** The list of versions and every package are signed (Ed25519). An update from the browser is verified with the key that came with the installed application: when it is downloaded, by the helper with root rights, and once more just before the installation. `install.sh` never checks signatures, so the first installation and an upgrade from the command line always work, also after the release keys were replaced.
+
+### The rest of the server
+
+- **nginx, ModSecurity and the rules**: Server, Updates. They are built for the newest stable nginx, and the previous state comes back when nginx does not start.
+- **The system**: security updates install by themselves every day.
+
+## Safety
+
+- The administration answers only to your networks, everybody else gets no answer. Passwords are stored with scrypt, sign-in can have a second step, and sensitive changes ask for the password again.
+- The web application runs without any rights. A separate helper does a closed list of operations as root.
+- The application needs only Python of the system and its standard library.
+- Nothing is sent anywhere. Lists of addresses and versions are only downloaded.
+
+## Forgotten password
+
+```bash
+sslproxyadmin passwd admin
+```
+
+## Files
+
+| | |
+|---|---|
+| `/opt/sslproxyadmin` | the application |
+| `/var/lib/sslproxyadmin` | accounts, statistics, history |
+| `/var/backups/sslproxyadmin` | backups, every night |
+| `/etc/nginx` | the configuration, the only source of truth |
+
+`uninstall.sh` removes the application. The sites, the WAF and the firewall keep running.
+
+## Development
+
+The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py` and `tools/check_i18n.py` must pass.
+
+A release is made by raising the version in `sslproxyadmin/__init__.py`, describing it in `tools/changes.json` and running `python3 tools/release.py build --key FILE`. The private key never belongs to the repository; the tool refuses a key inside it, and `tools/release.py check` and the checks on GitHub look for private keys in all files and packages.
+
+To replace the keys, run `tools/release.py keygen DIR`, copy the new `release.pub` to `sslproxyadmin/release.pub` and build with `--new-keys`. Installed applications then need one upgrade from the command line. More rules are in [CLAUDE.md](CLAUDE.md).
+
+## License
+
+[MIT](LICENSE.md). Parts made by others are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

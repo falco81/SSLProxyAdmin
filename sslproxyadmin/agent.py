@@ -1,0 +1,1706 @@
+"""Root helper. Listens on a local socket, serves only the account of the web and does only the listed operations.
+
+Changes of nginx are tried on a copy first, then written, loaded, and taken back when nginx does not accept them."""
+from __future__ import annotations
+
+import base64
+import contextlib
+import difflib
+import fcntl
+import glob
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import socketserver
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+from . import __version__, balance, collect, fw, model, release, shield
+
+SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
+STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
+USER = os.environ.get("SPA_USER", "sslproxyadmin")
+STACK = "/opt/sslproxyadmin/app/stack"
+IPT = {4: "/etc/sysconfig/iptables", 6: "/etc/sysconfig/ip6tables"}
+SSHD, SYSCTL, KEYS = "/etc/ssh/sshd_config.d/10-hardening.conf", "/etc/sysctl.d/90-sslproxy.conf", "/root/.ssh/authorized_keys"
+EDITABLE = re.compile(r"/etc/nginx/(nginx\.conf|(conf\.d|snippets|stream\.d)/[\w.-]+\.conf(\.off)?|waf/[\w.-]+\.conf|waf/crs/crs-setup\.conf)")
+LIMIT = 80 << 20
+
+
+class AgentError(Exception):
+    pass
+
+
+def need(ok, msg):
+    if not ok:
+        raise AgentError(msg)
+
+
+def run(*cmd, timeout=60, stdin: str | bytes | None = None, ok=False) -> tuple[int, str]:
+    """(exit code, output). With ok=True a failure raises."""
+    b = stdin.encode() if isinstance(stdin, str) else stdin
+    try:
+        r = subprocess.run([str(c) for c in cmd], input=b, stdin=subprocess.DEVNULL if b is None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+                           env={**os.environ, "LC_ALL": "C.UTF-8"})
+        code, out = r.returncode, r.stdout.decode("utf-8", "replace")
+    except FileNotFoundError:
+        code, out = 127, f"{cmd[0]} is not installed"
+    except subprocess.TimeoutExpired:
+        code, out = 124, f"{cmd[0]} did not finish in {timeout} s"
+    if ok and code:
+        raise AgentError(out.strip()[-1500:] or f"{cmd[0]} failed")
+    return code, out
+
+
+def read(p: str, default="") -> str:
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def write(p: str, data: str | bytes, mode: int | None = None) -> None:
+    """Whole file at once, owner and rights of the old one stay."""
+    b = data.encode() if isinstance(data, str) else data
+    try:
+        st = os.stat(p)
+    except FileNotFoundError:
+        st = None
+    fd, t = tempfile.mkstemp(dir=os.path.dirname(p), prefix=".spa-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(t, mode if mode is not None else (st.st_mode & 0o777 if st else 0o644))
+        if st:
+            os.chown(t, st.st_uid, st.st_gid)
+        os.replace(t, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(t)
+        raise
+    if shutil.which("restorecon"):
+        run("restorecon", p)
+
+
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def jload(p: str, default):
+    try:
+        return json.loads(read(p))
+    except ValueError:
+        return default
+
+
+CONFIG = STATE + "/config.json"
+config_lock = threading.Lock()
+
+
+def config(**new) -> dict:
+    with config_lock:
+        c = jload(CONFIG, {})
+        if new:
+            c.update(new)
+            write(CONFIG, json.dumps(c, indent=1), 0o600)
+        return c
+
+
+# -------------------------------------------------------------- nginx files
+
+apply_lock = threading.RLock()
+
+
+def nginx_files() -> dict:
+    """{path: text} of everything that can be edited."""
+    out = {}
+    for p in [model.ETC + "/nginx.conf", *glob.glob(model.CONF + "/*"), *glob.glob(model.SNIP + "/*"), *glob.glob(balance.STREAM + "/*"), *glob.glob(model.WAF + "/*.conf"), model.WAF + "/crs/crs-setup.conf"]:
+        if EDITABLE.fullmatch(p) and os.path.isfile(p) and p != shield.ET:
+            out[p] = read(p)
+    return out
+
+
+def prepare(changes: dict) -> None:
+    """Folders and downloaded files that the new configuration mentions, and ports that SELinux must know."""
+    for d in (balance.STREAM, shield.LISTS, balance.DH):
+        os.makedirs(d, mode=0o755, exist_ok=True)
+    t = "\n".join(x for x in changes.values() if x)
+    for p in re.findall(re.escape(shield.LISTS) + r"/\w+\.list", t) + ([shield.ET] if shield.ET in t else []):
+        if not os.path.exists(p):
+            write(p, "" if p != shield.ET else "# nothing has been downloaded yet\n", 0o644)
+    if shutil.which("semanage"):
+        want = {(m.group(2) and "udp" or "tcp", m.group(1)) for p, x in changes.items() if x for m in re.finditer(r"(?m)^\s*listen\s+(?:\S*:)?(\d+(?:-\d+)?)\b([^;]*\budp\b)?", x)}
+        if want:
+            have: set = set()
+            for l in run("semanage", "port", "-l")[1].splitlines():
+                f = l.replace(",", " ").split()
+                if len(f) > 2 and f[0] == "http_port_t":
+                    for x in f[2:]:
+                        a, _, b = x.partition("-")
+                        have |= {(f[1], n) for n in range(int(a), int(b or a) + 1)}
+            for proto, x in want:
+                if not all((proto, n) in have for n in balance.port_list(x)):
+                    if run("semanage", "port", "-a", "-t", "http_port_t", "-p", proto, x, timeout=120)[0]:
+                        run("semanage", "port", "-m", "-t", "http_port_t", "-p", proto, x, timeout=120)
+
+
+def nginx_test(changes: dict) -> tuple[bool, str]:
+    """Tries the configuration with the changes on a copy that only this process sees in the place of /etc/nginx."""
+    d = tempfile.mkdtemp(prefix="try-", dir=os.path.dirname(SOCK))
+    try:
+        run("cp", "-a", model.ETC, d + "/nginx", ok=True)
+        for p, t in changes.items():
+            c = d + "/nginx" + p[len(model.ETC):]
+            if t is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(c)
+            else:
+                with open(c, "w", encoding="utf-8") as f:
+                    f.write(t)
+        code, out = run("unshare", "-m", "sh", "-c", 'mount --make-rprivate / && mount --bind "$1" /etc/nginx || exit 99; nginx -t', "sh", d + "/nginx", timeout=120)
+        if code == 99:
+            raise AgentError("the configuration could not be tried on a copy: " + out.strip()[-500:])
+        lines = [l for l in out.splitlines() if "[notice]" not in l]
+        return code == 0, "\n".join(lines).strip()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def put_files(changes: dict) -> None:
+    for p, t in changes.items():
+        if t is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
+        else:
+            write(p, t)
+
+
+def nginx_reload() -> None:
+    """Loads the configuration and finds out whether nginx really took it."""
+    log = "/var/log/nginx/error.log"
+    size = os.path.getsize(log) if os.path.exists(log) else 0
+    code, out = run("systemctl", "reload", "nginx")
+    if code:
+        raise AgentError("nginx did not load the configuration: " + out.strip()[-800:])
+    time.sleep(1)
+    new = ""
+    with contextlib.suppress(OSError), open(log, encoding="utf-8", errors="replace") as f:
+        f.seek(size)
+        new = f.read(1 << 20)
+    bad = [l for l in new.splitlines() if "[emerg]" in l]
+    if bad:
+        raise AgentError("nginx refused the configuration: " + bad[-1][-500:])
+    if run("systemctl", "is-active", "nginx")[1].strip() != "active":
+        raise AgentError("nginx is not running after the change")
+
+
+def diff(a: str | None, b: str | None, p: str) -> str:
+    return "\n".join(difflib.unified_diff((a or "").splitlines(), (b or "").splitlines(), p, p, lineterm="", n=3))
+
+
+HIST = STATE + "/history"
+
+
+def remember(before: dict, after: dict, user: str, note: str, kind="nginx") -> str:
+    hid = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() // 1000 % 1000000:06d}"
+    write(f"{HIST}/{hid}.json", json.dumps({"id": hid, "at": int(time.time()), "user": user, "note": note, "kind": kind, "before": before, "after": after}, ensure_ascii=False), 0o600)
+    for p in sorted(glob.glob(HIST + "/*.json"))[:-500]:
+        os.unlink(p)
+    if kind == "nginx":
+        known(nginx_files())
+    return hid
+
+
+def known(files: dict | None = None) -> dict:
+    """What the files looked like after the last change that is in the history."""
+    p = STATE + "/known.json"
+    if files is not None:
+        write(p, json.dumps(files, ensure_ascii=False), 0o600)
+        return files
+    return jload(p, {})
+
+
+def outside() -> None:
+    """Puts changes made on the server (by hand, by another program) into the history."""
+    if not apply_lock.acquire(blocking=False):
+        return
+    try:
+        old, now = known(), nginx_files()
+        if not old:
+            known(now)
+            return
+        ch = {p for p in {*old, *now} if old.get(p) != now.get(p)}
+        if ch:
+            newest = max([os.path.getmtime(p) for p in ch if os.path.exists(p)] or [0])
+            if time.time() - newest > 20:                        # somebody may be still writing
+                remember({p: old.get(p) for p in ch}, {p: now.get(p) for p in ch}, "", "edited on the server")
+    finally:
+        apply_lock.release()
+
+
+def op_files(_):
+    f = nginx_files()
+    return {"files": f, "sha": {p: sha(t) for p, t in f.items()}}
+
+
+def op_apply(a):
+    """Tries, writes and loads changed files. With dry=True it only tries and shows the differences."""
+    ch, base = a["changes"], a.get("base") or {}
+    need(isinstance(ch, dict) and len(ch) < 200, "wrong request")
+    for p, t in ch.items():
+        need(isinstance(p, str) and EDITABLE.fullmatch(p), f"{p} cannot be edited here")
+        need(t is None or isinstance(t, str) and len(t) < 2 << 20 and "\0" not in t, f"wrong content of {p}")
+        need(not os.path.islink(p), f"{p} is a link")
+    with apply_lock:
+        now = nginx_files()
+        for p in ch:
+            if p in base and base[p] != (sha(now[p]) if p in now else None):
+                raise AgentError(f"conflict: {p} was changed in the meantime, load the page again")
+        ch = {p: t for p, t in ch.items() if now.get(p) != t}
+        out = {"changed": [{"path": p, "diff": diff(now.get(p), t, p), "state": "new" if p not in now else "deleted" if t is None else "changed"} for p, t in sorted(ch.items())]}
+        if not ch:
+            return {**out, "ok": True}
+        prepare(ch)
+        ok, text = nginx_test(ch)
+        if not ok:
+            return {**out, "ok": False, "error": text}
+        if a.get("dry"):
+            return {**out, "ok": True}
+        before = {p: now.get(p) for p in ch}
+        put_files(ch)
+        try:
+            nginx_reload()
+        except AgentError as e:
+            put_files(before)
+            with contextlib.suppress(AgentError):
+                nginx_reload()
+            return {**out, "ok": False, "error": str(e), "restored": True}
+        out["id"] = remember(before, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
+        return {**out, "ok": True}
+
+
+def op_nginx_test(_):
+    ok, text = nginx_test({})
+    return {"ok": ok, "text": text}
+
+
+def op_history(a):
+    out = []
+    for p in sorted(glob.glob(HIST + "/*.json"), reverse=True)[:int(a.get("limit", 200))]:
+        d = jload(p, None)
+        if d:
+            out.append({**{k: d.get(k) for k in ("id", "at", "user", "note", "kind")}, "files": sorted(d["after"])})
+    return {"history": out}
+
+
+def _hist(i) -> dict:
+    need(re.fullmatch(r"[\d-]{10,40}", str(i)), "wrong change")
+    d = jload(f"{HIST}/{i}.json", None)
+    need(d, "this change is not in the history any more")
+    return d
+
+
+def op_history_get(a):
+    d = _hist(a["id"])
+    return {**{k: d.get(k) for k in ("id", "at", "user", "note", "kind")}, "changed": [
+        {"path": p, "diff": diff(d["before"].get(p), t, p), "state": "new" if d["before"].get(p) is None else "deleted" if t is None else "changed"} for p, t in sorted(d["after"].items())]}
+
+
+def op_history_back(a):
+    """mode undo: the files of this change as they were before it. mode point: everything as it was right after it."""
+    d = _hist(a["id"])
+    if d["kind"] == "firewall":
+        return op_fw_apply({"v4": d["before"]["v4"], "v6": d["before"]["v6"], "user": a.get("user"), "note": "undo"})
+    need(d["kind"] == "nginx", "this change cannot be taken back here")
+    ch = {}
+    if a.get("mode") == "point":
+        for p in sorted(glob.glob(HIST + "/*.json"), reverse=True):
+            h = jload(p, {})
+            if h.get("id", "") <= d["id"]:
+                break
+            if h.get("kind") == "nginx":
+                ch.update(h["before"])
+    else:
+        ch = dict(d["before"])
+    return op_apply({"changes": ch, "dry": a.get("dry"), "user": a.get("user"), "note": ("return to " if a.get("mode") == "point" else "undo ") + d["id"]})
+
+
+# ------------------------------------------------------- statistics and logs
+
+COL: collect.Collector | None = None
+
+
+def mmdb() -> str:
+    return model.geo_read({model.GEO: read(model.GEO)})["db"] if os.path.exists(model.GEO) else "/usr/share/GeoIP/GeoLite2-Country.mmdb"
+
+
+countries: dict = {}
+
+
+def country(ip: str) -> str:
+    if ip not in countries:
+        if len(countries) > 20000:
+            countries.clear()
+        code, out = run("mmdblookup", "--file", mmdb(), "--ip", ip, "country", "iso_code", timeout=10)
+        m = re.search(r'"([A-Z]{2})"', out)
+        countries[ip] = m.group(1) if not code and m else "--"
+    return countries[ip]
+
+
+def op_stats(a):
+    h = int(a.get("hours", 24))
+    need(1 <= h <= 9600, "wrong time")
+    return COL.stats(h, a.get("site"))
+
+
+def op_events(a):
+    r = str(a.get("rule") or "")
+    need(not r or r.isdigit(), "a rule is a number")
+    return COL.events(int(a.get("hours", 24)), str(a.get("site") or ""), str(a.get("ip") or ""), r, str(a.get("q") or "")[:200], a.get("blocked"), int(a.get("before") or 0), min(200, int(a.get("limit") or 60)))
+
+
+def op_event(a):
+    r = COL.q("SELECT * FROM waf WHERE id=?", int(a["id"]))
+    need(r, "this record is not stored any more")
+    return {**r[0], "rules": json.loads(r[0]["rules"])}
+
+
+def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
+    """The newest lines that satisfy `want`, from the end of the file."""
+    out, left, rest = [], scan, b""
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return out
+    with f:
+        pos = f.seek(0, 2)
+        while pos > 0 and left > 0 and len(out) < limit:
+            n = min(1 << 18, pos)
+            pos -= n
+            left -= n
+            f.seek(pos)
+            l = (f.read(n) + rest).split(b"\n")
+            rest = l[0] if pos else b""
+            for x in reversed(l[1:] if pos else l):
+                if x:
+                    r = want(x.decode("utf-8", "replace"))
+                    if r is not None:
+                        out.append(r)
+                        if len(out) >= limit:
+                            break
+    return out
+
+
+def op_log(a):
+    """access: requests of sites. error: messages of nginx. journal: messages of the system."""
+    kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(1000, int(a.get("limit") or 200))
+    if kind == "access":
+        site, st, after = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0)
+        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if not p.endswith("/error.log")]
+        names = sorted(os.path.basename(p)[:-4] for p in paths)
+        if site:
+            need(site in names, "there is no such log")
+            paths = [f"{collect.LOGS}/{site}.log"]
+        rows = []
+        for p in paths:
+            s = os.path.basename(p)[:-4]
+
+            def want(l, s="" if s == "access" else s):
+                r = collect.parse_access(l)
+                if not r or q and q not in l.lower():
+                    return None
+                r["site"], r["kind"] = s, collect.kind(r, s)
+                if st and not (st == r["kind"] or str(r["status"]).startswith(st.rstrip("x"))):
+                    return None
+                return r
+            rows += tail_lines(p, want, limit)
+        rows.sort(key=lambda r: -r["t"])
+        return {"rows": [r for r in rows[:limit] if r["t"] > after], "logs": names}
+    if kind == "error":
+        def want(l):
+            m = re.match(r"(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(\w+)\] \S+ (.*)", l)
+            if not m or q and q not in l.lower() or "ModSecurity: Access denied" in l or "libmodsecurity3 version" in l:
+                return None
+            return {"t": int(time.mktime(time.strptime(m.group(1), "%Y/%m/%d %H:%M:%S"))), "level": m.group(2), "text": m.group(3)[:2000]}
+        return {"rows": tail_lines(collect.LOGS + "/error.log", want, limit)}
+    if kind == "journal":
+        unit, pr = str(a.get("unit") or ""), str(a.get("priority") or "")
+        need(not unit or re.fullmatch(r"[\w@.:-]{1,100}", unit), "wrong name of a service")
+        need(not pr or re.fullmatch(r"[0-7]", pr), "wrong priority")
+        cmd = ["journalctl", "-o", "json", "--no-pager", "-r", "-n", str(limit if not q else 5000)]
+        _, out = run(*cmd, *(["-u", unit] if unit else []), *(["-p", pr] if pr else []), timeout=60)
+        rows = []
+        for l in out.splitlines():
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            m = d.get("MESSAGE")
+            m = m if isinstance(m, str) else bytes(m or []).decode("utf-8", "replace") if isinstance(m, list) else ""
+            src = d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or ""
+            if q and q not in (m + src).lower():
+                continue
+            rows.append({"t": int(d.get("__REALTIME_TIMESTAMP", 0)) // 1000000, "src": src, "level": int(d.get("PRIORITY", 6)), "text": m[:4000]})
+            if len(rows) >= limit:
+                break
+        return {"rows": rows}
+    if kind == "stream":
+        def want(l):
+            r = collect.parse_l4(l)
+            return r if r and (not q or q in l.lower()) else None
+        return {"rows": tail_lines(collect.LOGS + "/stream.log", want, limit)}
+    raise AgentError("unknown log")
+
+
+def op_geo_lookup(a):
+    try:
+        ip = str(ipaddress.ip_address(str(a["ip"]).strip()))
+    except ValueError:
+        raise AgentError("enter an IP address") from None
+    return {"ip": ip, "country": country(ip), "events": COL.q("SELECT COUNT(*) n, MAX(t) last FROM waf WHERE ip=?", ip)[0],
+            "requests": COL.q("SELECT COALESCE(SUM(n),0) n, COALESCE(SUM(bad),0) bad FROM dim WHERE kind='ip' AND k=?", ip)[0]}
+
+
+def op_geo_db(_):
+    p = mmdb()
+    st = os.stat(p) if os.path.exists(p) else None
+    _, out = run("mmdblookup", "--file", p, "--verbose", "--ip", "1.1.1.1", timeout=10)
+    b = re.search(r"Build epoch:\s*(\d+)", out)
+    c = read("/etc/GeoIP.conf")
+    acc = re.search(r"^AccountID\s+(\d+)", c, re.M)
+    return {"path": p, "size": st.st_size if st else 0, "at": int(st.st_mtime) if st else 0, "built": int(b.group(1)) if b else 0, "account": acc.group(1) if acc else "",
+            "key": bool(re.search(r"^LicenseKey\s+\w{10,}", c, re.M)), "timer": unit_info("geoipupdate.timer")}
+
+
+def op_geo_key(a):
+    need(re.fullmatch(r"\d{1,12}", str(a["account"])), "the account is a number")
+    need(re.fullmatch(r"[A-Za-z0-9_]{10,60}", str(a["key"])), "this does not look like a license key")
+    write("/etc/GeoIP.conf", f"AccountID {a['account']}\nLicenseKey {a['key']}\nEditionIDs GeoLite2-Country\nDatabaseDirectory {os.path.dirname(mmdb())}\n", 0o600)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- firewall
+
+def fw_state() -> dict:
+    s = jload(STATE + "/fw.json", {})
+    if s and s.get("until", 0) < time.time() - 5:
+        return {}
+    return s
+
+
+def op_fw(a):
+    o = {"pending": {k: v for k, v in fw_state().items() if k in ("until", "user")}, "boot_id": read("/proc/sys/kernel/random/boot_id").strip()}
+    for v in (4, 6):
+        t = read(IPT[v])
+        o[f"v{v}"] = {"text": t, **fw.read(t), "sha": sha(t), "live": run("iptables-save" if v == 4 else "ip6tables-save", "-t", "filter")[1]}
+    return o
+
+
+def _fw_load(v: int, text: str) -> None:
+    run("iptables-restore" if v == 4 else "ip6tables-restore", stdin=text, ok=True)
+
+
+def op_fw_apply(a):
+    """New rules are loaded at once but stored only after a confirmation; without it the old ones come back by themselves."""
+    with apply_lock:
+        need(not fw_state(), "the previous change of the firewall is still waiting for a confirmation")
+        new = {}
+        for v in (4, 6):
+            k, old = f"v{v}", read(IPT[v])
+            if a.get(k) is None:
+                new[v] = old
+            elif isinstance(a[k], str):
+                new[v] = a[k].rstrip("\n") + "\n"
+            else:
+                if a.get("sha", {}).get(k) not in (None, sha(old)):
+                    raise AgentError("conflict: the rules were changed in the meantime, load the page again")
+                new[v] = fw.write(old, a[k], v == 6)
+            need(len(new[v]) < 1 << 20, "too many rules")
+            code, out = run("iptables-restore" if v == 4 else "ip6tables-restore", "--test", stdin=new[v])
+            need(not code, f"IPv{v}: {out.strip()[-600:]}")
+        out = {"changed": [{"path": IPT[v], "diff": diff(read(IPT[v]), new[v], IPT[v]), "state": "changed"} for v in (4, 6) if new[v] != read(IPT[v])]}
+        ip = str(a.get("client") or "")
+        fam = 6 if ":" in ip else 4
+        out["warn"] = [w for w, port in (("web", 443), ("ssh", 22)) if ip and not fw.passes(new[fam], ip, port)]
+        if a.get("dry") or not out["changed"]:
+            return out
+        sec = 120
+        d = STATE + "/fw"
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        for v in (4, 6):
+            write(f"{d}/old.v{v}", read(IPT[v]), 0o600)
+            write(f"{d}/new.v{v}", new[v], 0o600)
+        # the way back is started before the change, so it happens even if this process dies
+        run("systemctl", "stop", "spa-fw-rollback.timer", "spa-fw-rollback.service")
+        run("systemd-run", "--unit=spa-fw-rollback", "--collect", f"--on-active={sec}", "/bin/sh", "-c",
+            f"iptables-restore {d}/old.v4; ip6tables-restore {d}/old.v6; rm -f {STATE}/fw.json", ok=True)
+        write(STATE + "/fw.json", json.dumps({"until": int(time.time()) + sec, "user": a.get("user", ""), "note": a.get("note", "")}), 0o600)
+        try:
+            for v in (4, 6):
+                _fw_load(v, new[v])
+        except AgentError:
+            op_fw_cancel({})
+            raise
+        return {**out, "pending": {"until": int(time.time()) + sec}}
+
+
+def op_fw_confirm(a):
+    with apply_lock:
+        s = fw_state()
+        need(s, "the time has run out and the previous rules are back")
+        run("systemctl", "stop", "spa-fw-rollback.timer")
+        d = STATE + "/fw"
+        before, after = {}, {}
+        for v in (4, 6):
+            before[f"v{v}"], after[f"v{v}"] = read(IPT[v]), read(f"{d}/new.v{v}")
+            write(IPT[v], after[f"v{v}"], 0o600)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(STATE + "/fw.json")
+        remember(before, after, s.get("user", ""), s.get("note", ""), "firewall")
+        return {"ok": True}
+
+
+def op_fw_cancel(_):
+    with apply_lock:
+        run("systemctl", "stop", "spa-fw-rollback.timer")
+        for v in (4, 6):
+            with contextlib.suppress(AgentError):
+                _fw_load(v, read(f"{STATE}/fw/old.v{v}"))
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(STATE + "/fw.json")
+        return {"ok": True}
+
+
+# ------------------------------------------------------------ certificates
+
+def cert_paths() -> tuple[str, str]:
+    t = model.tls_read(nginx_files())
+    for p in (t["cert"], t["key"]):
+        need(re.fullmatch(r"/etc/nginx/[\w./-]+", p) and ".." not in p, "the certificate is not set in 01-tls.conf")
+    return t["cert"], t["key"]
+
+
+def ca_path() -> str:
+    m = re.search(r"^\s*ssl_client_certificate\s+(/etc/nginx/[\w./-]+);", read(model.SNIP + "/mtls.conf"), re.M)
+    return m.group(1) if m else ""
+
+
+def cert_info(pem: str) -> list[dict]:
+    out = []
+    for c in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S)[:10]:
+        code, t = run("openssl", "x509", "-noout", "-subject", "-issuer", "-startdate", "-enddate", "-serial", "-fingerprint", "-sha256", "-ext", "subjectAltName", "-nameopt", "RFC2253", stdin=c)
+        if code:
+            continue
+        g = lambda k: (re.search(k + r"\s*=\s*(.*)", t) or ["", ""])[1].strip()
+        ts = lambda s: int(ssl.cert_time_to_seconds(s)) if s else 0
+        pub = run("openssl", "x509", "-noout", "-text", stdin=c)[1]
+        k = re.search(r"Public Key Algorithm: (\S+)[\s\S]*?\((\d+) bit", pub)
+        out.append({"subject": g("subject"), "issuer": g("issuer"), "from": ts(g("notBefore")), "to": ts(g("notAfter")), "serial": g("serial"), "sha256": g("Fingerprint"),
+                    "names": re.findall(r"DNS:([^\s,]+)", t), "key": f"{'EC' if 'ec' in k.group(1).lower() else 'RSA'} {k.group(2)}" if k else ""})
+    return out
+
+
+def op_certs(_):
+    c, k = cert_paths()
+    ca = ca_path()
+    o = {"path": c, "key_path": k, "chain": cert_info(read(c)), "ca_path": ca, "ca": cert_info(read(ca)) if ca else [], "mtime": int(os.path.getmtime(c)) if os.path.exists(c) else 0}
+    if os.path.exists("/usr/local/sbin/acme-agent"):
+        o["acme"] = {"policy": run("/usr/local/sbin/acme-agent", "policy", "show")[1].strip()[-3000:], "service": unit_info("acme-agent.service"), "root": unit_info("acme-agent-root.service"),
+                     "log": [l for l in run("journalctl", "-t", "acme-agent", "-n", "60", "--no-pager", "-o", "cat")[1].splitlines() if l.startswith("{")][-12:]}
+    return o
+
+
+def same_key(pem: str, key: str) -> bool:
+    a = run("openssl", "x509", "-noout", "-pubkey", stdin=pem)
+    b = run("openssl", "pkey", "-pubout", "-passin", "pass:", stdin=key)
+    return not a[0] and not b[0] and a[1].strip() == b[1].strip()
+
+
+def op_cert_put(a):
+    """kind site: certificate with its chain and key. kind ca: authority of client certificates."""
+    pem = str(a.get("cert") or "").strip() + "\n"
+    info = cert_info(pem)
+    need(info, "the certificate is not in the PEM format")
+    with apply_lock:
+        if a.get("kind") == "ca":
+            p = ca_path()
+            need(p, "no site uses client certificates, the path is not set in snippets/mtls.conf")
+            new = {p: (pem, 0o644)}
+        else:
+            c, k = cert_paths()
+            key = str(a.get("key") or "").strip() + "\n"
+            need("PRIVATE KEY-----" in key and "ENCRYPTED" not in key, "the key is not in the PEM format or it is locked with a password")
+            need(same_key(pem, key), "the key does not belong to this certificate")
+            need(info[0]["to"] > time.time(), "this certificate has already expired")
+            new = {c: (pem, 0o600), k: (key, 0o600)}
+        old = {p: read(p, None) for p in new}
+        for p, (t, m) in new.items():
+            write(p, t, m)
+        try:
+            code, out = run("nginx", "-t")
+            need(not code, out.strip()[-800:])
+            nginx_reload()
+        except AgentError:
+            for p, t in old.items():
+                if t is not None:
+                    write(p, t, new[p][1])
+            with contextlib.suppress(AgentError):
+                nginx_reload()
+            raise
+    return {"ok": True}
+
+
+# ------------------------------------------------------------- the machine
+
+def unit_info(name: str) -> dict:
+    _, out = run("systemctl", "show", "-p", "ActiveState,SubState,UnitFileState,Description,ActiveEnterTimestampMonotonic,MemoryCurrent,MainPID,NextElapseUSecRealtime,LastTriggerUSec,LoadState", name)
+    d = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    return {"name": name, "state": d.get("ActiveState", ""), "sub": d.get("SubState", ""), "enabled": d.get("UnitFileState", ""), "about": d.get("Description", ""), "memory": int(d["MemoryCurrent"]) if d.get("MemoryCurrent", "").isdigit() else 0,
+            "next": d.get("NextElapseUSecRealtime", ""), "last": d.get("LastTriggerUSec", ""), "missing": d.get("LoadState") == "not-found"}
+
+
+live: dict = {"cpu": 0, "mem": 0, "rx": 0, "tx": 0}
+backends: dict = {}
+
+
+def op_overview(_):
+    m = collect.meminfo()
+    st = os.statvfs("/")
+    c = []
+    with contextlib.suppress(AgentError):
+        c = cert_info(read(cert_paths()[0]))[:1]
+    return {"live": live, "advice": len([x for x in advisor.get("list", []) if x["level"] > 1]), "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
+            "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
+            "kernel": os.uname().release, "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
+            "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
+
+
+def failed_units() -> list[str]:
+    return [l.split()[0] for l in run("systemctl", "list-units", "--failed", "--no-legend", "--plain", "--no-pager")[1].splitlines() if l.strip() and "." in l.split()[0]]
+
+
+def stub() -> dict:
+    with contextlib.suppress(Exception):
+        s = socket.create_connection(("127.0.0.1", 8080), 2)
+        s.sendall(b"GET /basic_status HTTP/1.0\r\n\r\n")
+        b = b""
+        while True:
+            x = s.recv(4096)
+            if not x:
+                break
+            b += x
+        s.close()
+        n = [int(x) for x in re.findall(rb"\d+", b.split(b"\r\n\r\n", 1)[1])]
+        return {"active": n[0], "reading": n[4], "writing": n[5], "waiting": n[6]}
+    return {}
+
+
+def need_reboot() -> bool:
+    k = [l for l in run("rpm", "-q", "--last", "kernel-core", timeout=20)[1].splitlines() if l.startswith("kernel-core-")]
+    return bool(k) and os.uname().release not in k[0]
+
+
+def op_system(_):
+    _, ps = run("ps", "-eo", "pid,user:20,pcpu,pmem,rss,etimes,comm,args", "--sort=-pcpu", "--no-headers")
+    procs = []
+    for l in ps.splitlines():
+        f = l.split(None, 7)
+        if len(f) >= 7 and f[6] != "ps":
+            procs.append({"pid": int(f[0]), "user": f[1], "cpu": float(f[2]), "mem": float(f[3]), "rss": int(f[4]) * 1024, "time": int(f[5]), "name": f[6], "cmd": (f[7] if len(f) > 7 else f[6])[:300]})
+    top = procs[:12] + [p for p in sorted(procs, key=lambda p: -p["rss"])[:12] if p not in procs[:12]]
+    disks = []
+    for l in run("df", "-PT", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay", "-x", "efivarfs", "-B1")[1].splitlines()[1:]:
+        f = l.split()
+        if len(f) >= 7:
+            disks.append({"dev": f[0], "type": f[1], "total": int(f[2]), "used": int(f[3]), "free": int(f[4]), "at": f[6]})
+    tz = run("timedatectl", "show")[1]
+    t = dict(l.split("=", 1) for l in tz.splitlines() if "=" in l)
+    return {"procs": top, "disks": disks, "history": COL.q("SELECT t/600*600 t, AVG(cpu) cpu, AVG(mem) mem, AVG(rx) rx, AVG(tx) tx FROM sys WHERE t>? GROUP BY 1 ORDER BY 1", int(time.time()) - 86400),
+            "time": {"zone": t.get("Timezone", ""), "ntp": t.get("NTP") == "yes", "synced": t.get("NTPSynchronized") == "yes", "now": int(time.time())}, "hostname": read("/etc/hostname").strip() or socket.gethostname(),
+            "secureboot": "enabled" in run("mokutil", "--sb-state")[1], "selinux": op_selinux({}), "timers": timers(), "sysctl": read(SYSCTL)}
+
+
+def timers() -> list[dict]:
+    out = []
+    for l in run("systemctl", "list-timers", "--all", "--no-legend", "--plain", "--no-pager")[1].splitlines():
+        m = re.search(r"(\S+\.timer)\s+(\S+)", l)
+        if m:
+            out.append(unit_info(m.group(1)) | {"runs": m.group(2)})
+    return out
+
+
+def op_services(_):
+    en = {}
+    for l in run("systemctl", "list-unit-files", "--type=service", "--no-legend", "--plain", "--no-pager")[1].splitlines():
+        f = l.split()
+        if len(f) > 1 and "@." not in f[0]:
+            en[f[0]] = f[1]
+    out = []
+    for l in run("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--plain", "--no-pager")[1].splitlines():
+        f = l.split(None, 4)
+        if len(f) >= 4 and f[1] != "not-found" and f[0].endswith(".service"):
+            out.append({"name": f[0][:-8], "state": f[2], "sub": f[3], "about": f[4] if len(f) > 4 else "", "enabled": en.pop(f[0], "")})
+    out += [{"name": n[:-8], "state": "inactive", "sub": "dead", "about": "", "enabled": e} for n, e in en.items() if e in ("enabled", "disabled")]
+    return {"services": sorted(out, key=lambda s: s["name"])}
+
+
+def op_service(a):
+    n, act = str(a["name"]), a["action"]
+    need(re.fullmatch(r"[\w@.:-]{1,100}", n) and not n.startswith("-"), "wrong name of a service")
+    need(act in ("start", "stop", "restart", "reload", "enable", "disable"), "unknown action")
+    need(not (act in ("stop", "disable") and n in ("sslproxyadmin-agent", "sslproxyadmin-web", "sshd", "NetworkManager", "dbus-broker", "systemd-logind")), "switching this service off would cut you off from the server")
+    if n == "nginx" and act in ("restart", "start", "reload"):
+        code, out = run("nginx", "-t")
+        need(not code, out.strip()[-800:])
+    if n.startswith("sslproxyadmin-"):
+        run("systemd-run", "--collect", "--on-active=1", "systemctl", act, n, ok=True)
+    else:
+        run("systemctl", act, n + ".service" if "." not in n else n, timeout=120, ok=True)
+    return unit_info(n + ".service")
+
+
+def op_selinux(a):
+    if a.get("mode"):
+        need(a["mode"] in ("enforcing", "permissive"), "unknown mode")
+        run("setenforce", "1" if a["mode"] == "enforcing" else "0", ok=True)
+        t = read("/etc/selinux/config")
+        write("/etc/selinux/config", re.sub(r"(?m)^SELINUX=.*", "SELINUX=" + a["mode"], t))
+    o = {"mode": run("getenforce")[1].strip().lower()}
+    if a.get("full"):
+        seen: dict = {}
+        for l in run("ausearch", "-m", "AVC,USER_AVC", "-ts", "week-ago", timeout=60)[1].splitlines():
+            m = re.search(r"audit\((\d+)\..*denied\s+\{ (.*?) \}.*?comm=\"(.*?)\".*?scontext=\S+?:\S+?:(\S+?):.*?tcontext=\S+?:\S+?:(\S+?):.*?tclass=(\S+)", l)
+            if m:
+                k = m.groups()[1:]
+                x = seen.setdefault(k, {"what": k[0], "comm": k[1], "from": k[2], "to": k[3], "class": k[4], "n": 0, "last": 0})
+                x["n"], x["last"] = x["n"] + 1, max(x["last"], int(m.group(1)))
+        o["denied"] = sorted(seen.values(), key=lambda x: -x["last"])[:50]
+        o["bools"] = [{"name": m.group(1), "on": m.group(2) == "on"} for m in re.finditer(r"^(httpd_\w+) --> (on|off)", run("getsebool", "-a")[1], re.M)]
+    return o
+
+
+def op_sebool(a):
+    need(re.fullmatch(r"httpd_\w{2,60}", str(a["name"])), "wrong name")
+    run("setsebool", "-P", a["name"], "1" if a["on"] else "0", timeout=180, ok=True)
+    return {"ok": True}
+
+
+def op_machine(a):
+    """Name, time zone, time synchronization, kernel settings."""
+    if "hostname" in a:
+        need(re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,62}[a-z0-9])?", str(a["hostname"])), "the name has letters, digits and dashes")
+        run("hostnamectl", "set-hostname", a["hostname"], ok=True)
+    if "zone" in a:
+        need(re.fullmatch(r"[A-Za-z0-9_+/-]{1,64}", str(a["zone"])) and os.path.exists("/usr/share/zoneinfo/" + a["zone"]), "unknown time zone")
+        run("timedatectl", "set-timezone", a["zone"], ok=True)
+    if "ntp" in a:
+        run("timedatectl", "set-ntp", "true" if a["ntp"] else "false", ok=True)
+    if "sysctl" in a:
+        old, t = read(SYSCTL), str(a["sysctl"]).replace("\r", "").rstrip("\n") + "\n"
+        need(all(re.fullmatch(r"\s*([#;].*|-?[\w./*-]+\s*=\s*[^\0]*)?", l) for l in t.splitlines()), "each line is a name = value")
+        write(SYSCTL, t, 0o644)
+        code, out = run("sysctl", "-p", SYSCTL)
+        if code:
+            write(SYSCTL, old, 0o644)
+            run("sysctl", "-p", SYSCTL)
+            raise AgentError(out.strip()[-600:])
+        remember({SYSCTL: old}, {SYSCTL: t}, a.get("user", ""), "sysctl", "system")
+    return {"ok": True}
+
+
+def op_zones(_):
+    return {"zones": [l for l in run("timedatectl", "list-timezones", "--no-pager")[1].splitlines() if l]}
+
+
+def op_power(a):
+    need(a["action"] in ("reboot", "poweroff"), "unknown action")
+    run("systemd-run", "--collect", "--on-active=2", "systemctl", a["action"], ok=True)
+    return {"ok": True}
+
+
+def op_root_password(a):
+    p = str(a["password"])
+    need(len(p) >= 12 and not re.search(r"[\n\r\0:]", p), "the password needs at least 12 characters and no colon")
+    run("chpasswd", stdin=f"root:{p}\n", ok=True)
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------- SSH
+
+SSH_OPTS = {"PasswordAuthentication": ("yes", "no"), "PermitRootLogin": ("prohibit-password", "yes", "no"), "AllowTcpForwarding": ("yes", "no"), "X11Forwarding": ("yes", "no"), "AllowAgentForwarding": ("yes", "no")}
+
+
+def keys() -> list[dict]:
+    out = []
+    for l in read(KEYS).splitlines():
+        m = re.search(r"(?:^|\s)((?:ssh|ecdsa|sk)-\S+|sk-\S+) ([A-Za-z0-9+/=]+)\s*(.*)$", l)
+        if m and not l.lstrip().startswith("#"):
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(m.group(2) + "==")).digest()).decode().rstrip("=")
+            out.append({"type": m.group(1), "fp": fp, "name": m.group(3), "options": l[:m.start(1)].strip()})
+    return out
+
+
+def op_ssh(_):
+    t = read(SSHD)
+    eff = dict(l.split(" ", 1) for l in run("sshd", "-T")[1].splitlines() if " " in l)
+    o = {k: (eff.get(k.lower()) or "").replace("without-password", "prohibit-password") for k in SSH_OPTS}
+    last = []
+    for l in run("last", "-n", "12", "-w", "-F")[1].splitlines():
+        m = re.match(r"(\S+)\s+(pts/\S+|tty\S+)\s+(\S+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})(.*)", l)
+        if m:
+            last.append({"user": m.group(1), "from": m.group(3) if "/" in m.group(2) else "console", "at": m.group(4), "rest": m.group(5).strip(" -")[:60]})
+    return {"options": o, "port": eff.get("port", "22"), "keys": keys(), "last": last, "file": t, "host": [l.split()[:2] + [l.rsplit("(", 1)[-1].rstrip(")")] for p in sorted(glob.glob("/etc/ssh/ssh_host_*.pub")) for l in [run("ssh-keygen", "-lf", p)[1].strip()]]}
+
+
+def op_ssh_set(a):
+    old, t = read(SSHD), read(SSHD)
+    for k, v in (a.get("options") or {}).items():
+        need(k in SSH_OPTS and v in SSH_OPTS[k], "unknown setting of SSH")
+        t, n = re.subn(rf"(?mi)^\s*{k}\s.*$", f"{k} {v}", t)
+        if not n:
+            t = t.rstrip("\n") + f"\n{k} {v}\n"
+    need(keys() or not re.search(r"(?mi)^PasswordAuthentication no", t), "add a key first, otherwise nobody could sign in")
+    write(SSHD, t.lstrip("\n"), 0o600)
+    code, out = run("sshd", "-t")
+    if not code:
+        code, out = run("systemctl", "reload", "sshd")
+    if code:
+        write(SSHD, old, 0o600)
+        run("systemctl", "reload", "sshd")
+        raise AgentError(out.strip()[-600:])
+    remember({SSHD: old}, {SSHD: t}, a.get("user", ""), "SSH", "system")
+    return {"ok": True}
+
+
+def op_ssh_key(a):
+    t = read(KEYS)
+    os.makedirs(os.path.dirname(KEYS), mode=0o700, exist_ok=True)
+    if a.get("add"):
+        k = re.sub(r"\s+", " ", str(a["add"])).strip()
+        need(re.fullmatch(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-[\w@.-]+) [A-Za-z0-9+/=]{60,2000}( [^\x00-\x1f]{0,200})?", k), "this is not a public key, it starts with ssh-ed25519 or ssh-rsa")
+        code, out = run("ssh-keygen", "-lf", "-", stdin=k + "\n")
+        need(not code, "this public key is damaged")
+        need(k.split()[1] not in t, "this key is already there")
+        write(KEYS, (t.rstrip("\n") + "\n" if t.strip() else "") + k + "\n", 0o600)
+    else:
+        l = keys()
+        need(any(x["fp"] == a["remove"] for x in l), "this key is not there any more")
+        need(len(l) > 1, "the last key cannot be removed, nobody could sign in")
+        out = []
+        for x in t.splitlines():
+            m = re.search(r"(?:ssh|ecdsa|sk)-\S+ ([A-Za-z0-9+/=]+)", x)
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(m.group(1) + "==")).digest()).decode().rstrip("=") if m else ""
+            if fp != a["remove"]:
+                out.append(x)
+        write(KEYS, "\n".join(out) + "\n", 0o600)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------- network
+
+def op_network(_):
+    links = []
+    for d in json.loads(run("ip", "-j", "-s", "addr")[1] or "[]"):
+        if d.get("ifname") == "lo":
+            continue
+        s = d.get("stats64") or {}
+        links.append({"name": d["ifname"], "mac": d.get("address", ""), "state": d.get("operstate", ""), "mtu": d.get("mtu"), "addrs": [f"{x['local']}/{x['prefixlen']}" for x in d.get("addr_info", [])],
+                      "rx": s.get("rx", {}).get("bytes", 0), "tx": s.get("tx", {}).get("bytes", 0)})
+    con = {}
+    for l in run("nmcli", "-t", "-f", "NAME,DEVICE", "con", "show", "--active")[1].splitlines():
+        n, _, dev = l.rpartition(":")
+        if dev in [x["name"] for x in links]:
+            f = ("ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns", "ipv4.dns-search", "ipv6.method", "ipv6.addresses", "ipv6.gateway", "ipv6.dns")
+            v = run("nmcli", "-e", "no", "-g", ",".join(f), "con", "show", n)[1].split("\n")
+            con[dev] = {"name": n, **dict(zip(f, v))}
+    return {"links": links, "con": con, "routes": run("ip", "route")[1].splitlines() + run("ip", "-6", "route")[1].splitlines(), "dns": re.findall(r"^nameserver\s+(\S+)", read("/etc/resolv.conf"), re.M), "pending": net_state(),
+            "listen": [l.split() for l in run("ss", "-Hltunp")[1].splitlines()]}
+
+
+def net_state() -> dict:
+    s = jload(STATE + "/net.json", {})
+    return s if s.get("until", 0) > time.time() - 5 else {}
+
+
+def op_network_set(a):
+    """A changed connection is used at once and goes back after three minutes unless it is confirmed."""
+    need(not net_state(), "the previous change of the network is still waiting for a confirmation")
+    cur = op_network({})["con"].get(a["dev"])
+    need(cur, "this connection does not exist")
+    args = []
+    for v in (4, 6):
+        m = a.get(f"ipv{v}.method")
+        need(m in ("manual", "auto", "disabled"), "unknown way of setting an address")
+        ads = [x for x in re.split(r"[\s,]+", a.get(f"ipv{v}.addresses") or "") if x]
+        gw = (a.get(f"ipv{v}.gateway") or "").strip()
+        dns = [x for x in re.split(r"[\s,]+", a.get(f"ipv{v}.dns") or "") if x]
+        try:
+            need(all(ipaddress.ip_interface(x).version == v and "/" in x for x in ads), f"write IPv{v} addresses with a prefix, for example 192.168.1.10/24")
+            need(not gw or ipaddress.ip_address(gw).version == v, f"wrong IPv{v} gateway")
+            need(all(ipaddress.ip_address(x).version == v for x in dns), f"wrong IPv{v} name server")
+        except ValueError as e:
+            raise AgentError(str(e)) from None
+        need(m != "manual" or ads, f"enter an IPv{v} address")
+        args += [f"ipv{v}.method", m, f"ipv{v}.addresses", ",".join(ads) if m == "manual" else "", f"ipv{v}.gateway", gw if m == "manual" else "", f"ipv{v}.dns", ",".join(dns)]
+    sec, n = 180, cur["name"]
+    back = f"{STATE}/net.nmconnection"
+    path = next((l.rpartition(":")[2] for l in run("nmcli", "-t", "-e", "no", "-f", "NAME,FILENAME", "con", "show")[1].splitlines() if l.startswith(n + ":")), "")
+    need(path.startswith("/etc/NetworkManager/system-connections/"), "this connection is not stored in the format of NetworkManager")
+    shutil.copy2(path, back)
+    q = "'" + path.replace("'", "'\\''") + "'"
+    name = "'" + n.replace("'", "'\\''") + "'"
+    run("systemctl", "stop", "spa-net-rollback.timer")
+    run("systemd-run", "--unit=spa-net-rollback", "--collect", f"--on-active={sec}", "/bin/sh", "-c", f"cat {back} > {q}; nmcli con reload; nmcli con up {name}; rm -f {STATE}/net.json", ok=True)
+    write(STATE + "/net.json", json.dumps({"until": int(time.time()) + sec}), 0o600)
+    code, out = run("nmcli", "con", "modify", n, *args)
+    if code:
+        op_network_cancel({})
+        raise AgentError(out.strip()[-500:])
+    run("systemd-run", "--collect", "--on-active=1", "nmcli", "con", "up", n)
+    return {"pending": net_state()}
+
+
+def op_network_confirm(_):
+    need(net_state(), "the time has run out and the previous settings are back")
+    run("systemctl", "stop", "spa-net-rollback.timer")
+    os.unlink(STATE + "/net.json")
+    return {"ok": True}
+
+
+def op_network_cancel(_):
+    run("systemctl", "start", "spa-net-rollback.service")
+    run("systemctl", "stop", "spa-net-rollback.timer")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(STATE + "/net.json")
+    return {"ok": True}
+
+
+# -------------------------------------------------------- long-running jobs
+
+JOBS = STATE + "/jobs"
+JOB = {
+    "dnf-all": "dnf -y upgrade",
+    "dnf-security": "dnf -y upgrade --security",
+    "stack": f"bash {STACK}/stack.sh update",
+    "geoip": f"bash {STACK}/stack.sh geo",
+    "dh-2048": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-2048.new 2048 && mv {balance.DH}/own-2048.new {balance.DH}/own-2048.pem",
+    "dh-3072": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-3072.new 3072 && mv {balance.DH}/own-3072.new {balance.DH}/own-3072.pem",
+    "dh-4096": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-4096.new 4096 && mv {balance.DH}/own-4096.new {balance.DH}/own-4096.pem",
+}
+
+
+def op_job_start(a):
+    k = a["kind"]
+    need(k in JOB, "unknown job")
+    need(not any(j["state"] == "running" for j in op_jobs({})["jobs"]), "another job is still running")
+    os.makedirs(JOBS, mode=0o700, exist_ok=True)
+    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + k
+    write(f"{JOBS}/{jid}.json", json.dumps({"id": jid, "kind": k, "at": int(time.time()), "user": a.get("user", "")}), 0o600)
+    sh = f'exec >{JOBS}/{jid}.log 2>&1 </dev/null; {JOB[k]}; echo $? > {JOBS}/{jid}.rc'
+    run("systemd-run", f"--unit=spa-job-{jid}", "--collect", "-E", "LC_ALL=C.UTF-8", "-E", "HOME=/root", "/bin/bash", "-c", sh, ok=True)
+    for p in sorted(glob.glob(JOBS + "/*.json"))[:-40]:
+        for e in (".json", ".log", ".rc"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p[:-5] + e)
+    return {"id": jid}
+
+
+def op_jobs(_):
+    out = []
+    for p in sorted(glob.glob(JOBS + "/*.json"), reverse=True)[:20]:
+        d = jload(p, None)
+        if not d:
+            continue
+        rc = read(p[:-5] + ".rc").strip()
+        d["state"] = ("done" if rc == "0" else "failed") if rc else "running"
+        if not rc and time.time() - d["at"] > 10 and run("systemctl", "is-active", f"spa-job-{d['id']}.service")[1].strip() not in ("active", "activating"):
+            d["state"] = "done" if read(p[:-5] + ".rc").strip() == "0" else "failed"
+        out.append(d)
+    return {"jobs": out}
+
+
+def op_job_log(a):
+    need(re.fullmatch(r"[\w-]{10,60}", str(a["id"])), "wrong job")
+    p, off = f"{JOBS}/{a['id']}.log", int(a.get("off") or 0)
+    need(os.path.exists(f"{JOBS}/{a['id']}.json"), "this job is not stored any more")
+    b = b""
+    with contextlib.suppress(OSError), open(p, "rb") as f:
+        f.seek(off)
+        b = f.read(1 << 20)
+    st = next((j["state"] for j in op_jobs({})["jobs"] if j["id"] == a["id"]), "failed")
+    return {"text": re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace")), "off": off + len(b), "state": st}
+
+
+def stack_versions() -> dict:
+    g = lambda pat, t: (re.search(pat, t) or ["", ""])[1]
+    so = os.path.basename(os.path.realpath("/usr/local/modsecurity/lib/libmodsecurity.so.3"))
+    return {"nginx": g(r"nginx/([\d.]+)", run("nginx", "-v")[1]), "modsecurity": g(r"so\.([\d.]+)$", so), "crs": g(r"OWASP CRS ver\.?\s*([\d.]+)", read(model.WAF + "/crs/rules/REQUEST-901-INITIALIZATION.conf")[:400]),
+            "openssl": g(r"OpenSSL ([\d.]+\w*)", run("openssl", "version")[1])}
+
+
+upd_lock = threading.Lock()
+
+
+def look_for_updates() -> dict:
+    """Slow questions to the internet; the result is stored and shown until the next time."""
+    if not upd_lock.acquire(blocking=False):
+        return jload(STATE + "/updates.json", {})
+    try:
+        o: dict = {"at": int(time.time()), "packages": [], "stack": {}, "errors": []}
+        code, out = run("dnf", "-q", "check-update", "--refresh", timeout=300)
+        sec = set()
+        if code == 100:
+            for l in run("dnf", "-q", "updateinfo", "list", "--updates", "--security", timeout=180)[1].splitlines():
+                f = l.split()
+                if len(f) >= 3:
+                    sec.add(f[-1])
+            for l in out.split("\nObsoleting Packages")[0].splitlines():
+                f = l.split()
+                if len(f) == 3 and "." in f[0]:
+                    n, _, arch = f[0].rpartition(".")
+                    ver = f[1].split(":")[-1]
+                    o["packages"].append({"name": n, "version": f[1], "repo": f[2], "security": f"{n}-{ver}.{arch}" in sec})
+        elif code:
+            o["errors"].append("dnf: " + out.strip()[-300:])
+        have = stack_versions()
+        code, out = run("bash", STACK + "/stack.sh", "latest", timeout=120)
+        new = dict(l.split("=", 1) for l in out.splitlines() if re.fullmatch(r"\w+=[\d.]+", l))
+        if not new:
+            o["errors"].append("nginx: " + out.strip()[-300:])
+        o["stack"] = {k: {"have": have.get(k, ""), "new": new.get(k, "")} for k in ("nginx", "modsecurity", "crs")}
+        write(STATE + "/updates.json", json.dumps(o, ensure_ascii=False), 0o600)
+        return o
+    finally:
+        upd_lock.release()
+
+
+def op_updates(a):
+    o = look_for_updates() if a.get("check") else jload(STATE + "/updates.json", {})
+    c = read("/etc/dnf/automatic.conf")
+    g = lambda k: (re.search(rf"(?m)^{k}\s*=\s*(\S+)", c) or ["", ""])[1]
+    return {**o, "have": stack_versions(), "reboot": need_reboot(), "auto": {"installed": bool(c), "on": unit_info("dnf-automatic.timer")["state"] == "active", "apply": g("apply_updates") == "yes", "type": g("upgrade_type"), "reboot": g("reboot") or "never"}}
+
+
+def op_auto_updates(a):
+    need(os.path.exists("/etc/dnf/automatic.conf"), "the package dnf-automatic is not installed")
+    t = read("/etc/dnf/automatic.conf")
+    need(a["type"] in ("security", "default") and a["reboot"] in ("never", "when-needed"), "unknown setting")
+    for k, v in (("upgrade_type", a["type"]), ("apply_updates", "yes"), ("reboot", a["reboot"])):
+        t, n = re.subn(rf"(?m)^#?\s*{k}\s*=.*$", f"{k} = {v}", t, count=1)
+        need(n, f"{k} was not found in /etc/dnf/automatic.conf")
+    write("/etc/dnf/automatic.conf", t)
+    run("systemctl", "enable" if a["on"] else "disable", "--now", "dnf-automatic.timer", ok=True)
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------- WAF
+
+_rules: dict = {"key": None, "list": []}
+
+
+def op_rules(_):
+    """All rules of CRS with their number, message, level and file."""
+    d = model.WAF + "/crs/rules"
+    key = [(p, os.path.getmtime(p)) for p in sorted(glob.glob(d + "/*.conf"))]
+    if _rules["key"] != key:
+        out = []
+        for p, _ in key:
+            t = re.sub(r"(?m)^\s*#.*$", "", read(p))
+            for m in re.finditer(r'(?m)^Sec(?:Rule|Action)\b(?:.*\\\n)*.*$', t):
+                s = m.group(0)
+                i, g = re.search(r"[\"',\s]id:'?(\d+)", s), re.search(r"msg:'((?:\\'|[^'])*)'", s)
+                if i and g:
+                    pl, sv = re.search(r"paranoia-level/(\d)", s), re.search(r"severity:'?(\w+)", s)
+                    out.append({"id": int(i.group(1)), "msg": g.group(1), "pl": int(pl.group(1)) if pl else 0, "severity": sv.group(1).lower() if sv else "", "file": os.path.basename(p)[:-5], "tag": (re.search(r"tag:'attack-([\w-]+)'", s) or ["", ""])[1]})
+        _rules.update(key=key, list=out)
+    return {"rules": _rules["list"]}
+
+
+def op_waf_try(a):
+    """Sends a request to a site from this server and finds what the WAF said about it."""
+    host, path, method = str(a["host"]), str(a.get("path") or "/"), str(a.get("method") or "GET").upper()
+    need(model.NAME.fullmatch(host) and path.startswith("/") and not re.search(r"[\r\n\0]", path), "wrong request")
+    need(method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "PROPFIND"), "unknown method")
+    path = re.sub(r"[ \"<>\\^`{|}\x7f-\U0010ffff]", lambda m: "".join("%%%02X" % b for b in m.group().encode()), path)
+    body, ct = str(a.get("body") or "").encode(), str(a.get("type") or "application/x-www-form-urlencoded")
+    need(len(body) < 1 << 20 and not re.search(r"[\r\n]", ct), "wrong request")
+    mark = "SSLProxyAdmin-test-" + os.urandom(6).hex()
+    c = ssl.create_default_context()
+    c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+    addr = next((x["local"] for d in json.loads(run("ip", "-j", "-4", "addr")[1] or "[]") if d.get("ifname") != "lo" for x in d.get("addr_info", [])), "127.0.0.1")
+    start = time.time()
+    try:
+        with socket.create_connection((addr, 443), 5) as s0, c.wrap_socket(s0, server_hostname=host) as s:
+            s.settimeout(20)
+            h = f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0 {mark}\r\nAccept: */*\r\nConnection: close\r\n" + (f"Content-Type: {ct}\r\nContent-Length: {len(body)}\r\n" if body else "") + "\r\n"
+            s.sendall(h.encode() + body)
+            first = s.recv(4096).split(b"\r\n")[0].decode("latin-1")
+    except OSError as e:
+        raise AgentError(f"the site did not answer: {e}") from None
+    m = re.match(r"HTTP/\S+ (\d+)", first)
+    ev = None
+    for _ in range(12):
+        time.sleep(.4)
+        ev = COL.q("SELECT id, score, blocked, rules FROM waf WHERE t>=? AND head LIKE ? ORDER BY id DESC LIMIT 1", int(start) - 2, f"%{mark}%")
+        if ev:
+            break
+    return {"code": int(m.group(1)) if m else 0, "ms": int((time.time() - start) * 1000), "event": {**ev[0], "rules": json.loads(ev[0]["rules"])} if ev else None}
+
+
+def op_ban_config(a):
+    if "on" in a:
+        o = {"on": bool(a["on"]), "traps": bool(a.get("traps")), "fake": bool(a.get("fake")), **{k: int(a.get(k) or 0) for k in ("hits", "minutes", "hours", "missing", "limit", "bot")}}
+        need(2 <= o["hits"] <= 1000 and 1 <= o["minutes"] <= 1440 and 1 <= o["hours"] <= 8760 and all(o[k] == 0 or 5 <= o[k] <= 100000 for k in ("missing", "limit", "bot")), "a number is out of range")
+        config(ban=o)
+    return {"on": False, "hits": 10, "minutes": 10, "hours": 24, "traps": True, "fake": False, "missing": 0, "limit": 0, "bot": 0, **(config().get("ban") or {})}
+
+
+acts: dict = {}                                                  # {(ip, what): [times]} of the last minutes
+ENGINES = {"googlebot": (".googlebot.com", ".google.com"), "bingbot": (".search.msn.com",), "applebot": (".applebot.apple.com",), "seznambot": (".seznam.cz",), "yandexbot": (".yandex.ru", ".yandex.net", ".yandex.com"), "baiduspider": (".baidu.com", ".baidu.jp")}
+engines: dict = {}
+
+
+def fake_engine(ip: str, ua: str) -> bool:
+    """A robot that calls itself a search engine but its address does not belong to it. An unclear answer of DNS means no."""
+    k = next((k for k in ENGINES if k in ua.lower()), None)
+    if not k:
+        return False
+    if (ip, k) not in engines:
+        if len(engines) > 5000:
+            engines.clear()
+        try:
+            name = socket.gethostbyaddr(ip)[0].lower()
+            engines[ip, k] = not (name.endswith(ENGINES[k]) and ip in {x[4][0] for x in socket.getaddrinfo(name, None)})
+        except socket.herror as e:
+            engines[ip, k] = e.errno == 1                        # the address has no name at all
+        except OSError:
+            return False
+    return engines[ip, k]
+
+
+def behaviour(b: dict, now: int) -> list:
+    """Addresses whose behaviour reached one of the limits."""
+    out = {}
+    for ip, what, ua in COL.acts:
+        acts.setdefault((ip, what), []).append(now)
+        if what == "trap" and b["traps"]:
+            out[ip] = "opened a trap"
+        elif what == "fake" and b["fake"] and ip not in out and fake_engine(ip, ua):
+            out[ip] = "pretends to be a search engine"
+    for k in [k for k, v in acts.items() if v[-1] < now - b["minutes"] * 60]:
+        del acts[k]
+    for (ip, what), v in acts.items():
+        v[:] = [t for t in v if t >= now - b["minutes"] * 60][-100000:]
+        if what in ("missing", "limit", "bot") and b[what] and len(v) >= b[what]:
+            out.setdefault(ip, {"missing": f"{len(v)} missing pages", "limit": f"{len(v)} times over a limit", "bot": f"{len(v)} refused requests of a robot"}[what])
+    return list(out.items())
+
+
+def blocklist(changes, user: str, note: str) -> None:
+    """changes(list) edits the list of blocked addresses in place."""
+    with apply_lock:
+        l = model.block_read({model.BLOCK: read(model.BLOCK)})
+        before = json.dumps(l)
+        l = changes(l)
+        if json.dumps(l) != before:
+            r = op_apply({"changes": {model.BLOCK: model.block_write(l)}, "user": user, "note": note})
+            need(r["ok"], r.get("error", ""))
+
+
+def trusted(ip: str) -> bool:
+    g = model.geo_read({model.GEO: read(model.GEO)})
+    a = ipaddress.ip_address(ip)
+    return a.is_loopback or any(a in ipaddress.ip_network(x["net"], strict=False) for x in g["trusted"] + g["admin"])
+
+
+def auto_ban(events: list[dict]) -> None:
+    b = op_ban_config({})
+    ips = {e["ip"] for e in events if e["blocked"]}
+    if not b["on"] or not ips and not COL.acts and not acts:
+        return
+    bad = []
+    for ip in ips:
+        n = COL.q("SELECT COUNT(*) n FROM waf WHERE ip=? AND blocked=1 AND t>?", ip, int(time.time()) - b["minutes"] * 60)[0]["n"]
+        if n >= b["hits"] and not trusted(ip):
+            bad.append((ip, f"{n} attacks"))
+    bad += [(ip, why) for ip, why in behaviour(b, int(time.time())) if not trusted(ip) and ip not in {x[0] for x in bad}]
+    for ip, _ in bad:
+        for k in [k for k in acts if k[0] == ip]:
+            del acts[k]
+    if bad:
+        now = int(time.time())
+        nets = lambda l: {x["net"] for x in l}
+        add = lambda l: l + [{"net": ip, "note": n, "until": now + b["hours"] * 3600, "by": "auto", "at": now} for ip, n in bad if str(ipaddress.ip_network(ip)) not in nets(l)]
+        blocklist(add, "auto", "automatic block: " + ", ".join(ip for ip, _ in bad)[:200])
+
+
+# ----------------------------------------------------------------- backups
+
+BK = "/var/backups/sslproxyadmin"
+CONTENT = ["/etc/nginx", "/etc/sysconfig/iptables", "/etc/sysconfig/ip6tables", "/etc/ssh/sshd_config.d", SYSCTL, "/etc/GeoIP.conf", "/etc/NetworkManager/system-connections", "/etc/selinux/config", "/etc/dnf/automatic.conf", "/etc/dnf/dnf.conf",
+           "/etc/yum.repos.d", "/etc/systemd/system", "/etc/logrotate.d", "/etc/hosts", "/etc/hostname", "/etc/acme-agent", "/root/.ssh/authorized_keys", "/var/lib/sslproxyadmin/web.db", STATE + "/config.json", STATE + "/history"]
+
+
+def make_backup(path: str) -> None:
+    have = [p.lstrip("/") for p in CONTENT if os.path.exists(p)]
+    with open("/run/sslproxyadmin-agent/packages.txt", "w") as f:
+        f.write(run("rpm", "-qa")[1])
+    code, out = run("tar", "-czf", path, "-C", "/", "--warning=no-file-changed", "--exclude=etc/nginx/modules", *have, "run/sslproxyadmin-agent/packages.txt", timeout=300)
+    need(code < 2, out.strip()[-500:])
+    os.chmod(path, 0o600)
+
+
+def op_backup_now(_):
+    os.makedirs(BK, mode=0o700, exist_ok=True)
+    p = f"{BK}/{socket.gethostname().split('.')[0]}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
+    make_backup(p)
+    keep = int(config().get("backup_keep", 14))
+    for x in sorted(glob.glob(BK + "/*.tar.gz"), key=os.path.getmtime)[:-keep]:
+        os.unlink(x)
+    return {"name": os.path.basename(p)}
+
+
+def op_backups(a):
+    if "keep" in a:
+        need(1 <= int(a["keep"]) <= 365, "keep 1 to 365 backups")
+        config(backup_keep=int(a["keep"]), backup_daily=bool(a["daily"]))
+    c = config()
+    return {"folder": BK, "keep": c.get("backup_keep", 14), "daily": c.get("backup_daily", True), "list": [{"name": os.path.basename(p), "size": os.path.getsize(p), "at": int(os.path.getmtime(p))} for p in sorted(glob.glob(BK + "/*.tar.gz"), key=os.path.getmtime, reverse=True)]}
+
+
+def _bk(name) -> str:
+    need(re.fullmatch(r"[\w.-]+\.tar\.gz", str(name)) and os.path.isfile(f"{BK}/{name}"), "this backup does not exist")
+    return f"{BK}/{name}"
+
+
+def op_backup_delete(a):
+    os.unlink(_bk(a["name"]))
+    return {"ok": True}
+
+
+ENC = ("-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-md", "sha256")
+
+
+def op_backup_get(a):
+    """The file locked with a password, it contains private keys."""
+    need(len(str(a.get("password") or "")) >= 10, "the password needs at least 10 characters")
+    p = _bk(a["name"])
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(SOCK)) as d:
+        write(d + "/pw", str(a["password"]), 0o600)
+        run("openssl", "enc", *ENC, "-salt", "-in", p, "-out", d + "/out", "-pass", f"file:{d}/pw", timeout=120, ok=True)
+        with open(d + "/out", "rb") as f:
+            return {"data": base64.b64encode(f.read()).decode()}
+
+
+def op_backup_restore(a):
+    """Puts back /etc/nginx from a backup on this server or from an uploaded locked file. Other files are only listed."""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(SOCK)) as d:
+        if a.get("data"):
+            with open(d + "/in", "wb") as f:
+                f.write(base64.b64decode(a["data"]))
+            write(d + "/pw", str(a.get("password") or ""), 0o600)
+            code, _ = run("openssl", "enc", "-d", *ENC, "-in", d + "/in", "-out", d + "/b.tar.gz", "-pass", f"file:{d}/pw", timeout=120)
+            need(not code, "the password is wrong or this is not a backup")
+            src = d + "/b.tar.gz"
+        else:
+            src = _bk(a["name"])
+        code, lst = run("tar", "-tzf", src)
+        need(not code and "etc/nginx/nginx.conf" in lst.splitlines(), "this is not a backup of this application")
+        need(not any(l.startswith("/") or ".." in l.split("/") for l in lst.splitlines()), "the backup is damaged")
+        os.mkdir(d + "/x")
+        run("tar", "-xzf", src, "-C", d + "/x", "--no-same-owner", "--exclude=etc/nginx/modules", "etc/nginx", timeout=120, ok=True)
+        new = {}
+        for p in glob.glob(d + "/x/etc/nginx/**/*", recursive=True):
+            r = p[len(d) + 2:]
+            if EDITABLE.fullmatch(r) and os.path.isfile(p) and not os.path.islink(p):
+                new[r] = read(p)
+        cur = nginx_files()
+        res = op_apply({"changes": {**{p: None for p in cur if p not in new}, **new}, "dry": a.get("dry"), "user": a.get("user"), "note": "restored from a backup"})
+        return {**res, "others": sorted({"/" + "/".join(l.split("/")[:3]) for l in lst.splitlines() if not l.startswith(("etc/nginx", "run/"))})[:60]}
+
+
+# ------------------------------------------------------------- application
+
+def op_update(a):
+    data, sig = base64.b64decode(a["data"]), base64.b64decode(a["signature"])
+    release.stage(a["version"], data, sig)
+    return {"ok": True}
+
+
+def op_update_status(_):
+    return release.status()
+
+
+def op_ping(_):
+    return {"version": __version__}
+
+
+def probe(url: str) -> dict:
+    u = urlsplit(url)
+    port, t = u.port or (443 if u.scheme == "https" else 80), time.time()                     # tcp:// always has a port
+    try:
+        s = socket.create_connection((u.hostname, port), 4)
+        if u.scheme == "https":
+            c = ssl.create_default_context()
+            c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+            s = c.wrap_socket(s)
+        s.close()
+        return {"ok": True, "ms": int((time.time() - t) * 1000), "at": int(time.time())}
+    except OSError as e:
+        return {"ok": False, "error": (e.strerror or str(e) or "no answer")[:200], "at": int(time.time())}
+
+
+def op_probe(a):
+    u = str(a["url"])
+    return probe("tcp://" + balance.server_addr(u[6:]) if u.startswith("tcp://") else model._target(u))
+
+
+# --------------------------------------- reputation, signatures, DH parameters
+
+def op_shield_info(_):
+    """What the configuration can use on this server, and the state of downloaded lists."""
+    c = config()
+    if not c.get("secret"):
+        c = config(secret=os.urandom(32).hex())
+    st = c.get("feeds", {})
+    return {"secret": c["secret"], "geo_module": os.path.exists("/usr/lib64/nginx/modules/ngx_stream_geoip2_module.so"), "feeds": {k: {**{x: v[x] for x in ("name", "about")}, **st.get(k, {})} for k, v in shield.FEEDS.items()}, "et": c.get("et", {}),
+            "guard": run("systemctl", "is-active", "sslproxyadmin-guard")[1].strip() == "active"}
+
+
+def download(url: str, limit=40 << 20) -> str:
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"SSLProxyAdmin/{__version__}"}), timeout=60) as r:
+        b = r.read(limit + 1)
+    need(len(b) <= limit, "the file is too large")
+    return b.decode("utf-8", "replace")
+
+
+def networks(text: str) -> list[str]:
+    """Public networks from a list; own and too large ones are left out."""
+    g = model.geo_read({model.GEO: read(model.GEO)})
+    own = [ipaddress.ip_network(x["net"], strict=False) for x in g["trusted"] + g["admin"]]
+    four, six = [], []
+    for l in text.splitlines():
+        m = re.match(r"\s*([0-9a-fA-F.:]{3,45}(?:/\d{1,3})?)\b", l)
+        try:
+            n = ipaddress.ip_network(m.group(1), strict=False) if m else None
+        except ValueError:
+            continue
+        if n and n.is_global and n.prefixlen >= (8 if n.version == 4 else 19) and not any(o.version == n.version and o.overlaps(n) for o in own):
+            (four if n.version == 4 else six).append(n)
+    return [str(n) for l in (four, six) for n in ipaddress.collapse_addresses(l)]
+
+
+ET_URL = "https://rules.emergingthreats.net/open/suricata-7.0.3/emerging-all.rules"
+
+
+def op_feeds_update(a):
+    """Downloads lists and signatures that are switched on. A failed download keeps the previous one."""
+    f = nginx_files()
+    s, ips = shield.read(f), shield.ips_read(f)
+    st, changed, now = dict(config().get("feeds", {})), False, int(time.time())
+    for k in s["feeds"]:
+        p = f"{shield.LISTS}/{k}.list"
+        try:
+            l = networks(download(shield.FEEDS[k]["url"]))
+            need(l, "the list is empty")
+            t = "".join(f"{n} 1;\n" for n in l)
+            if t != read(p):
+                write(p, t, 0o644)
+                changed = True
+            st[k] = {"at": now, "n": len(l), "error": ""}
+        except (OSError, AgentError, ValueError) as e:
+            st[k] = {**st.get(k, {}), "error": str(getattr(e, "reason", None) or e)[:200], "tried": now}
+    config(feeds=st)
+    et = dict(config().get("et", {}))
+    if ips["et"] != "off":
+        try:
+            t, n, skip = shield.convert(download(ET_URL), ips["et"])
+            need(n > 100, "the list is empty")
+            old = read(shield.ET)
+            if t != old:
+                with apply_lock:
+                    write(shield.ET, t, 0o644)
+                    ok, out = nginx_test({})
+                    for _ in range(40):                          # a rule that ModSecurity does not understand is left out
+                        m = None if ok else re.search(r"ips-et\.conf\. Line: (\d+)", out)
+                        if not m:
+                            break
+                        L = t.split("\n")
+                        i = int(m.group(1)) - 1
+                        while i and not L[i].startswith("SecRule"):
+                            i -= 1
+                        j = i + 1
+                        while j < len(L) and L[j].startswith("  "):
+                            j += 1
+                        t = "\n".join(L[:i] + L[j:])
+                        n -= 1
+                        write(shield.ET, t, 0o644)
+                        ok, out = nginx_test({})
+                    if not ok:
+                        write(shield.ET, old, 0o644)
+                        raise AgentError("nginx refused the rules: " + out[-300:])
+                    changed = True
+            et = {"at": now, "n": n, "left": skip, "error": ""}
+        except (OSError, AgentError, ValueError) as e:
+            et = {**et, "error": str(getattr(e, "reason", None) or e)[:300], "tried": now}
+        config(et=et)
+    if changed:
+        with apply_lock:
+            nginx_reload()
+    return {"feeds": st, "et": et}
+
+
+def op_dh(a):
+    """name ffdheN: a group of RFC 7919, immediately. delete: a file that nothing uses."""
+    f = nginx_files()
+    used = balance.dh_used(f)
+    os.makedirs(balance.DH, mode=0o755, exist_ok=True)
+    if a.get("delete"):
+        n = str(a["delete"])
+        need(re.fullmatch(r"[a-z0-9-]{1,40}", n) and n not in used, "these parameters are in use")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{balance.DH}/{n}.pem")
+    if a.get("name"):
+        need(a["name"] in ("ffdhe2048", "ffdhe3072", "ffdhe4096"), "wrong name of parameters")
+        _, t = run("openssl", "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:" + a["name"], ok=True)
+        write(f"{balance.DH}/{a['name']}.pem", t, 0o644)
+    out = []
+    for p in sorted(glob.glob(balance.DH + "/*.pem")):
+        n = os.path.basename(p)[:-4]
+        code, t = run("openssl", "dhparam", "-in", p, "-noout", "-text")
+        m = re.search(r"(\d+) bit|ffdhe(\d+)", t)
+        out.append({"name": n, "bits": int(m.group(1) or m.group(2)) if m else 0, "at": int(os.path.getmtime(p)), "used": used.get(n, []), "ok": not code})
+    return {"list": out}
+
+
+# ---------------------------------------------------------- advice on resources
+
+advisor: dict = {"at": 0, "list": [], "facts": {}}
+
+
+def tree_rss(name: str) -> list[int]:
+    return [int(l.split()[0]) * 1024 for l in run("ps", "-C", name, "-o", "rss=,args=")[1].splitlines() if l.split() and "master" not in l]
+
+
+def op_advice(a):
+    """Compares load of the last days with what the machine has and what is switched on. Each item: id, level 0-3, values for the text, and a setting that solves it."""
+    if not a.get("now") and time.time() - advisor["at"] < 600:
+        return advisor
+    now, f = int(time.time()), nginx_files()
+    h = COL.q("SELECT cpu, mem FROM sys WHERE t>?", now - 7 * 86400)
+    hours = len(h) / 60                                           # one sample a minute
+    p95 = lambda l: sorted(l)[int(len(l) * .95)] if l else 0
+    cpu, mem, cpus, m = p95([x["cpu"] for x in h]), p95([x["mem"] for x in h]), os.cpu_count() or 1, collect.meminfo()
+    gb = 1 << 30
+    w = tree_rss("nginx")
+    each = max(w or [0])
+    waf_sites = sum(1 for s in model.sites(f) if s["enabled"] and s["waf"] != "off")
+    o = balance.options_read(f)["values"]
+    workers = cpus if o["worker_processes"] in ("", "auto") else int(o["worker_processes"])
+    ips, sh = shield.ips_read(f), shield.read(f)
+    # a reload runs old and new processes side by side, a build of nginx needs its own memory
+    ram = (.9 * gb + .3 * gb + each * workers * 2.2 + (1.5 * gb)) if each else 4 * gb
+    st = os.statvfs("/")
+    free, total = st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
+    logs = sum(os.path.getsize(p) for p in glob.glob(collect.LOGS + "/**/*", recursive=True) if os.path.isfile(p))
+    s = COL.stats(168)["total"]
+    conn = stub().get("active", 0)
+    L: list = []
+    add = lambda i, level, **v: L.append({"id": i, "level": level, **v})
+    need_cpu = max(2, -(-int(cpu * cpus) // 60))
+    if hours > 6 and cpu > 70:
+        add("cpu", 3 if cpu > 88 else 2, have=cpus, want=max(need_cpu, cpus + 1), load=round(cpu))
+    elif cpus < 2:
+        add("cpu1", 2, have=cpus, want=2)
+    if m["MemTotal"] < ram * .93 or mem > 88:
+        add("ram", 3 if mem > 92 else 2, have=m["MemTotal"], want=max(-(-int(ram) // gb), -(-int(m["MemTotal"] * max(mem, 1) / 70) // gb)) * gb, load=round(mem))
+    if free < 3 * gb or free < total * .1:
+        add("disk", 3 if free < gb else 2, have=free, want=total + 20 * gb, logs=logs)
+    if not m.get("SwapTotal") and m["MemTotal"] < 6 * gb:
+        add("swap", 1)
+    wc = int(o["worker_connections"] or 512)
+    if conn > wc * workers * .5:
+        add("connections", 3, have=wc, want=wc * 2, set={"worker_connections": str(wc * 2)})
+    if o["worker_processes"] not in ("", "auto") and int(o["worker_processes"]) != cpus:
+        add("workers", 2, have=o["worker_processes"], want=cpus, set={"worker_processes": "auto"})
+    if o["gzip"] != "on":
+        add("gzip", 1, set={"gzip": "on", "gzip_types": "text/css application/javascript text/javascript application/json image/svg+xml", "gzip_min_length": "1024", "gzip_proxied": "any", "gzip_vary": "on"})
+    if s["total"] > 1000 and s["server"] > s["total"] * .03:
+        add("errors", 2, n=s["server"], share=round(100 * s["server"] / s["total"], 1))
+    if s["total"] > 1000 and s["limited"] > s["total"] * .03:
+        add("limits", 2, n=s["limited"], share=round(100 * s["limited"] / s["total"], 1))
+    single = [x["names"][0] for x in model.sites(f) if x["enabled"] and not x["admin"] and not any(l["target"].split("://")[-1].split("/")[0] in {p["name"] for p in balance.pools(f)} for l in x["locations"])]
+    if single:
+        add("single", 0, n=len(single))
+    calm = hours > 24 and cpu < 35 and mem < 75
+    if calm and ips["installed"] and ips["et"] == "off" and m["MemTotal"] > 3.5 * gb:
+        add("room_et", 1)
+    if calm and model.waf_global(f)["detect_pl"] < 2:
+        add("room_level", 1)
+    if hours > 72 and cpus > 2 and cpu < 12 and mem < 35 and m["MemTotal"] > ram * 1.8:
+        add("less", 0, cpu=max(2, need_cpu), ram=-(-int(ram) // gb) * gb)
+    if sh["installed"] and any(x.get("all") for x in sh["sites"].values()) and run("systemctl", "is-active", "sslproxyadmin-guard")[1].strip() != "active":
+        add("guard", 3)
+    advisor.update(at=now, list=sorted(L, key=lambda x: -x["level"]), facts={"cpu": round(cpu), "mem": round(mem), "cpus": cpus, "ram": m["MemTotal"], "want_ram": int(ram), "want_cpu": need_cpu, "workers": workers, "worker_rss": each, "waf_sites": waf_sites, "hours": round(hours),
+                   "requests": s["total"], "conn": conn, "et": config().get("et", {}).get("n", 0) if ips["et"] != "off" else 0, "nets": sum(x.get("n", 0) for k, x in config().get("feeds", {}).items() if k in sh["feeds"])})
+    return advisor
+
+
+# ------------------------------------------------------------- background
+
+def watch_logs():
+    n = 0
+    while True:
+        try:
+            ev = COL.step()
+            if ev or COL.acts or acts:
+                auto_ban(ev)
+            n += 1
+            if n % 2 == 1:
+                live.update(COL.sample())
+                if n % 20 == 1:
+                    COL.keep_sample(live)
+            if n % 20000 == 1:
+                COL.prune(int(config().get("keep_days", 30)))
+        except Exception as e:                                  # noqa: BLE001
+            print("logs:", repr(e), flush=True)
+            time.sleep(10)
+        time.sleep(2)
+
+
+feeds_at, geo_at = [0], [0]
+
+
+def watch_server():
+    last = 0.0
+    while True:
+        try:
+            f = nginx_files()
+            want = {re.match(r"https?://[^/]+", l["target"]).group() for s in model.sites(f) if s["enabled"] and not s["admin"] for l in s["locations"] if l["kind"] == "proxy"}
+            groups = {p["name"]: p for p in balance.pools(f)}
+            for u in [u for u in want if u.split("://")[1] in groups]:
+                want.discard(u)
+                want |= {u.split("://")[0] + "://" + s["addr"] for s in groups[u.split("://")[1]]["servers"] if not s["down"]}
+            want |= {"tcp://" + s["addr"] for p in groups.values() if not p["used"] for s in p["servers"] if not s["down"]}
+            want |= {"tcp://" + s["addr"] for p in balance.ports(f) if p["enabled"] and p["proto"] == "tcp" for s in [*p["servers"], *(s for r in p["routes"] for s in r["servers"])] if not s.get("down")}
+            for u in want:
+                backends[u] = probe(u)
+            for u in [u for u in backends if u not in want]:
+                backends.pop(u, None)
+            outside()
+            now = int(time.time())
+            if any(0 < x["until"] < now for x in model.block_read(f)):
+                blocklist(lambda l: [x for x in l if not 0 < x["until"] < now], "auto", "expired blocks")
+            if time.time() - last > 12 * 3600:
+                last = time.time()
+                if now - jload(STATE + "/updates.json", {}).get("at", 0) > 11 * 3600:
+                    look_for_updates()
+            if now - feeds_at[0] > 6 * 3600 or set(shield.read(f)["feeds"]) - set(config().get("feeds", {})):
+                feeds_at[0] = now
+                if shield.read(f)["feeds"] or shield.ips_read(f)["et"] != "off":
+                    op_feeds_update({})
+            p = mmdb()
+            if (not os.path.exists(p) or now - os.path.getmtime(p) > 31 * 86400) and now - geo_at[0] > 86400 and not op_geo_db({})["key"]:
+                geo_at[0] = now                                  # with a key of MaxMind geoipupdate has its own timer
+                if not run("bash", STACK + "/stack.sh", "geo", timeout=300)[0]:
+                    countries.clear()
+            op_advice({})
+            b = op_backups({})
+            if b["daily"] and time.localtime().tm_hour >= 3 and not any(time.strftime("%Y%m%d") in x["name"] for x in b["list"]):
+                op_backup_now({})
+        except Exception as e:                                  # noqa: BLE001
+            print("server:", repr(e), flush=True)
+        time.sleep(30)
+
+
+# ------------------------------------------------------------------ server
+
+OPS = {k[3:]: v for k, v in list(globals().items()) if k.startswith("op_")}
+
+
+class Handler(socketserver.StreamRequestHandler):
+    allowed: set = set()
+
+    def handle(self):
+        uid = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        if uid not in self.allowed:
+            return
+        try:
+            q = json.loads(self.rfile.readline(LIMIT))
+            op = OPS.get(q.pop("op", ""))
+            need(op, "unknown operation")
+            r = {"ok": True, "result": op(q)}
+        except (AgentError, model.ModelError, model.NgxError, fw.FwError, release.ReleaseError) as e:
+            r = {"ok": False, "error": str(e)}
+        except (KeyError, TypeError, ValueError) as e:
+            import traceback
+            traceback.print_exc()
+            r = {"ok": False, "error": f"incomplete request ({e})"}
+        except Exception as e:                                  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            r = {"ok": False, "error": f"internal error of the helper: {type(e).__name__}: {e}"}
+        with contextlib.suppress(OSError):
+            self.wfile.write(json.dumps(r, ensure_ascii=False).encode() + b"\n")
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
+def call(op: str, _timeout=330, **args):
+    """Used by the web."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(_timeout)
+            s.connect(SOCK)
+            s.sendall(json.dumps({"op": op, **args}).encode() + b"\n")
+            with s.makefile("rb") as f:
+                b = f.readline()
+    except OSError as e:
+        raise AgentError(f"the helper does not answer, try again in a few seconds ({e})") from None
+    if not b:
+        raise AgentError("the helper refused the connection")
+    r = json.loads(b)
+    if not r["ok"]:
+        raise AgentError(r["error"])
+    return r["result"]
+
+
+def main():
+    global COL
+    for d in (STATE, HIST, JOBS):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    lock = open(STATE + "/lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    COL = collect.Collector(STATE + "/stats.db", country)
+    u = pwd.getpwnam(USER)
+    Handler.allowed = {0, u.pw_uid}
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(SOCK)
+    srv = Server(SOCK, Handler)
+    os.chown(SOCK, 0, u.pw_gid)
+    os.chmod(SOCK, 0o660)
+    for f in (watch_logs, watch_server):
+        threading.Thread(target=f, daemon=True).start()
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

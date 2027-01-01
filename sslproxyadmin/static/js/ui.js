@@ -1,0 +1,113 @@
+import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo } from "../vendor/preact-htm.js";
+import { ICONS } from "./icons.js";
+import { t, te, nf, dt, land } from "./i18n.js";
+import { api, set, S } from "./state.js";
+export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo };
+export const Ico = ({ n, cls = "" }) => html`<svg class=${"ico " + cls} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[n] || "" }}></svg>`;
+export const Btn = ({ kind = "", icon, children, label, cls = "", type = "button", busy, ...p }) => html`<button type=${type} class=${`btn ${kind} ${cls} ${busy ? "spin" : ""}`} title=${label} aria-label=${label} disabled=${busy || p.disabled} ...${p}>${(icon || busy) && html`<${Ico} n=${busy ? "refresh-cw" : icon}/>`}${children}</button>`;
+export const A = ({ href, kind = "", icon, children, cls = "", ...p }) => html`<a href=${href} class=${`btn ${kind} ${cls}`} ...${p}>${icon && html`<${Ico} n=${icon}/>`}${children}</a>`;
+export const Note = ({ kind = "", icon, children }) => html`<div class=${"note " + kind}><${Ico} n=${icon || (kind === "good" ? "circle-check" : kind === "bad" ? "circle-alert" : kind === "warn" ? "triangle-alert" : "info")}/><div class="grow stack-s">${children}</div></div>`;
+export const Empty = ({ children }) => html`<div class="empty">${children}</div>`;
+export const Load = () => html`<div class="load" role="status">${t("Loading")}</div>`;
+export const Head = ({ title, back, children, sub }) => html`<header class="head"><div>${back && html`<a class="crumb" href=${back[0]}><${Ico} n="chevron-left"/>${back[1]}</a>`}<h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div>${children}</header>`;
+export const Panel = ({ title, acts, children, flush, cls = "" }) => html`<section class=${"panel " + cls}>${title && html`<div class="ph"><h2>${title}</h2>${acts}</div>`}${flush ? children : html`<div class="pb">${children}</div>`}</section>`;
+export const CC = ({ c, state = "" }) => html`<span class=${"cc " + state} title=${land(c)}>${c && c !== "--" ? c : "?"}</span>`;
+let uid = 0;
+export function Field({ label, hint, children }) {
+  const [id] = useState(() => "f" + ++uid), ch = [children].flat().filter(Boolean)[0]; if (ch?.props) { ch.props.id ??= id; if (hint) ch.props["aria-describedby"] = id + "h"; }
+  return html`<div class="field"><label for=${id}>${label}</label>${children}${hint && html`<div class="hint" id=${id + "h"}>${hint}</div>`}</div>`;
+}
+export const In = ({ v, set, mono, ...p }) => html`<input class=${"in" + (mono ? " mono" : "")} value=${v ?? ""} onInput=${e => set(e.target.value)} spellcheck="false" autocomplete="off" autocapitalize="off" data-1p-ignore data-lpignore="true" ...${p}/>`;
+export const Num = ({ v, set, ...p }) => html`<input class="in" type="number" value=${v ?? ""} onInput=${e => set(e.target.value === "" ? "" : +e.target.value)} ...${p}/>`;
+export const Area = ({ v, set, mono, ...p }) => html`<textarea class=${"in" + (mono ? " mono" : "")} value=${v ?? ""} onInput=${e => set(e.target.value)} spellcheck="false" ...${p}></textarea>`;
+export const Sel = ({ v, set, opts, cls = "", ...p }) => html`<select class=${"in " + cls} value=${String(v ?? "")} onChange=${e => set(e.target.value)} ...${p}>${opts.map(o => { const [k, l] = Array.isArray(o) ? o : [o, o]; return html`<option value=${String(k)} selected=${String(k) === String(v ?? "")}>${l}</option>`; })}</select>`;
+export const Switch = ({ v, set, label, hint, ...p }) => html`<label class="sw"><input type="checkbox" role="switch" checked=${!!v} onChange=${e => { const x = e.target.checked; e.target.checked = !!v; set(x); }} ...${p}/><span>${label && html`<b>${label}</b>`}${hint && html`<span class="hint">${hint}</span>`}</span></label>`;
+export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role="group" aria-label=${label}>${opts.map(([k, l, c]) => html`<button type="button" class=${c || ""} aria-pressed=${String(v === k)} onClick=${() => set(k)} ...${p}>${l}</button>`)}</div>`;
+export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">${tabs.filter(Boolean).map(([k, l]) => html`<button type="button" role="tab" aria-selected=${String(v === k)} onClick=${() => set(k)}>${l}</button>`)}</div>`;
+export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
+export const Find = ({ v, set, ph }) => html`<div class="find"><${Ico} n="search"/><${In} v=${v} set=${set} placeholder=${ph} aria-label=${ph} type="search"/></div>`;
+export const Status = ({ s }) => html`<span class=${"st s" + (s === 444 ? "x" : String(s)[0])}>${s}</span>`;
+export const Meter = ({ p }) => html`<div class="meter" role="meter" aria-valuenow=${Math.round(p)} aria-valuemin="0" aria-valuemax="100"><i class=${p > 90 ? "bad" : p > 75 ? "warn" : ""} style=${`width:${Math.max(1, Math.min(100, p))}%`}></i></div>`;
+
+function useTrap(close) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const prev = document.activeElement, el = ref.current, f = () => [...el.querySelectorAll('button,input,select,textarea,a[href],[tabindex="0"]')].filter(x => !x.disabled && x.offsetParent);
+    (el.querySelector("[data-focus]") || f().find(x => x.matches("input,select,textarea")) || f()[0])?.focus();
+    const k = e => {
+      if (el !== [...document.querySelectorAll("[data-layer]")].pop()) return;
+      if (e.key === "Escape") { e.stopPropagation(); close(); }
+      if (e.key === "Tab") { const l = f(); if (!l.length) return; if (e.shiftKey && document.activeElement === l[0]) { e.preventDefault(); l[l.length - 1].focus(); } else if (!e.shiftKey && document.activeElement === l[l.length - 1]) { e.preventDefault(); l[0].focus(); } }
+    };
+    document.addEventListener("keydown", k); return () => { document.removeEventListener("keydown", k); prev?.focus?.(); };
+  }, []); return ref;
+}
+export function Layer({ kind = "modal", title, close, children, foot, width, cls = "" }) {
+  const ref = useTrap(close);
+  return html`<div class="veil" onMouseDown=${e => e.target === e.currentTarget && close()}><div ref=${ref} data-layer class=${kind + " " + cls} role="dialog" aria-modal="true" aria-label=${title} style=${width ? `--w:${width}px` : ""}>${title && html`<div class="oh"><h2>${title}</h2><${Btn} kind="quiet" cls="sq" icon="x" label=${t("Close")} onClick=${close}/></div>`}${title ? html`<div class="ob">${children}</div>` : children}${foot && html`<div class="of">${foot}</div>`}</div></div>`;
+}
+let push = () => { }, ask = () => { };
+export const toast = (text, act) => push({ text, act, id: ++uid });
+export const fail = e => { if (!e?.quiet) push({ text: (e?.message || String(e)) + (e?.detail ? "\n" + e.detail : ""), bad: true, id: ++uid }); };
+export function Toasts() {
+  const [l, sl] = useState([]), off = id => sl(o => o.filter(y => y.id !== id)); push = x => { sl(o => [...o.slice(-3), x]); if (!x.bad) setTimeout(() => off(x.id), x.act ? 11000 : 4200); };
+  return html`<div class="toasts" role="status" aria-live="polite">${l.map(x => html`<div key=${x.id} class=${"toast " + (x.bad ? "bad" : "")}><${Ico} n=${x.bad ? "circle-alert" : "circle-check"}/><div class="grow">${x.text}</div>${x.act && html`<${Btn} cls="s" icon="undo-2" onClick=${() => { off(x.id); x.act.run(); }}>${x.act.label}</${Btn}>`}<${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${() => off(x.id)}/></div>`)}</div>`;
+}
+const dialog = o => new Promise(r => ask({ ...o, r }));
+/** confirm({title, text, yes, danger}) resolves to true or false. */
+export const confirm = o => dialog({ kind: "ask", ...o });
+export const askPassword = () => dialog({ kind: "pw" });
+/** Shows what will change in the files. Resolves to true when it should be done. */
+export const review = (res, o = {}) => dialog({ kind: "diff", res, ...o });
+function Password({ done }) {
+  const [p, sp] = useState(""), [e, se] = useState(""), [b, sb] = useState(false), ok = async ev => { ev.preventDefault(); sb(true); try { await api("/sudo", { password: p }, true); done(true); } catch (x) { se(x.message); sb(false); } };
+  return html`<${Layer} title=${t("Enter your password again")} width=${440} close=${() => done(false)}><form class="stack" onSubmit=${ok}><p class="dim">${t("This change could open the server to others or lock you out. The password is then remembered for 15 minutes.")}</p><${Field} label=${t("Password")} hint=${e && html`<span class="bad">${e}</span>`}><input class="in" type="password" autocomplete="current-password" value=${p} onInput=${x => sp(x.target.value)}/></${Field}><div class="row end"><${Btn} onClick=${() => done(false)}>${t("Cancel")}</${Btn}><${Btn} type="submit" kind="primary" busy=${b} disabled=${!p}>${t("Continue")}</${Btn}></div></form></${Layer}>`;
+}
+export function Dialogs() {
+  const [l, sl] = useState([]); ask = o => sl(x => [...x, { ...o, id: ++uid }]); const o = l[l.length - 1]; if (!o) return null;
+  const done = v => { sl(x => x.filter(y => y !== o)); o.r(v); };
+  if (o.kind === "pw") return html`<${Password} key=${o.id} done=${done}/>`;
+  const foot = html`<span class="grow"></span><${Btn} onClick=${() => done(false)}>${t("Cancel")}</${Btn}><${Btn} kind=${o.danger ? "danger" : "primary"} data-focus onClick=${() => done(true)}>${o.yes || t("Apply")}</${Btn}>`;
+  if (o.kind === "diff") return html`<${Layer} key=${o.id} title=${o.title || t("Check the change")} width=${980} close=${() => done(false)} foot=${foot}><p class="dim">${o.text || t("nginx has already tried this on a copy and accepts it. The sites keep running while it is loaded.")}</p>${o.extra}<${Changes} l=${o.res.changed}/></${Layer}>`;
+  return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><p class="dim">${o.text}</p></${Layer}>`;
+}
+export const Diff = ({ text }) => html`<div class="diff" tabindex="0">${(text || "").split("\n").slice(2).map(l => html`<div class=${l[0] === "+" ? "a" : l[0] === "-" ? "d" : l[0] === "@" ? "h" : ""}>${l || " "}</div>`)}</div>`;
+export const Changes = ({ l }) => l.map(x => html`<div class="stack-s" key=${x.path}><div class="row"><b class="mono any">${x.path}</b>${x.state !== "changed" && html`<span class=${"tag " + (x.state === "new" ? "good" : "bad")}>${x.state === "new" ? t("new file") : t("deleted file")}</span>`}</div><${Diff} text=${x.diff}/></div>`);
+/** Saves a change of nginx: tries it, shows the differences, applies it and offers to take it back. Resolves to the result or null. */
+export async function save(path, body, { quick, done, title, danger, yes, text, extra } = {}) {
+  if (!quick) { const r = await api(path, { ...body, dry: true }); if (!r.changed.length) { toast(t("Nothing has changed")); return r; } if (!await review(r, { title, danger, yes, text, extra: extra?.(r) })) return null; }
+  const r = await api(path, body), id = r.id;
+  toast(done || t("Saved and running"), id && S.me?.role === "admin" ? { label: t("Undo"), run: async () => { try { await api("/history/back", { id, mode: "undo" }); toast(t("The change was taken back")); dispatchEvent(new Event("spa-reload")); } catch (e) { fail(e); } } } : null);
+  return r;
+}
+export function useApi(fn, deps = [], every) {
+  const [s, ss] = useState({ data: null, error: null, loading: true }), run = useRef(0);
+  const load = quiet => { const k = ++run.current; quiet !== true && ss(o => ({ ...o, loading: true })); return Promise.resolve().then(fn).then(data => k === run.current && ss({ data, error: null, loading: false }), error => k === run.current && ss(o => ({ data: quiet === true ? o.data : null, error, loading: false }))); };
+  useEffect(() => { load(); const f = () => load(true); addEventListener("spa-reload", f); const i = every && setInterval(() => !document.hidden && load(true), every); return () => { removeEventListener("spa-reload", f); clearInterval(i); run.current++; }; }, deps);
+  return { ...s, reload: load };
+}
+export const State = ({ s, children }) => s.data ? children(s.data) : s.error ? html`<${Note} kind="bad"><p>${s.error.message}</p><div><${Btn} cls="s" icon="refresh-cw" onClick=${s.reload}>${t("Try again")}</${Btn}></div></${Note}>` : html`<${Load}/>`;
+export function Code({ v, set, readonly, label }) {
+  const n = (v || "").split("\n").length;
+  return html`<div class="code"><pre aria-hidden="true">${Array.from({ length: n }, (_, i) => i + 1).join("\n")}</pre><textarea aria-label=${label || t("Text of the file")} rows=${n} readonly=${readonly} spellcheck="false" autocapitalize="off" value=${v} onInput=${e => set(e.target.value)} onKeyDown=${e => { if (e.key === "Tab" && !e.shiftKey && !e.altKey && !readonly) { e.preventDefault(); const a = e.target; a.setRangeText("    ", a.selectionStart, a.selectionEnd, "end"); set(a.value); } }}></textarea></div>`;
+}
+export const copy = async s => { try { await navigator.clipboard.writeText(s); toast(t("Copied")); } catch { fail(new Error(t("The browser did not allow copying"))); } };
+export function saveFile(name, data, type = "application/octet-stream") { const a = document.createElement("a"), u = URL.createObjectURL(new Blob([data], { type })); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+export const pickFile = accept => new Promise(r => { const i = document.createElement("input"); i.type = "file"; i.accept = accept; i.onchange = () => r(i.files[0]); i.click(); });
+/** Runs an action once at a time and shows its error. */
+export function useBusy() { const [b, sb] = useState(""); return [b, (k, f) => async () => { if (b) return; sb(k || "x"); try { await f(); } catch (e) { fail(e); } sb(""); }]; }
+
+/** Requests over time: passed below, refused above. */
+export function Chart({ d, height = 190 }) {
+  const ref = useRef(), [w, sw] = useState(900), [at, sa] = useState(null);
+  useLayoutEffect(() => { const o = new ResizeObserver(() => ref.current && sw(ref.current.clientWidth)); o.observe(ref.current); return () => o.disconnect(); }, []);
+  const n = Math.max(2, Math.floor((d.now - d.since) / d.step) + 1), by = Object.fromEntries(d.series.map(x => [x.t, x])), pts = Array.from({ length: n }, (_, i) => { const x = by[d.since + i * d.step], stop = x ? x.geo + x.limited + x.waf + x.bots + x.other : 0; return { t: d.since + i * d.step, stop, pass: x ? x.total - stop : 0 }; });
+  const max = Math.max(4, ...pts.map(p => p.pass + p.stop)), L = 46, B = 24, H = height, pw = w - L, bw = pw / n, y = v => (H - B) * (1 - v / max), ticks = [0, .5, 1].map(k => Math.round(max * k));
+  const lab = s => d.step >= 86400 ? dt(s, { day: "numeric", month: "numeric" }) : d.now - d.since > 90000 ? dt(s, { weekday: "short", hour: "2-digit", minute: "2-digit" }) : dt(s, { hour: "2-digit", minute: "2-digit" }), every = Math.ceil(n / Math.max(2, Math.floor(pw / 110)));
+  return html`<div class="chart" ref=${ref} onMouseLeave=${() => sa(null)}><svg height=${H} viewBox=${`0 0 ${w} ${H}`} role="img" aria-label=${t("Requests over time")} onMouseMove=${e => { const r = ref.current.getBoundingClientRect(), i = Math.floor((e.clientX - r.left - L) / bw); sa(i >= 0 && i < n ? i : null); }}>
+    ${ticks.map(v => html`<line class="gl" x1=${L} x2=${w} y1=${y(v)} y2=${y(v)}/><text x=${L - 8} y=${y(v) + 4} text-anchor="end">${nf(v, { notation: "compact" })}</text>`)}
+    ${pts.map((p, i) => html`${p.pass > 0 && html`<rect class="a-pass" x=${L + i * bw + bw * .12} width=${Math.max(1, bw * .76)} y=${y(p.pass)} height=${Math.max(1, y(0) - y(p.pass))} rx=${Math.min(3, bw * .2)}/>`}${p.stop > 0 && html`<rect class="a-stop" x=${L + i * bw + bw * .12} width=${Math.max(1, bw * .76)} y=${y(p.pass + p.stop) - (p.pass ? 2 : 0)} height=${Math.max(1.5, y(p.pass) - y(p.pass + p.stop))} rx=${Math.min(3, bw * .2)}/>`}${i % every === 0 && html`<text x=${L + i * bw + bw / 2} y=${H - 5} text-anchor=${i ? "middle" : "start"}>${lab(p.t)}</text>`}`)}
+    ${at !== null && html`<line class="hv" x1=${L + at * bw + bw / 2} x2=${L + at * bw + bw / 2} y1="0" y2=${H - B}/>`}</svg>
+    ${at !== null && html`<div class="tip" style=${`top:0;${at > n / 2 ? `right:${w - L - at * bw + 8}px` : `left:${L + (at + 1) * bw + 8}px`}`}><div class="faint">${dt(pts[at].t)}</div><div><span class="dot good"></span> ${t("passed")} <b class="num">${nf(pts[at].pass)}</b></div><div><span class="dot bad"></span> ${t("refused")} <b class="num">${nf(pts[at].stop)}</b></div></div>`}</div>`;
+}
+export const Bars = ({ l, pick, name, max }) => { const m = max || Math.max(1, ...l.map(x => x.n)); return l.length ? html`<div class="bars">${l.map(x => { const Tg = pick ? "button" : "div"; return html`<${Tg} class="bar" key=${x.k} onClick=${pick && (() => pick(x))} style=${`--w:${100 * (x.n - (x.bad || 0)) / m}%;--b:${100 * (x.bad || 0) / m}%`}><span class="cut">${name ? name(x) : x.k}</span><span class="num b">${nf(x.n)}</span><i></i></${Tg}>`; })}</div>` : html`<${Empty}>${t("No data yet.")}</${Empty}>`; };

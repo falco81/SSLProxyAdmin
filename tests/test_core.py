@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Checks of the configuration model. They need no nginx and change nothing on the machine."""
+import glob
+import os
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
+sys.dont_write_bytecode = True
+from sslproxyadmin import balance, collect, fw, guard, model, ngx, shield  # noqa: E402
+
+
+def fixture():
+    d = os.path.join(ROOT, "tests/nginx")
+    out = {}
+    for p in glob.glob(d + "/**/*.conf", recursive=True):
+        with open(p, encoding="utf-8") as f:
+            out["/etc/nginx" + p[len(d):]] = f.read()
+    return out
+
+
+def refuses(fn, *a):
+    try:
+        fn(*a)
+    except (model.ModelError, ngx.NgxError, fw.FwError):
+        return True
+    return False
+
+
+def use(f, ch):
+    return {k: v for k, v in {**f, **ch}.items() if v is not None}
+
+
+def test_parser():
+    for p, t in fixture().items():
+        if "/waf/" not in p:
+            assert ngx.dump(ngx.parse(t)) == t, p
+    r = ngx.parse('a b; # note\nc "x y" {\n  d; # end\n}\n')
+    r.block[1].add("e", "1 2")
+    assert 'e "1 2";' in ngx.dump(r) and "# note" in ngx.dump(r) and "# end" in ngx.dump(r)
+    assert refuses(ngx.parse, "a {") and refuses(ngx.parse, "a }")
+
+
+def test_sites():
+    f = fixture()
+    for s in model.sites(f):
+        ch, _ = model.site_save(f, s["id"], s)
+        assert set(ch) <= {model.DEFAULT, model.GEO}, (s["id"], list(ch))   # an unchanged site keeps its files
+    new = {"names": ["app.example.com"], "locations": [{"path": "/", "kind": "proxy", "target": "https://192.0.2.5"}], "geo": {"mode": "allow", "countries": ["DE"]}}
+    ch, sid = model.site_save(f, None, new)
+    g = use(f, ch)
+    s = next(s for s in model.sites(g) if s["id"] == sid)
+    assert s["geo"] == {"mode": "allow", "countries": ["DE"]} and "app.example.com" in g[model.DEFAULT]
+    g = use(g, model.site_delete(g, sid))
+    assert "app.example.com" not in g[model.DEFAULT] and not any(s["id"] == sid for s in model.sites(g))
+    for bad in ("https://x;}", "file:///etc/passwd", "https://u:p@x", "https://x\n}"):
+        assert refuses(model.site_save, f, None, {**new, "locations": [{"path": "/", "kind": "proxy", "target": bad}]}), bad
+    for bad in ("/a b", "/a;", "/{", "x"):
+        assert refuses(model.site_save, f, None, {**new, "locations": [{"path": bad, "kind": "return", "code": "404"}]}), bad
+
+
+def test_geo_and_blocks():
+    g = {"db": "/a.mmdb", "trusted": [{"net": "10.0.0.0/8", "note": "office"}], "admin": [{"net": "10.1.0.0/16", "note": ""}], "mode": "block", "countries": ["CN", "RU"], "sites": {"a.example.com": {"mode": "off", "countries": []}, "b.example.com": {"mode": "allow", "countries": ["CZ"]}}}
+    r = model.geo_read({model.GEO: model.geo_write(g)})
+    assert r["mode"] == "block" and r["countries"] == ["CN", "RU"] and r["sites"] == g["sites"] and {"net": "10.0.0.0/8", "note": "office"} in r["trusted"]
+    l = model.block_read({model.BLOCK: model.block_write([{"net": "192.0.2.1", "note": 'x "y" }', "until": 5, "by": "me", "at": 1}])})
+    assert l == [{"net": "192.0.2.1/32", "note": 'x "y" }', "until": 5, "by": "me", "at": 1}]
+    assert refuses(model.block_write, [{"net": "0.0.0.0/0"}])
+
+
+def test_waf():
+    f = fixture()
+    w = model.waf_site(f, "files")
+    w["exceptions"] = [{"rule": 942100, "path": "/a", "target": "ARGS:q"}, {"rule": 941100}]
+    g = use(f, model.waf_site_write(f, "files", w))
+    r = model.waf_site(g, "files")["exceptions"]
+    assert [(e["rule"], e["path"], e["target"]) for e in r] == [(942100, "/a", "ARGS:q"), (941100, "", "")]
+    for bad in ({"rule": 949110}, {"rule": "1; x"}, {"rule": 942100, "path": '/a"'}, {"rule": 942100, "target": "ARGS:a'b"}):
+        assert refuses(model.waf_site_write, f, "files", {**w, "exceptions": [bad]}), bad
+    w["exceptions"] = []
+    assert model.waf_site_write(g, "files", w)[model.WAF + "/before-files.conf"] == f[model.WAF + "/before-files.conf"]
+
+
+def test_pools_and_ports():
+    f = fixture()
+    sv = [{"addr": "192.0.2.1:443", "weight": 2}, {"addr": "[2001:db8::1]:443", "max_fails": 2, "fail_timeout": "20s"}]
+    f = use(f, balance.pool_save(f, None, {"name": "farm", "servers": sv, "method": "least_conn", "sticky": "srv", "keepalive": 8}))
+    p = balance.pools(f)[0]
+    assert p["method"] == "least_conn" and p["sticky"] == "srv" and [s["addr"] for s in p["servers"]] == [s["addr"] for s in sv]
+    for bad in ([], [{"addr": "x;y:1"}], [{"addr": "a:1", "down": True}], [{"addr": "a:1"}, {"addr": "a:1"}]):
+        assert refuses(balance.pool_save, f, None, {"name": "b", "servers": bad}), bad
+    port = {"name": "imaps", "listen": "993", "proto": "tcp", "servers": [{"addr": "192.0.2.1:993"}], "access": "nets", "nets": ["198.51.100.0/24"]}
+    f = use(f, balance.port_save(f, None, port, False))
+    assert balance.ports(f)[0]["listen"] == "993" and not balance.ports(f)[0]["edited"] and "stream {" in f[balance.MAIN]
+    for bad in ({"listen": "443"}, {"listen": "990-995"}, {"access": "same"}, {"nets": []}, {"name": "../x"}):
+        assert refuses(balance.port_save, f, None, {**port, "name": "other", **bad}, False), bad
+
+
+def test_guard_and_tree():
+    f = fixture()
+    d = {"csp": balance.CSP["frame"], "frame": "DENY", "cookies": True, "hidden": True, "methods": ["GET", "POST"], "nets": ["10.0.0.0/8"]}
+    g = use(f, balance.guard_write(f, "files", d))
+    r = balance.guard_read(g, "files")
+    assert all(r[k] == v for k, v in d.items()), r
+    off = {"csp": "", "frame": "", "cookies": False, "hidden": False, "methods": [], "nets": []}
+    assert use(g, balance.guard_write(g, "files", off)) == f
+    t = f[model.CONF + "/20-files.conf"]
+    x = balance.tree_edit(t, {"do": "add", "at": [0, 0], "name": "gzip", "args": "off"})
+    assert balance.tree_edit(x, {"do": "del", "at": [0, 0]}) == t
+    assert refuses(balance.tree_edit, t, {"do": "add", "at": [0, 0], "name": "gzip", "args": "on; x off"})
+
+
+def test_shield():
+    f = fixture()
+    g = use(f, shield.write(f, {**shield.PRESET, "sites": {"files.example.com": {"ai": "allow", "all": 1}}}, "ab" * 16))
+    r = shield.read(g)
+    assert r["bots"]["ai"] == "block" and r["sites"]["files.example.com"]["all"] == 1 and "snippets/shield.conf" in g[model.COMMON]
+    assert refuses(shield.write, f, {**shield.PRESET, "traps": ['a" {']}, "ab" * 16)
+    g = use(g, shield.ips_write(g, shield.IPS_PRESET))
+    assert "waf/ips.conf" in g[model.WAF + "/site-files.conf"] and shield.ips_read(g)["sets"]["java"] == "on"
+    a = shield.openapi('{"openapi":"3.0.0","servers":[{"url":"https://x/v1"}],"paths":{"/o/{id}":{"parameters":[{"in":"path","name":"id","schema":{"type":"integer"}}],"get":{}}}}')
+    assert a["endpoints"][0]["rx"] == r"/v1/o/-?\d{1,19}"
+    t, n, skip = shield.convert('alert http any any -> $HOME_NET any (msg:"ET A"; flow:to_server; http.uri; content:"/setup/apply.cgi"; nocase; sid:2030001;)\nalert http any any -> any any (msg:"ET B"; http.uri; content:"/a"; sid:2030002;)', "on")
+    assert n == 1 and skip == 1 and "(?i)/setup/apply\\x2ecgi" in t
+
+
+def test_firewall():
+    t = "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp --syn --dport 443 -j ACCEPT\n-A INPUT -s 10.0.0.0/8 -p tcp --syn --dport 22 -j ACCEPT\nCOMMIT\n"
+    r = fw.read(t)
+    assert fw.write(t, r["rules"], False) == t
+    assert fw.passes(t, "192.0.2.1", 443) and not fw.passes(t, "192.0.2.1", 22) and fw.passes(t, "10.1.1.1", 22)
+    assert refuses(fw.write, t, [*r["rules"], {"simple": False, "raw": "-A INPUT -j ACCEPT"}], False)
+    assert refuses(fw.write, t, [{"simple": True, "action": "ACCEPT", "proto": "tcp", "ports": "1; x"}], False)
+
+
+def test_logs():
+    r = collect.parse_access('192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0100] "GET /a?b=1 HTTP/2.0" 403 10 "-" "GPTBot" TLSv1.3 rt=0.010 up=- us=- sh=bot')
+    assert r["cc"] == "CZ" and collect.kind(r, "x") == "bots"
+    r = collect.parse_access('192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0100] "GET / HTTP/2.0" 403 10 "-" "x" TLSv1.3 rt=0.010 up=- us=-')
+    assert collect.kind(r, "x") == "waf"
+
+
+def test_visitor_check():
+    guard.secret = lambda: "ab" * 16
+    import time
+    t = int(time.time())
+    c, n = f"{t}." + guard.sign("192.0.2.1", t), 0
+    while not guard.solved(c, n):
+        n += 1
+    assert guard.check("192.0.2.1", {"c": c, "n": n}) and not guard.check("192.0.2.2", {"c": c, "n": n}) and not guard.check("192.0.2.1", {"c": c, "n": n, "w": True})
+
+
+if __name__ == "__main__":
+    for k, v in list(globals().items()):
+        if k.startswith("test_"):
+            v()
+            print("ok", k)

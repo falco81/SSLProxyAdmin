@@ -1,0 +1,641 @@
+"""Sites, GeoIP, limits, blocked addresses and WAF settings, read from the files and written back to them.
+
+Everything works on a dictionary {path: text}. Functions that change something return {path: new text or None for a deleted file}.
+The files stay the only source of truth, so they can be edited by hand at any time."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import time
+from urllib.parse import urlsplit
+
+from .ngx import Node, NgxError, dump, parse, quote
+
+ETC = "/etc/nginx"
+CONF, WAF, SNIP = ETC + "/conf.d", ETC + "/waf", ETC + "/snippets"
+GEO, TLS, LIMITS, BLOCK = CONF + "/00-geo.conf", CONF + "/01-tls.conf", CONF + "/02-limits.conf", CONF + "/03-blocklist.conf"
+DEFAULT, ADMIN = CONF + "/10-default.conf", CONF + "/15-admin.conf"
+COMMON, CUSTOM = SNIP + "/site-common.conf", WAF + "/custom.conf"
+NAME = re.compile(r"(?=.{1,253}$)(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}")
+SIZE = re.compile(r"\d{1,6}[kKmMgG]?")
+TIME = re.compile(r"\d{1,7}(ms|s|m|h|d)?")
+
+
+class ModelError(Exception):
+    pass
+
+
+def need(ok, msg):
+    if not ok:
+        raise ModelError(msg)
+
+
+def network(s: str) -> str:
+    try:
+        n = ipaddress.ip_network(str(s).strip(), strict=False)
+    except ValueError:
+        raise ModelError(f"{s} is not an address or a network") from None
+    return str(n)
+
+
+def note(s) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or "")).strip()[:200]
+
+
+def _find(root: Node, *path) -> Node | None:
+    """_find(root, ("map", "$a", "$b")) finds a block by its name and arguments."""
+    for n in root.block:
+        if (n.name, *n.args) == path:
+            return n
+    return None
+
+
+# -------------------------------------------------------------------- GeoIP
+
+GEO_HEAD = """# GEOIP - written by SSLProxyAdmin, edit it there or keep this layout
+"""
+
+
+def geo_read(files: dict) -> dict:
+    text = files.get(GEO, "")
+    g = {"db": "/usr/share/GeoIP/GeoLite2-Country.mmdb", "trusted": [], "admin": [], "mode": "allow", "countries": [], "sites": {}}
+    if not text:
+        return g
+    root = parse(text)
+    for n in root.block:
+        if n.name == "geoip2":
+            g["db"] = n.args[0]
+    for key, var in (("trusted", "$trusted_net"), ("admin", "$admin_net")):
+        m = re.search(r"^geo\s+" + re.escape(var) + r"\s*\{(.*?)^\}", text, re.S | re.M)
+        for line in (m.group(1).splitlines() if m else []):
+            r = re.match(r"\s*(\S+)\s+1;\s*(?:#\s*(.*))?$", line)
+            if r and r.group(1) != "default":
+                g[key].append({"net": r.group(1), "note": (r.group(2) or "").strip()})
+
+    def rule(var):
+        m = _find(root, "map", "$geoip2_cc", var)
+        if not m:
+            return None
+        d = {n.name: (n.args or [""])[0] for n in m.block}
+        allow = d.pop("default", "0") == "0"
+        return {"mode": "allow" if allow else "block", "countries": sorted(c for c, v in d.items() if v == ("1" if allow else "0"))}
+    g.update(rule("$geo_cc_ok") or {})
+    m = _find(root, "map", "$host", "$geo_site")
+    for n in (m.block if m else []):
+        v = (n.args or [""])[0]
+        if n.name == "default":
+            continue
+        if v == "off":
+            g["sites"][n.name] = {"mode": "off", "countries": []}
+        elif v.startswith("p"):
+            r = rule("$geo_" + v)
+            if r:
+                g["sites"][n.name] = r
+    return g
+
+
+def geo_write(g: dict) -> str:
+    def nets(l, default=()):
+        seen, out = set(), []
+        for x in [*({"net": d, "note": ""} for d in default), *l]:
+            n = network(x["net"] if isinstance(x, dict) else x)
+            if n not in seen:
+                seen.add(n)
+                c = note(x.get("note")) if isinstance(x, dict) else ""
+                out.append(f"    {n:<28} 1;" + (f"  # {c}" if c else ""))
+        return "\n".join(out)
+
+    def rule(var, r):
+        need(r["mode"] in ("allow", "block"), "unknown mode of countries")
+        c = sorted({str(x).upper() for x in r["countries"]})
+        need(all(re.fullmatch(r"[A-Z]{2}", x) for x in c), "a country has two letters")
+        a = r["mode"] == "allow"
+        return f"map $geoip2_cc {var} {{\n    default  {0 if a else 1};\n" + "".join(f"    {x}       {1 if a else 0};\n" for x in c) + "}\n"
+    need(re.fullmatch(r"/[\w./-]+\.mmdb", g["db"]), "wrong path of the GeoIP database")
+    local = ["127.0.0.0/8", "::1/128"]
+    rules, lines = "", []
+    groups: dict = {}
+    for host, r in sorted(g["sites"].items()):
+        need(NAME.fullmatch(host), f"{host} is not a host name")
+        if r["mode"] == "off":
+            lines.append(f"    {host:<32} off;")
+            continue
+        key = (r["mode"], tuple(sorted(set(r["countries"]))))
+        if key not in groups:
+            groups[key] = f"p{len(groups) + 1}"
+            rules += rule("$geo_" + groups[key], r)
+        lines.append(f"    {host:<32} {groups[key]};")
+    return (GEO_HEAD + f"""
+geoip2 {g["db"]} {{
+    auto_reload 60m;
+    $geoip2_cc default=-- source=$remote_addr country iso_code;
+}}
+
+# Own networks: always pass, no limits
+geo $trusted_net {{
+    default                      0;
+{nets(g["trusted"], local)}
+}}
+
+# Networks that may open the administration
+geo $admin_net {{
+    default                      0;
+{nets(g["admin"], local)}
+}}
+
+# Countries for all sites
+{rule("$geo_cc_ok", g)}
+# Sites with their own rule
+map $host $geo_site {{
+    hostnames;
+    default  std;
+""" + "".join(l + "\n" for l in lines) + "}\n" + rules + """map $geo_site $geo_ok {
+    default  $geo_cc_ok;
+    off      1;
+""" + "".join(f"    {v:<7}  $geo_{v};\n" for v in groups.values()) + """}
+
+# 1 = refuse
+map "$trusted_net$geo_ok" $geo_block {
+    default  0;
+    "00"     1;
+}
+""")
+
+
+# -------------------------------------------------------- blocked addresses
+
+def block_read(files: dict) -> list[dict]:
+    out = []
+    for line in files.get(BLOCK, "").splitlines():
+        m = re.match(r"\s*(\S+)\s+1;\s*(?:#@\s*(\{.*\}))?", line)
+        if m and m.group(1) != "default":
+            try:
+                d = json.loads(m.group(2) or "{}")
+            except ValueError:
+                d = {}
+            out.append({"net": m.group(1), "note": str(d.get("note", "")), "until": int(d.get("until") or 0), "by": str(d.get("by", "")), "at": int(d.get("at") or 0)})
+    return out
+
+
+def block_write(items: list[dict]) -> str:
+    out, seen = "", set()
+    for x in items:
+        n = network(x["net"])
+        need(ipaddress.ip_network(n).prefixlen > 3, f"{n} is too large")
+        if n in seen:
+            continue
+        seen.add(n)
+        out += f"    {n:<28} 1;  #@ " + json.dumps({"note": note(x.get("note")), "until": int(x.get("until") or 0), "by": note(x.get("by")), "at": int(x.get("at") or time.time())}, ensure_ascii=False) + "\n"
+    return "# BLOCKED ADDRESSES - written by SSLProxyAdmin. They are refused by all sites.\ngeo $blocked_ip {\n    default 0;\n" + out + "}\n"
+
+
+# ------------------------------------------------------------- limits, TLS
+
+def _num(s, lo, hi, what):
+    try:
+        v = int(s)
+    except (TypeError, ValueError):
+        raise ModelError(f"{what} must be a number") from None
+    need(lo <= v <= hi, f"{what} must be between {lo} and {hi}")
+    return v
+
+
+def limits_read(files: dict) -> dict:
+    o = {"web_rate": 0, "web_burst": 0, "login_rate": 0, "conn": 0}
+    root = parse(files.get(LIMITS, ""))
+    for n in root.block:
+        if n.name == "limit_req_zone":
+            a = " ".join(n.args)
+            m = re.search(r"zone=req_(web|login):\S+\s+rate=(\d+)r/s", a)
+            if m:
+                o[m.group(1) + "_rate"] = int(m.group(2))
+    c = parse(files.get(COMMON, ""))
+    for n in c.block:
+        if n.name == "limit_req" and "zone=req_web" in n.args:
+            o["web_burst"] = next((int(a[6:]) for a in n.args if a.startswith("burst=")), 0)
+        if n.name == "limit_conn" and len(n.args) == 2:
+            o["conn"] = int(n.args[1])
+    return o
+
+
+def limits_write(files: dict, d: dict) -> dict:
+    root, c = parse(files[LIMITS]), parse(files[COMMON])
+    for n in root.block:
+        if n.name == "limit_req_zone":
+            for k in ("web", "login"):
+                if any(a.startswith(f"zone=req_{k}:") for a in n.args):
+                    r = _num(d[k + "_rate"], 1, 10000, "the number of requests")
+                    n.set(*[f"rate={r}r/s" if a.startswith("rate=") else a for a in n.args])
+    for n in c.block:
+        if n.name == "limit_req" and "zone=req_web" in n.args:
+            b = _num(d["web_burst"], 1, 100000, "the burst")
+            n.set(*[f"burst={b}" if a.startswith("burst=") else a for a in n.args])
+        if n.name == "limit_conn":
+            n.set(n.args[0], _num(d["conn"], 1, 100000, "the number of connections"))
+    return {LIMITS: dump(root), COMMON: dump(c)}
+
+
+CIPHERS = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"
+HSTS = "Strict-Transport-Security"
+
+
+def tls_read(files: dict) -> dict:
+    r, c = parse(files.get(TLS, "")), parse(files.get(COMMON, ""))
+    hs = next((n.args[1] for n in c.block if n.name == "add_header" and n.args[:1] == [HSTS]), "")
+    m = re.search(r"max-age=(\d+)", hs)
+    return {"cert": (r.get("ssl_certificate") or [""])[0], "key": (r.get("ssl_certificate_key") or [""])[0], "protocols": r.get("ssl_protocols") or [],
+            "ciphers": (r.get("ssl_ciphers") or [""])[0], "modern": (r.get("ssl_protocols") or []) == ["TLSv1.3"], "hsts": bool(m), "hsts_days": int(m.group(1)) // 86400 if m else 365}
+
+
+def tls_write(files: dict, d: dict) -> dict:
+    r, c = parse(files[TLS]), parse(files[COMMON])
+    r.put("ssl_protocols", *(["TLSv1.3"] if d.get("modern") else ["TLSv1.2", "TLSv1.3"]))
+    if d.get("ciphers"):
+        need(re.fullmatch(r"[A-Za-z0-9:+!@_-]{5,2000}", d["ciphers"]), "wrong list of ciphers")
+        r.put("ssl_ciphers", d["ciphers"])
+    hs = [n for n in c.block if n.name == "add_header" and n.args[:1] == [HSTS]]
+    if d.get("hsts"):
+        days = _num(d.get("hsts_days", 365), 1, 730, "the number of days")
+        if hs:
+            hs[0].set(HSTS, f"max-age={days * 86400}", "always")
+        else:
+            c.add("add_header", HSTS, f"max-age={days * 86400}", "always", after=["add_header"])
+    else:
+        for n in hs:
+            c.drop(n)
+    return {TLS: dump(r), COMMON: dump(c)}
+
+
+# -------------------------------------------------------------------- sites
+
+def slug_of(path: str) -> str:
+    return re.sub(r"^\d+-|\.conf(\.off)?$", "", path.rsplit("/", 1)[1])
+
+
+def _listens(s: Node) -> list[str]:
+    return [" ".join(n.args) for n in s.all("listen")]
+
+
+def _loc(n: Node, i: int) -> dict:
+    a = n.args
+    mod, path = (a[0], a[1]) if len(a) > 1 else ("", a[0] if a else "/")
+    o = {"i": i, "mod": mod, "path": path, "kind": "other", "target": "", "code": "", "waf_off": n.get("modsecurity") == ["off"],
+         "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"]}
+    if n.get("proxy_pass"):
+        o.update(kind="proxy", target=n.get("proxy_pass")[0])
+    elif n.get("return"):
+        r = n.get("return")
+        if r[0] in ("301", "302", "307", "308") and len(r) > 1:
+            o.update(kind="redirect", code=r[0], target=r[1])
+        else:
+            o.update(kind="return", code=r[0], target=" ".join(r[1:]))
+    return o
+
+
+def sites(files: dict) -> list[dict]:
+    g, out = geo_read(files), []
+    for path in sorted(files):
+        if not re.fullmatch(re.escape(CONF) + r"/[\w.-]+\.conf(\.off)?", path):
+            continue
+        try:
+            root = parse(files[path])
+        except NgxError:
+            continue
+        for i, s in enumerate(n for n in root.block if n.name == "server"):
+            names = s.get("server_name") or []
+            ls = _listens(s)
+            if not any("ssl" in l.split() for l in ls) or names in ([], ["_"]):
+                continue
+            inc = [n.args[0] for n in s.all("include")]
+            rules = (s.get("modsecurity_rules_file") or [""])[0]
+            slug = slug_of(path)
+            w = waf_site(files, slug) if rules else {"mode": "off", "pl": 0, "exceptions": []}
+            if s.get("modsecurity", ["off"]) != ["on"]:
+                w["mode"] = "off"
+            out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
+                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": "snippets/mtls.conf" in inc, "common": "snippets/site-common.conf" in inc,
+                        "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
+                        "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
+                        "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "log": (s.get("access_log") or [""])[0]})
+    return out
+
+
+def _target(s: str) -> str:
+    s = str(s).strip()
+    try:
+        u = urlsplit(s)
+        ok = u.scheme in ("http", "https") and u.hostname and not u.username and (u.port or 1)
+    except ValueError:
+        ok = False
+    need(ok and re.fullmatch(r"[!-~]{8,500}", s) and not re.search(r"[;{}\"'\\]", s), f"{s or 'The backend'} is not an address like https://192.168.1.10:8443")
+    return s
+
+
+def _names(l) -> list[str]:
+    l = [str(x).strip().lower().rstrip(".") for x in (l or []) if str(x).strip()]
+    need(l, "enter at least one host name")
+    for x in l:
+        need(NAME.fullmatch(x), f"{x} is not a host name")
+    return list(dict.fromkeys(l))
+
+
+def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
+    path, mod = str(d.get("path", "")).strip(), str(d.get("mod", ""))
+    need(mod in ("", "=", "^~", "~", "~*"), "unknown type of a path")
+    need(path and not re.search(r"[\s;{}\"'\x00-\x1f]", path) if mod in ("", "=", "^~") else path and "\n" not in path and len(path) < 500, f"wrong path {path}")
+    need(path.startswith("/") or mod in ("~", "~*"), "a path starts with /")
+    if n is None:
+        n = server.add("location", *([mod] if mod else []), path, block=[], after=["location"])
+    else:
+        n.set(*([mod] if mod else []), path)
+    kind = d.get("kind")
+    if kind == "proxy":
+        n.remove("return")
+        n.put("proxy_pass", _target(d.get("target")))
+    elif kind == "redirect":
+        n.remove("proxy_pass")
+        need(str(d.get("code")) in ("301", "302", "307", "308"), "unknown code of a redirect")
+        t = str(d.get("target", "")).strip()
+        need(re.fullmatch(r"(https?://|/)[!-~]{0,900}", t) and not re.search(r"[;{}\"'\\\s]", t), "enter where to redirect, for example https://example.com/")
+        n.put("return", d["code"], t)
+    elif kind == "return":
+        n.remove("proxy_pass")
+        need(re.fullmatch(r"[1-5]\d\d", str(d.get("code"))), "enter a code between 100 and 599")
+        n.put("return", *([d["code"]] + ([str(d["target"])] if d.get("target") else [])))
+    if kind != "other":
+        if d.get("waf_off"):
+            n.put("modsecurity", "off", before=["proxy_pass", "return"])
+        else:
+            n.remove("modsecurity")
+        lim = [x for x in n.all("limit_req") if "zone=req_login" in x.args]
+        if d.get("login") and not lim:
+            n.add("limit_req", "zone=req_login", "burst=10", "nodelay", before=["proxy_pass", "return"])
+        elif not d.get("login"):
+            for x in lim:
+                n.drop(x)
+        if d.get("nobuffer"):
+            n.put("proxy_buffering", "off", before=["proxy_pass"])
+        else:
+            n.remove("proxy_buffering")
+    order.append(n)
+
+
+def _toggle(s: Node, name, on, value, **where):
+    if on:
+        s.put(name, value, **where)
+    else:
+        s.remove(name)
+
+
+TEMPLATE = """# {name}
+server {{
+    listen      443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {name};
+    access_log  /var/log/nginx/{name}.log main;
+
+    include snippets/site-common.conf;
+    modsecurity on;
+    modsecurity_rules_file /etc/nginx/waf/site-{slug}.conf;
+
+    include snippets/proxy.conf;
+}}
+"""
+CA_BUNDLE = "/etc/pki/tls/certs/ca-bundle.crt"
+
+
+def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
+    """Creates (sid None) or changes a site. Returns changed files and the id of the site."""
+    out: dict = {}
+    f = dict(files)
+    names = _names(d.get("names"))
+    every = sites(files)
+    for s in every:
+        if s["id"] != sid and set(s["names"]) & set(names):
+            raise ModelError(f"{(set(s['names']) & set(names)).pop()} already belongs to another site")
+    if sid is None:
+        slug = re.sub(r"[^a-z0-9-]", "-", names[0].replace("*.", "any-").split(".")[0]) or "site"
+        if any(s["id"] == slug for s in every) or f"{WAF}/site-{slug}.conf" in files:
+            slug = re.sub(r"[^a-z0-9-]", "-", names[0].replace("*", "any"))
+        need(f"{WAF}/site-{slug}.conf" not in files, "files of a site with this name already exist")
+        path, old = f"{CONF}/20-{slug}.conf", None
+        f[path] = TEMPLATE.format(name=names[0], slug=slug)
+        if "listen [::]" not in files.get(DEFAULT, ""):          # a server without IPv6
+            f[path] = f[path].replace("    listen [::]:443 ssl;\n", "")
+        out.update({p: t if f"{WAF}/ips.conf" in files else t.replace(f"Include {WAF}/ips.conf\n", "") for p, t in waf_files(slug, names[0]).items()})
+        f.update(out)
+        idx = 0
+    else:
+        old = next((s for s in every if s["id"] == sid), None)
+        need(old, "the site does not exist any more")
+        need(not old["admin"], "the site of this administration is changed in Settings")
+        slug, path, idx = sid, old["file"], old["index"]
+    root = parse(f[path])
+    s = [n for n in root.block if n.name == "server"][idx]
+    s.put("server_name", *names)
+    # client certificate: must be before site-common, nginx does not mind, people do
+    inc = [n for n in s.all("include") if n.args == ["snippets/mtls.conf"]]
+    if d.get("mtls") and not inc:
+        s.add("include", "snippets/mtls.conf", before=["include"])
+        s.add("ssl_session_cache", f"shared:TLS_{re.sub(r'[^a-z0-9]', '_', slug)}:5m", after=["include"]) if not s.get("ssl_session_cache") else None
+    elif not d.get("mtls"):
+        for n in inc:
+            s.drop(n)
+        s.remove("ssl_session_cache", lambda n: "shared:TLS_" in " ".join(n.args))
+    body, tmo = str(d.get("body") or "16m").strip(), str(d.get("timeout") or "120s").strip()
+    need(SIZE.fullmatch(body), "the size is a number with k, m or g, for example 100m")
+    need(TIME.fullmatch(tmo), "the time is a number with s, m or h, for example 120s")
+    at = {"after": ["modsecurity_rules_file", "include"]}
+    if body.lower() != "16m" or s.get("client_max_body_size"):
+        s.put("client_max_body_size", body, **at)
+    if tmo != "120s" or s.get("proxy_read_timeout"):
+        s.put("proxy_read_timeout", tmo, **at)
+        if s.get("proxy_send_timeout"):
+            s.put("proxy_send_timeout", tmo)
+    if bool(d.get("buffering", True)) != (s.get("proxy_buffering") != ["off"]):
+        _toggle(s, "proxy_buffering", not d.get("buffering", True), "off", **at)
+        _toggle(s, "proxy_request_buffering", not d.get("buffering", True), "off", **at)
+    if d.get("verify"):
+        s.put("proxy_ssl_verify", "on", **at)
+        s.get("proxy_ssl_verify_depth") or s.add("proxy_ssl_verify_depth", "3", after=["proxy_ssl_verify"])
+        s.get("proxy_ssl_trusted_certificate") or s.add("proxy_ssl_trusted_certificate", CA_BUNDLE, after=["proxy_ssl_verify_depth"])
+    else:
+        for k in ("proxy_ssl_verify", "proxy_ssl_verify_depth", "proxy_ssl_trusted_certificate"):
+            s.remove(k)
+    # locations
+    have, want, order = s.all("location"), d.get("locations") or [], []
+    need(want, "a site needs at least one path")
+    keep = {int(l["i"]) for l in want if l.get("i") is not None and 0 <= int(l["i"]) < len(have)}
+    for k, n in enumerate(have):
+        if k not in keep:
+            s.drop(n)
+    seen = set()
+    for l in want:
+        k = (l.get("mod", ""), str(l.get("path", "")).strip())
+        need(k not in seen, f"the path {k[1]} is there twice")
+        seen.add(k)
+        i = l.get("i")
+        _apply_loc(s, have[int(i)] if i is not None and int(i) in keep else None, l, order)
+    # WAF of the site
+    mode = d.get("waf", "on")
+    need(mode in ("on", "detect", "off"), "unknown mode of the WAF")
+    if s.get("modsecurity_rules_file"):
+        s.put("modsecurity", "on" if mode != "off" else "off")
+        w = waf_site(f, slug)
+        w.update(mode="detect" if mode == "detect" else "on", pl=_num(d.get("pl") or 0, 0, 4, "the level"))
+        out.update(waf_site_write(f, slug, w))
+    else:
+        need(mode == "off" or not old, "this site has no WAF rules file, add it in the file")
+    # GeoIP of the site
+    g = geo_read(files)
+    for h in (old["names"] if old else []):
+        g["sites"].pop(h, None)
+    r = d.get("geo") or {"mode": "inherit"}
+    if r.get("mode") != "inherit":
+        need(r.get("mode") in ("allow", "block", "off"), "unknown mode of countries")
+        for h in names:
+            if "*" not in h:
+                g["sites"][h] = {"mode": r["mode"], "countries": r.get("countries") or []}
+    if g != geo_read(files):
+        out[GEO] = geo_write(g)
+    on = bool(d.get("enabled", True))
+    new = re.sub(r"\.off$", "", path) + ("" if on else ".off")
+    if new != path and path in files:
+        out[path] = None
+    out[new] = dump(root)
+    f.update(out)
+    out.update(redirects({k: v for k, v in f.items() if v is not None}))
+    return {p: t for p, t in out.items() if files.get(p) != t}, slug
+
+
+def site_delete(files: dict, sid: str) -> dict:
+    s = next((s for s in sites(files) if s["id"] == sid), None)
+    need(s and not s["admin"], "the site does not exist any more")
+    root = parse(files[s["file"]])
+    sv = [n for n in root.block if n.name == "server"]
+    out: dict = {}
+    if len(sv) == 1:
+        out[s["file"]] = None
+        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf"):
+            if p in files:
+                out[p] = None
+    else:
+        root.drop(sv[s["index"]])
+        out[s["file"]] = dump(root)
+    g = geo_read(files)
+    if any(g["sites"].pop(h, None) for h in s["names"]):
+        out[GEO] = geo_write(g)
+    f = {k: v for k, v in {**files, **out}.items() if v is not None}
+    out.update(redirects(f))
+    return out
+
+
+def redirects(files: dict) -> dict:
+    """Every switched-on site is redirected from http to https. The administration has its own redirect in 15-admin.conf, only for own networks."""
+    names = [n for s in sites(files) if s["enabled"] and not s["admin"] for n in s["names"]] or ["none.invalid"]
+    root = parse(files.get(DEFAULT, ""))
+    for s in root.block:
+        ls = _listens(s) if s.name == "server" else []
+        if ls and not any("ssl" in l.split() or "default_server" in l.split() for l in ls) and any(l.split()[0].endswith("80") for l in ls):
+            if set(s.get("server_name") or []) != set(names):
+                s.put("server_name", *list(dict.fromkeys(names)))
+                return {DEFAULT: dump(root)}
+            return {}
+    raise ModelError("the server that redirects http to https was not found in " + DEFAULT)
+
+
+# ---------------------------------------------------------------------- WAF
+
+MARK, END = "# >>> SSLProxyAdmin, edit in the web", "# <<< SSLProxyAdmin"
+
+
+def waf_files(slug: str, name: str) -> dict:
+    return {f"{WAF}/site-{slug}.conf": f"# WAF of {name}\n" + "".join(f"Include /etc/nginx/waf/{x}\n" for x in (
+        "base.conf", "crs/crs-setup.conf", "crs-local.conf", f"before-{slug}.conf", "ips.conf", "crs/rules/*.conf", "custom.conf", f"after-{slug}.conf")),
+        f"{WAF}/before-{slug}.conf": f"# {name}: before the rules\n", f"{WAF}/after-{slug}.conf": f"# {name}: after the rules\n"}
+
+
+def _split(text: str) -> tuple[str, str]:
+    """Own text of the file and the part managed by the web."""
+    m = re.search(r"\n?" + re.escape(MARK) + r"\n(.*?)" + re.escape(END) + r"\n?", text, re.S)
+    return (text[:m.start()] + text[m.end():], m.group(1)) if m else (text, "")
+
+
+def _join(own: str, managed: str) -> str:
+    return (own.rstrip("\n") + "\n" if own.strip("\n") else own if not managed else "") + (f"\n{MARK}\n{managed}{END}\n" if managed else "")
+
+
+def waf_site(files: dict, slug: str) -> dict:
+    b = _split(files.get(f"{WAF}/before-{slug}.conf", ""))[1]
+    a = _split(files.get(f"{WAF}/after-{slug}.conf", ""))[1]
+    o = {"mode": "detect" if "SecRuleEngine DetectionOnly" in b else "on", "pl": 0, "exceptions": []}
+    m = re.search(r"tx\.blocking_paranoia_level=(\d)", b)
+    o["pl"] = int(m.group(1)) if m else 0
+    for m in re.finditer(r"^#@ (\{.*\})$", b + a, re.M):
+        try:
+            o["exceptions"].append(json.loads(m.group(1)))
+        except ValueError:
+            pass
+    o["exceptions"].sort(key=lambda e: e.get("id", 0))
+    m = re.search(r"^#api (\[.*\])$", b, re.M)
+    o["api"] = json.loads(m.group(1)) if m else []
+    return o
+
+
+TARGET = re.compile(r"(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_URI|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE)(:[^\s,;|\"'\\]{1,200})?")
+
+
+def waf_site_write(files: dict, slug: str, w: dict) -> dict:
+    before, after = "", ""
+    if w["mode"] == "detect":
+        before += "SecRuleEngine DetectionOnly\n"
+    if w["pl"]:
+        before += f'SecAction "id:19990,phase:1,pass,nolog,t:none,setvar:tx.blocking_paranoia_level={w["pl"]},setvar:tx.detection_paranoia_level={min(4, w["pl"] + 1)}"\n'
+    if w.get("api"):
+        from . import shield
+        l = shield.api_clean(w["api"])
+        before += "#api " + json.dumps(l, ensure_ascii=False) + "\n" + shield.api_rules(l)
+    ids = set()
+    for e in w["exceptions"]:
+        rule, path, target = str(e["rule"]), str(e.get("path") or ""), str(e.get("target") or "")
+        need(re.fullmatch(r"\d{3,7}", rule), "a rule is a number")
+        need(not path or re.fullmatch(r"/[^\s\"'\\\x00-\x1f]{0,300}", path), "a path starts with / and has no spaces or quotes")
+        need(not target or TARGET.fullmatch(target), f"{target} is not a part of a request that can be left out")
+        need(path or target or rule not in ("949110", "959100"), "switching off this rule would stop all blocking, make an exception for the rule that raised the score")
+        need(rule not in ("949110", "959100"), "make an exception for the rule that raised the score, not for the final evaluation")
+        i = int(e.get("id") or 0)
+        while not i or i in ids:
+            i = max([0, *ids, *(int(x.get("id") or 0) for x in w["exceptions"])]) + 1
+        need(i < 10000, "too many exceptions")
+        ids.add(i)
+        m = {"id": i, "rule": int(rule), "path": path, "target": target, "note": note(e.get("note")), "by": note(e.get("by")), "at": int(e.get("at") or time.time()), "msg": note(e.get("msg"))}
+        meta = "#@ " + json.dumps(m, ensure_ascii=False) + "\n"
+        if path:
+            act = f"ctl:ruleRemoveTargetById={rule};{target}" if target else f"ctl:ruleRemoveById={rule}"
+            before += meta + f'SecRule REQUEST_FILENAME "@beginsWith {path}" "id:{20000 + i},phase:1,pass,nolog,t:none,{act}"\n'
+        elif target:
+            after += meta + f'SecRuleUpdateTargetById {rule} "!{target}"\n'
+        else:
+            after += meta + f"SecRuleRemoveById {rule}\n"
+    b, a = f"{WAF}/before-{slug}.conf", f"{WAF}/after-{slug}.conf"
+    return {b: _join(_split(files.get(b, ""))[0], before), a: _join(_split(files.get(a, ""))[0], after)}
+
+
+def waf_global(files: dict) -> dict:
+    t = files.get(WAF + "/crs-local.conf", "")
+    g = lambda k, d: int((re.search(r"tx\." + k + r"=(\d+)", t) or [0, d])[1])
+    return {"pl": g("blocking_paranoia_level", 1), "detect_pl": g("detection_paranoia_level", 1), "inbound": g("inbound_anomaly_score_threshold", 5), "outbound": g("outbound_anomaly_score_threshold", 4)}
+
+
+def waf_global_write(files: dict, d: dict) -> dict:
+    p = WAF + "/crs-local.conf"
+    pl, dl = _num(d["pl"], 1, 4, "the level"), _num(d["detect_pl"], 1, 4, "the level")
+    need(dl >= pl, "the level that is only recorded cannot be lower than the level that blocks")
+    t = files[p]
+    for k, v in (("blocking_paranoia_level", pl), ("detection_paranoia_level", dl), ("inbound_anomaly_score_threshold", _num(d["inbound"], 3, 1000, "the score")),
+                 ("outbound_anomaly_score_threshold", _num(d["outbound"], 3, 1000, "the score"))):
+        t, n = re.subn(r"(tx\." + k + r"=)\d+", r"\g<1>" + str(v), t)
+        need(n, f"tx.{k} was not found in {p}")
+    return {p: t}

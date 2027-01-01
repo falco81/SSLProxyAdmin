@@ -1,0 +1,20 @@
+[Unit]
+Description=SSLProxyAdmin, root helper with a closed list of operations
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -m sslproxyadmin.agent
+Environment=PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/root
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=sslproxyadmin-agent
+RuntimeDirectoryMode=0755
+UMask=0077
+# it administers the whole server, so only what it never needs is taken away
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

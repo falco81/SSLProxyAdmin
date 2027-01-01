@@ -1,0 +1,9 @@
+# Started by the helper when an administrator installs a new version. It verifies the signed package once more.
+[Unit]
+Description=SSLProxyAdmin, installation of a new version
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -m sslproxyadmin.release
+Environment=PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 HOME=/root
+TimeoutStartSec=infinity

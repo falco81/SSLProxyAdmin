@@ -1,0 +1,26 @@
+{
+  "1.1.0": {
+    "en": [
+      "Live updates from GitHub: Settings, Application offers new versions with their changes, any of them can be installed there.",
+      "Releases are signed with a new key. Install this version once from the command line, the next ones install from the web.",
+      "The dark appearance is the default. Light or by the system can be chosen in Settings.",
+      "The installer works also on minimal images of AlmaLinux that have curl-minimal or no command hostname."
+    ],
+    "cs": [
+      "Živé aktualizace z GitHubu: Nastavení, Aplikace nabídne nové verze s popisem změn a kterákoliv z nich tam jde nainstalovat.",
+      "Verze jsou podepsané novým klíčem. Tuto verzi nainstalujte jednou z příkazové řádky, další už půjdou z webu.",
+      "Výchozí vzhled je tmavý. Světlý nebo podle systému jde zvolit v Nastavení.",
+      "Instalátor funguje i na minimálních obrazech AlmaLinuxu, které mají curl-minimal nebo nemají příkaz hostname."
+    ]
+  },
+  "1.0.0": {
+    "en": [
+      "First version: sites, load balancing, published TCP and UDP ports, WAF with OWASP rules, signatures of known attacks, protection of APIs, filters of robots and AI, countries, blocked addresses, certificates, firewall, logs, the server itself, backups and history.",
+      "Every change of nginx is tried on a copy first and can be taken back with one click."
+    ],
+    "cs": [
+      "První verze: weby, rozložení zátěže, zveřejněné porty TCP a UDP, WAF s pravidly OWASP, signatury známých útoků, ochrana API, filtry robotů a AI, země, blokované adresy, certifikáty, firewall, záznamy, samotný server, zálohy a historie.",
+      "Každá změna nginx se nejdřív vyzkouší na kopii a jde vrátit jedním kliknutím."
+    ]
+  }
+}

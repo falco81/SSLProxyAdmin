@@ -1,0 +1,38 @@
+[Unit]
+Description=SSLProxyAdmin, web application
+After=network.target sslproxyadmin-agent.service
+Wants=sslproxyadmin-agent.service
+
+[Service]
+User=sslproxyadmin
+Group=sslproxyadmin
+ExecStart=/usr/bin/python3 -m sslproxyadmin.web
+Environment=PYTHONPATH=/opt/sslproxyadmin/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=2
+StateDirectory=sslproxyadmin
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target
