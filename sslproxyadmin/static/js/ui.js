@@ -63,9 +63,10 @@ function useTrap(close) {
     document.addEventListener("keydown", k); return () => { document.removeEventListener("keydown", k); prev?.focus?.(); };
   }, []); return ref;
 }
+/** A click next to the window never closes it, work in it would be lost. The cross, the buttons and Escape do. */
 export function Layer({ kind = "modal", title, close, children, foot, width, cls = "" }) {
   const ref = useTrap(close);
-  return html`<div class="veil" onMouseDown=${e => e.target === e.currentTarget && close()}><div ref=${ref} data-layer class=${kind + " " + cls} role="dialog" aria-modal="true" aria-label=${title} style=${width ? `--w:${width}px` : ""}>${title && html`<div class="oh"><h2>${title}</h2><${Btn} kind="quiet" cls="sq" icon="x" label=${t("Close")} onClick=${close}/></div>`}${title ? html`<div class="ob">${children}</div>` : children}${foot && html`<div class="of">${foot}</div>`}</div></div>`;
+  return html`<div class="veil"><div ref=${ref} data-layer class=${kind + " " + cls} role="dialog" aria-modal="true" aria-label=${title} style=${width ? `--w:${width}px` : ""}>${title && html`<div class="oh"><h2>${title}</h2><${Btn} kind="quiet" cls="sq" icon="x" label=${t("Close")} onClick=${close}/></div>`}${title ? html`<div class="ob">${children}</div>` : children}${foot && html`<div class="of">${foot}</div>`}</div></div>`;
 }
 let push = () => { }, ask = () => { };
 export const toast = (text, act) => push({ text, act, id: ++uid });

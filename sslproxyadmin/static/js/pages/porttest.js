@@ -9,7 +9,7 @@ const MORE = {
   port_closes: () => [t("The service closed the connection at once"), t("It may refuse connections from this proxy, or wait for the PROXY protocol. Look in its log.")],
   udp_closed: a => [t("Nothing listens on UDP port {port}", a), t("The server is on and says that the port is closed. The service does not run or uses another port.")],
   udp_silent: a => [t("The port is not closed, the service only keeps silent"), t("UDP has no connection to check. Many services answer only to their own clients. If port {port} were closed, the server would usually say so, unless a firewall drops it.", a)],
-  udp_unknown: a => [t("The server answers neither to ping nor on port {port}", a), t("It can be off, have another address, or a firewall can drop packets from this proxy. Some servers do not answer to ping on purpose.")],
+  udp_unknown: a => [t("Nothing came back from the server", a), t("For UDP this can be normal: many services answer only to their own clients. The test cannot tell it from a server that is off or from a firewall that drops packets. Ping from this proxy would help to decide.")],
 };
 const RANK = { bad: 0, warn: 1, tip: 2 };
 
@@ -34,7 +34,7 @@ function Way({ x, q }) {
   const S = STEP(), by = Object.fromEntries((x.steps || []).map(s => [s.k, s])), named = !/^(\[|[\d.]+:|[\d.]+$|[\da-f]*:[\da-f:]*:)/i.test(x.server || x.addr);
   const keys = [...(by.dns || named && !x.steps ? ["dns"] : []), ...(q.proto === "udp" ? (!x.steps || by.ping || by.dns?.state === "bad" ? ["ping"] : []) : ["connect"]), q.tls ? "tls" : "answer"];
   const cert = s => [s.proto?.replace("v", " "), s.names?.[0]].filter(Boolean).join(" · ");
-  const text = (k, s) => s.error || (k === "dns" ? x.server.replace(/:\d+$/, "") : k === "connect" ? x.addr : k === "ping" ? s.state === "ok" ? x.addr.replace(/:\d+$/, "") : t("no answer to ping") : k === "tls" ? cert(s) : s.tls ? cert(s.tls) : s.text || (s.waits ? t("waits for the visitor") : s.silent ? t("silent") : s.state === "warn" ? t("closed") : t("answers")));
+  const text = (k, s) => s.error || (k === "dns" ? x.server.replace(/:\d+$/, "") : k === "connect" ? x.addr : k === "ping" ? s.tcp ? t("on, answers at TCP {p}", { p: s.tcp }) : s.state === "ok" ? x.addr.replace(/:\d+$/, "") : t("no answer to ping") : k === "tls" ? cert(s) : s.tls ? cert(s.tls) : s.text || (s.waits ? t("waits for the visitor") : s.silent ? t("silent") : s.state === "warn" ? t("closed") : t("answers")));
   const tip = (k, s) => s.tls?.to || s.to ? t("valid until {d}", { d: dt(s.tls?.to || s.to, { dateStyle: "medium" }) }) : text(k, s);
-  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !x.steps ? "wait" : s ? s.state : "skip"; return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${x.steps ? MARK[st] : S[k][0]}/></span><b>${S[k][1]}</b><span class="bt-t" title=${s ? tip(k, s) : ""}>${s ? text(k, s) : x.steps ? t("not reached") : ""}</span><span class="bt-m num">${s && !s.silent && !s.waits && !s.tls && s.state !== "off" ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
+  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !x.steps ? "wait" : s ? s.state : "skip"; return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${x.steps ? MARK[st] : S[k][0]}/></span><b>${S[k][1]}</b><span class="bt-t" title=${s ? tip(k, s) : ""}>${s ? text(k, s) : x.steps ? t("not reached") : ""}</span><span class="bt-m num">${s && !s.silent && !s.tcp && !s.waits && !s.tls && s.state !== "off" ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
 }

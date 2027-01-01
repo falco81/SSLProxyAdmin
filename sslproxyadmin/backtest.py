@@ -291,6 +291,20 @@ def ping(ip: str) -> int | None:
     return -1
 
 
+def alive(ip: str) -> int:
+    """A port where the server answers over TCP, also with a refusal; 0 without an answer. For servers that do not answer to ping."""
+    def one(port):
+        try:
+            socket.create_connection((ip, port), WAIT / 2).close()
+        except ConnectionRefusedError:
+            pass
+        except OSError:
+            return 0
+        return port
+    with ThreadPoolExecutor(3) as x:
+        return next(filter(None, x.map(one, (443, 80, 22))), 0)
+
+
 def _why(e: OSError) -> str:
     return "timeout" if isinstance(e, socket.timeout) or e.errno == 110 else "refused" if isinstance(e, ConnectionRefusedError) else "unreachable"
 
@@ -354,8 +368,11 @@ def _tcp(a: tuple, o: dict, step, problem) -> None:
 
 def _udp(a: tuple, o: dict, step, problem) -> None:
     p = ping(a[0])
-    if p is not None:
-        step("ping", "ok" if p >= 0 else "off", max(p, 0))
+    on = p is not None and p >= 0
+    tcp = 0 if on else alive(a[0])
+    if on or tcp or p is not None:
+        step("ping", "ok" if on or tcp else "off", max(p or 0, 0), **({"tcp": tcp} if tcp else {}))
+    on = on or bool(tcp)
     t = time.monotonic()
     ms = lambda: int((time.monotonic() - t) * 1000)
     try:
@@ -373,8 +390,8 @@ def _udp(a: tuple, o: dict, step, problem) -> None:
         step("answer", "bad", ms(), error=str(e.strerror or e))
         problem("udp_closed" if isinstance(e, ConnectionRefusedError) else "unreachable", "bad", port=a[1])
         return
-    step("answer", "ok" if p and p > 0 or p == 0 else "warn", 0, silent=True)
-    problem("udp_silent" if p is not None and p >= 0 else "udp_unknown", "tip" if p is not None and p >= 0 else "warn", port=a[1])
+    step("answer", "ok" if on else "warn", 0, silent=True)
+    problem("udp_silent" if on else "udp_unknown", "tip" if on else "warn", port=a[1])
 
 
 def _port(a: tuple, server: str, dns: dict | None, o: dict) -> dict:

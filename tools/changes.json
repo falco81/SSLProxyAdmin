@@ -1,4 +1,16 @@
 {
+  "1.13.1": {
+    "en": [
+      "A click next to an open window no longer closes it, anywhere in the application. The cross, the buttons and Escape do. Find has its own cross.",
+      "The wizard of published ports asks for IPv4, IPv6 or both right at the beginning, next to the name and port.",
+      "The test of a UDP port recognizes a running server also when it does not answer to ping, by its TCP ports 443, 80 and 22. Silence of a UDP service is explained better."
+    ],
+    "cs": [
+      "Kliknutí vedle otevřeného okna ho už nikde v aplikaci nezavře. Zavírá ho křížek, tlačítka a Escape. Hledání má vlastní křížek.",
+      "Průvodce publikovaným portem se ptá na IPv4, IPv6 nebo obojí hned na začátku, u jména a portu.",
+      "Test portu UDP pozná zapnutý server, i když neodpovídá na ping, podle jeho portů TCP 443, 80 a 22. Mlčení služby UDP je lépe vysvětlené."
+    ]
+  },
   "1.13.0": {
     "en": [
       "A published port can be only for IPv4, only for IPv6 or for both. The same port can lead to one server over IPv4 and to another over IPv6. IPv6 addresses are accepted without brackets.",

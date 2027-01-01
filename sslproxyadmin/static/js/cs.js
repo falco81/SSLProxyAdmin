@@ -2323,5 +2323,8 @@ export const CS = {
   "closed": "zavřeno",
   "nginx did not load the configuration in time": "nginx nenačetl konfiguraci včas",
   "SELinux does not let nginx listen on port {}: {}": "SELinux nedovolil nginxu poslouchat na portu {}: {}",
+  "on, answers at TCP {p}": "zapnutý, odpovídá na TCP {p}",
+  "Nothing came back from the server": "Ze serveru se nic nevrátilo",
+  "For UDP this can be normal: many services answer only to their own clients. The test cannot tell it from a server that is off or from a firewall that drops packets. Ping from this proxy would help to decide.": "U UDP to může být v pořádku: mnoho služeb odpovídá jen vlastním klientům. Test to ale nerozezná od vypnutého serveru ani od firewallu, který pakety zahazuje. Rozhodnout by pomohl povolený ping z této proxy.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };
