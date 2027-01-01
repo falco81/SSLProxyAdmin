@@ -17,6 +17,7 @@ jobs:
       - run: python tests/test_release.py
       - run: python tests/test_remote.py
       - run: python tests/test_plan.py
+      - run: node tests/net.mjs
       - run: python tools/check_i18n.py
       - name: Signed release matches the source and no private key is in the repository
         run: python tools/release.py check

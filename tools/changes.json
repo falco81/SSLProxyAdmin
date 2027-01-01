@@ -1,4 +1,12 @@
 {
+  "1.4.3": {
+    "en": [
+      "Server, Network warns when the gateway does not belong to the changed address and its network, or is the address of the server itself. The warning is also in the question before the change."
+    ],
+    "cs": [
+      "Server, Síť upozorní, když brána nepatří do sítě změněné adresy nebo je to adresa samotného serveru. Upozornění je i v dotazu před změnou."
+    ]
+  },
   "1.4.2": {
     "en": [
       "IPS signatures Emerging Threats download again. Their file has grown over the limit of the application, now a compressed one is used, eight times smaller.",

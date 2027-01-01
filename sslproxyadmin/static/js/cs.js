@@ -1809,6 +1809,9 @@ export const CS = {
   "Versions": "Verze",
   "When it looks and whether it installs by itself is in the table above.": "Kdy se hledá a jestli se instaluje samo, je v tabulce nahoře.",
   "the last run failed, open its log": "poslední běh selhal, otevřete jeho záznam",
-  "version {} could not be installed": "verzi {} se nepodařilo nainstalovat"
+  "version {} could not be installed": "verzi {} se nepodařilo nainstalovat",
+  "The IPv{v} gateway {g} is not in the network of the address {a}. The server would probably lose its connection.": "Brána IPv{v} {g} není v síti adresy {a}. Server by nejspíš přišel o spojení.",
+  "The IPv{v} gateway {g} is the address of this server.": "Brána IPv{v} {g} je adresa tohoto serveru.",
+  "The IPv{v} gateway {g} is the address of the network or its broadcast, not of a device.": "Brána IPv{v} {g} je adresa sítě nebo broadcast, ne zařízení."
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };
