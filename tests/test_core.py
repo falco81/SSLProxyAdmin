@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Checks of the configuration model. They need no nginx and change nothing on the machine."""
 import glob
+import io
 import os
 import sys
+import tarfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
@@ -120,6 +122,19 @@ def test_shield():
     assert "waf/ips.conf" in g[model.WAF + "/site-files.conf"] and shield.ips_read(g)["sets"]["java"] == "on"
     a = shield.openapi('{"openapi":"3.0.0","servers":[{"url":"https://x/v1"}],"paths":{"/o/{id}":{"parameters":[{"in":"path","name":"id","schema":{"type":"integer"}}],"get":{}}}}')
     assert a["endpoints"][0]["rx"] == r"/v1/o/-?\d{1,19}"
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w:gz") as tar:
+        for name, text in (("rules/a.rules", "alert http any any -> any any (msg:\"old\"; sid:2;)\n# alert http any any -> any any (sid:9;)\nalert dns any any -> any any (sid:8;)\n"), ("rules/b.rules", "alert http any any -> any any (msg:\"new\"; sid:30;)\n"), ("rules/x-deleted.rules", "alert http any any -> any any (sid:7;)\n"), ("rules/c.map", "alert http any (sid:6;)\n")):
+            m = tarfile.TarInfo(name)
+            m.size = len(text)
+            tar.addfile(m, io.BytesIO(text.encode()))
+    x = shield.et_rules(b.getvalue())
+    assert [l.split("sid:")[1] for l in x.split("\n")] == ["30;)", "2;)"], x
+    try:
+        shield.et_rules(b.getvalue(), 100)
+        raise AssertionError("an archive that is too large was unpacked")
+    except ValueError:
+        pass
     t, n, skip = shield.convert('alert http any any -> $HOME_NET any (msg:"ET A"; flow:to_server; http.uri; content:"/setup/apply.cgi"; nocase; sid:2030001;)\nalert http any any -> any any (msg:"ET B"; http.uri; content:"/a"; sid:2030002;)', "on")
     assert n == 1 and skip == 1 and "(?i)/setup/apply\\x2ecgi" in t
 

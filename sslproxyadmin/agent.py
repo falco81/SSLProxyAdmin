@@ -24,9 +24,11 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from urllib.parse import urlsplit
 
 from . import __version__, balance, collect, fw, model, plan, release, shield
@@ -1753,12 +1755,16 @@ def op_shield_info(_):
             "guard": run("systemctl", "is-active", "sslproxyadmin-guard")[1].strip() == "active"}
 
 
-def download(url: str, limit=40 << 20) -> str:
+def fetch(url: str, limit=40 << 20) -> bytes:
     import urllib.request
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"SSLProxyAdmin/{__version__}"}), timeout=60) as r:
         b = r.read(limit + 1)
     need(len(b) <= limit, "the file is too large")
-    return b.decode("utf-8", "replace")
+    return b
+
+
+def download(url: str) -> str:
+    return fetch(url).decode("utf-8", "replace")
 
 
 def networks(text: str) -> list[str]:
@@ -1777,7 +1783,7 @@ def networks(text: str) -> list[str]:
     return [str(n) for l in (four, six) for n in ipaddress.collapse_addresses(l)]
 
 
-ET_URL = "https://rules.emergingthreats.net/open/suricata-7.0.3/emerging-all.rules"
+ET_URL = "https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz"
 
 
 feeds_lock = threading.Lock()
@@ -1811,7 +1817,7 @@ def _feeds_update(only: str) -> dict:
     et = dict(config().get("et", {}))
     if ips["et"] != "off" and only != "lists":
         try:
-            t, n, skip = shield.convert(download(ET_URL), ips["et"])
+            t, n, skip = shield.convert(shield.et_rules(fetch(ET_URL)), ips["et"])
             need(n > 100, "the list is empty")
             old = read(shield.ET)
             if t != old:
@@ -1838,7 +1844,7 @@ def _feeds_update(only: str) -> dict:
                         raise AgentError("nginx refused the rules: " + out[-300:])
                     changed = True
             et = {"at": now, "n": n, "left": skip, "error": ""}
-        except (OSError, AgentError, ValueError) as e:
+        except (OSError, EOFError, zlib.error, tarfile.TarError, AgentError, ValueError) as e:
             et = {**et, "error": str(getattr(e, "reason", None) or e)[:300], "tried": now}
         config(et=et)
     if changed:

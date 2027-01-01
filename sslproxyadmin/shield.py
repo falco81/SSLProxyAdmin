@@ -1,8 +1,10 @@
 """Filters of robots, reputation of addresses, traps, signatures of known attacks (IPS) and rules for APIs."""
 from __future__ import annotations
 
+import io
 import json
 import re
+import tarfile
 
 from . import model
 from .model import CONF, NAME, SNIP, WAF, ModelError, _num, need
@@ -288,7 +290,24 @@ def _literal(s: str) -> str | None:
     return out
 
 
-def convert(text: str, mode: str, limit=6000) -> tuple[str, int, int]:
+def et_rules(data: bytes, limit=400 << 20) -> str:
+    """Active rules for http from the archive of Emerging Threats, the newest first. Nothing is written to the disk."""
+    out, size = [], 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as tar:
+        for m in tar:
+            size += m.size
+            if size > limit:
+                raise ValueError("the file is too large")
+            if not m.isfile() or not m.name.endswith(".rules") or m.name.endswith("-deleted.rules"):
+                continue
+            for l in tar.extractfile(m):
+                x = re.match(rb"(?:alert|drop)\s+(?:http|tcp)\s.*\bsid:\s*(\d+)", l)
+                if x:
+                    out.append((int(x.group(1)), l.decode("utf-8", "replace").strip()))
+    return "\n".join(l for _, l in sorted(out, reverse=True))
+
+
+def convert(text: str, mode: str, limit=10000) -> tuple[str, int, int]:
     """Rules of Emerging Threats for requests of http as rules of ModSecurity. What cannot be expressed exactly is left out. Returns (text, converted, left out)."""
     out, n, skip = [], 0, 0
     for l in text.splitlines():

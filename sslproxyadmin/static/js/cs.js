@@ -1329,7 +1329,7 @@ export const CS = {
   "Signatures": "Signatury",
   "Left out": "Vynecháno",
   "Downloaded": "Staženo",
-  "Start with Records and watch events for a few days. Each request takes about ten milliseconds longer and every process of nginx needs about 150 MB more memory.": "Začněte režimem Zaznamenává a pár dní sledujte události. Každý požadavek trvá asi o deset milisekund déle a každý proces nginx potřebuje asi o 150 MB víc paměti.",
+  "Start with Records and watch events for a few days. Each request takes about 10 to 30 milliseconds longer and every process of nginx needs about 150 MB more memory.": "Začněte režimem Zaznamenává a pár dní sledujte události. Každý požadavek trvá asi o 10 až 30 milisekund déle a každý proces nginx potřebuje asi o 150 MB víc paměti.",
   "Events of signatures": "Události signatur",
   "For an API you describe what is right and everything else is refused: methods, types of data, sign-in, size and depth of data, and paths from the OpenAPI description.": "U API popíšete, co je správně, a všechno ostatní se odmítne: metody, typy dat, přihlášení, velikost a vnoření dat i cesty podle popisu OpenAPI.",
   "Protect an API": "Chránit API",

@@ -1,4 +1,14 @@
 {
+  "1.4.2": {
+    "en": [
+      "IPS signatures Emerging Threats download again. Their file has grown over the limit of the application, now a compressed one is used, eight times smaller.",
+      "The newest signatures come first and the limit of their number is higher. Hundreds of rules were left out before, also for attacks of this year."
+    ],
+    "cs": [
+      "IPS signatury Emerging Threats se zase stahují. Jejich soubor přerostl limit aplikace, teď se používá komprimovaný, osmkrát menší.",
+      "Nejnovější signatury mají přednost a limit jejich počtu je vyšší. Dřív se stovky pravidel vynechaly, i na letošní útoky."
+    ]
+  },
   "1.4.1": {
     "en": [
       "Installing a new version of this application no longer asks a signed-in administrator for the password."
