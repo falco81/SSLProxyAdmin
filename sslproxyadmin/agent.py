@@ -1000,6 +1000,8 @@ JOB = {
     "dnf-all": "dnf -y upgrade",
     "dnf-security": "dnf -y upgrade --security",
     "stack": f"bash {STACK}/stack.sh update",
+    "stack-auto": f"bash {STACK}/stack.sh auto",
+    "crs": f"bash {STACK}/stack.sh crs",
     "geoip": f"bash {STACK}/stack.sh geo",
     "dh-2048": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-2048.new 2048 && mv {balance.DH}/own-2048.new {balance.DH}/own-2048.pem",
     "dh-3072": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-3072.new 3072 && mv {balance.DH}/own-3072.new {balance.DH}/own-3072.pem",
@@ -1094,9 +1096,7 @@ def look_for_updates() -> dict:
 
 def op_updates(a):
     o = look_for_updates() if a.get("check") else jload(STATE + "/updates.json", {})
-    c = read("/etc/dnf/automatic.conf")
-    g = lambda k: (re.search(rf"(?m)^{k}\s*=\s*(\S+)", c) or ["", ""])[1]
-    return {**o, "have": stack_versions(), "reboot": need_reboot(), "auto": {"installed": bool(c), "on": unit_info("dnf-automatic.timer")["state"] == "active", "apply": g("apply_updates") == "yes", "type": g("upgrade_type"), "reboot": g("reboot") or "never"}}
+    return {**o, "have": stack_versions(), "reboot": need_reboot()}
 
 
 # ---------------------------------------------------- when updates run
@@ -1140,7 +1140,33 @@ def ran(k: str, error: str = "") -> None:
     config(ran={**config().get("ran", {}), k: {"at": int(time.time()), "error": error[:300]}})
 
 
+PLAN_JOBS = {"stack": ("stack", "stack-auto"), "crs": ("crs",), "dnf": ("dnf-all", "dnf-security"), "geo": ("geoip",)}
+
+
+def last_job(k: str) -> dict:
+    return next((j for j in op_jobs({})["jobs"] if j["kind"] in PLAN_JOBS.get(k, ())), {})
+
+
+def dnf_options() -> dict:
+    c = read("/etc/dnf/automatic.conf")
+    g = lambda k: (re.search(rf"(?m)^{k}\s*=\s*(\S+)", c) or ["", ""])[1]
+    return {"type": g("upgrade_type") or "default", "reboot": "when-needed" if g("reboot") == "when-needed" else "never"}
+
+
 def plan_state(k: str) -> dict:
+    o, j = _plan_state(k), last_job(k)
+    o["back"] = plan.back(k, config().get("plans", {}).get(k, {}))
+    if j and j["at"] >= o["last"] - 120:
+        o.update(job=j["id"], state=j["state"])
+    if k in ("stack", "crs"):
+        u = jload(STATE + "/updates.json", {}).get("stack", {})
+        have = stack_versions()
+        o["have"] = {x: have[x] for x in (("crs",) if k == "crs" else ("nginx", "modsecurity", "crs"))}
+        o["fresh"] = {x: u[x]["new"] for x in o["have"] if u.get(x, {}).get("new") and u[x]["new"] != have[x]}
+    return o
+
+
+def _plan_state(k: str) -> dict:
     """One kind of update for the page: its schedule, the last run, the next one and an error."""
     f = nginx_files() if k in ("et", "lists") else {}
     c, o = config(), {"kind": k, "options": plan.KINDS[k], "used": True, "own": ""}
@@ -1155,8 +1181,15 @@ def plan_state(k: str) -> dict:
             o["error"] = "the last run failed, see the log of the service " + TIMERS[k].replace(".timer", ".service")
         if k == "geo":
             o["last"] = max(o["last"], geo_at())
+        else:
+            o.update(dnf_options(), last=max(o["last"], last_job(k).get("at", 0)))
         return o
     p, last, err = plan_of(k), r.get("at", 0), r.get("error", "")
+    if k in ("stack", "crs"):                                    # a build that failed is not repeated every hour, it waits for the next time
+        j = last_job(k)
+        last = max(last, j.get("at", 0))
+        o["used"] = os.path.exists(model.WAF + "/crs/rules")
+        return {**o, "plan": p, "last": last, "count": max(last, p.get("since", 0)), "next": plan.following(p, max(last, p.get("since", 0))) if o["used"] else 0, "error": "the last run failed, open its log" if j.get("state") == "failed" else ""}
     if k == "et":
         x = c.get("et", {})
         o.update(used=shield.ips_read(f)["et"] != "off", n=x.get("n", 0))
@@ -1180,22 +1213,33 @@ def plan_state(k: str) -> dict:
 
 
 def op_plans(a):
-    return {"plans": {k: plan_state(k) for k in ([str(a["kind"])] if a.get("kind") else [x for x in plan.KINDS if x != "app"])}, "now": time.strftime("%H:%M"), "zone": time.strftime("%Z")}
+    return {"plans": {k: plan_state(k) for k in ([str(a["kind"])] if a.get("kind") else [x for x in plan.KINDS if x not in ("app", "install")])}, "now": time.strftime("%H:%M"), "zone": time.strftime("%Z"), "reboot": need_reboot()}
 
 
 def op_plan_set(a):
     k = str(a["kind"])
-    need(k != "app", "unknown schedule")
-    p = plan.clean(k, a)
+    need(k not in ("app", "install"), "unknown schedule")
+    was = plan_state(k)
+    p = plan.clean(k, {**a, "was": was["plan"]["every"] if was["plan"]["every"] != "off" else was["back"]})
     if k == "dnf":
         need(os.path.exists("/etc/dnf/automatic.conf"), "the package dnf-automatic is not installed")
         if p["every"] != "off":
-            write("/etc/dnf/automatic.conf", re.sub(r"(?m)^#?\s*apply_updates\s*=.*$", "apply_updates = yes", read("/etc/dnf/automatic.conf"), count=1))
+            o = {**dnf_options(), **{x: a[x] for x in ("type", "reboot") if x in a}}
+            need(o["type"] in ("security", "default") and o["reboot"] in ("never", "when-needed"), "unknown setting")
+            t = read("/etc/dnf/automatic.conf")
+            for key, v in (("upgrade_type", o["type"]), ("apply_updates", "yes"), ("reboot", o["reboot"])):
+                t, n = re.subn(rf"(?m)^#?\s*{key}\s*=.*$", f"{key} = {v}", t, count=1)
+                if not n:                                        # an older file without this line
+                    t = re.sub(r"(?m)^\[commands\]\s*$", f"[commands]\n{key} = {v}", t, count=1)
+            write("/etc/dnf/automatic.conf", t)
         timer_set(TIMERS[k], p)
+        config(plans={**config().get("plans", {}), k: p})
     else:
         if k == "geo" and own_geo():
             timer_set(TIMERS[k], p)
             config(geo_timer=True)
+        if k in ("crs", "stack"):                                # switched on now, but it waits for its time
+            p["since"] = int(time.time())
         config(plans={**config().get("plans", {}), k: p})
     return plan_state(k)
 
@@ -1213,8 +1257,8 @@ def op_plan_run(a):
 
 def run_plans(f: dict) -> None:
     """Called all the time by the background loop; starts what is due."""
-    for k in ("check", "et", "lists", "geo"):
-        s = plan_state(k)
+    for k in ("check", "et", "lists", "geo", "crs", "stack"):
+        s = _plan_state(k)
         new = k == "lists" and set(shield.read(f)["feeds"]) - set(config().get("feeds", {}))
         if k == "geo" and own_geo():                             # a schedule chosen before the key was stored
             p = config().get("plans", {}).get("geo")
@@ -1222,9 +1266,13 @@ def run_plans(f: dict) -> None:
                 timer_set(TIMERS["geo"], p)
                 config(geo_timer=True)
             continue
-        if not s["used"] or not new and not plan.due(s["plan"], s["last"], bool(s["error"])):
+        if not s["used"] or not new and not plan.due(s["plan"], s.get("count", s["last"]), bool(s["error"]) and "count" not in s):
             continue
-        if k == "check":
+        if k in ("crs", "stack"):
+            with contextlib.suppress(AgentError):                # another job is running, it starts after that
+                op_job_start({"kind": "stack-auto" if k == "stack" else k, "user": "auto"})
+                ran(k)
+        elif k == "check":
             look_for_updates()
         elif k == "geo":
             code, out = run("bash", STACK + "/stack.sh", "geo", timeout=300)
@@ -1232,18 +1280,6 @@ def run_plans(f: dict) -> None:
             countries.clear()
         else:
             op_feeds_update({"only": k})
-
-
-def op_auto_updates(a):
-    need(os.path.exists("/etc/dnf/automatic.conf"), "the package dnf-automatic is not installed")
-    t = read("/etc/dnf/automatic.conf")
-    need(a["type"] in ("security", "default") and a["reboot"] in ("never", "when-needed"), "unknown setting")
-    for k, v in (("upgrade_type", a["type"]), ("apply_updates", "yes"), ("reboot", a["reboot"])):
-        t, n = re.subn(rf"(?m)^#?\s*{k}\s*=.*$", f"{k} = {v}", t, count=1)
-        need(n, f"{k} was not found in /etc/dnf/automatic.conf")
-    write("/etc/dnf/automatic.conf", t)
-    run("systemctl", "enable" if a["on"] else "disable", "--now", TIMERS["dnf"], ok=True)
-    return {"ok": True}
 
 
 # --------------------------------------------------------------------- WAF
@@ -1627,7 +1663,7 @@ def _restore(a) -> dict:
                 config(**{k: d[k] for k in ("feeds", "et", "ran") if isinstance(d.get(k), dict)})
                 if isinstance(d.get("plans"), dict):
                     with contextlib.suppress(plan.PlanError, AttributeError):
-                        config(plans={k: plan.clean(k, x) for k, x in d["plans"].items()})
+                        config(plans={k: {**plan.clean(k, x), **({"since": int(time.time())} if k in ("crs", "stack") else {})} for k, x in d["plans"].items()})
                 if isinstance(d.get("keep_days"), int):
                     config(keep_days=d["keep_days"])
             elif p == STATS:

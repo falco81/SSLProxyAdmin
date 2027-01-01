@@ -58,14 +58,14 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 
 ### The application
 
-**In the browser.** Settings in the main menu, Application, *Look for a new version* lists everything newer than the running version with its changes and installs the version you choose. The sites keep running. If the new version does not start, the previous one comes back. The address of releases is set on the same page, by default it is the folder [`release`](release) of this repository.
+**In the browser.** Settings in the main menu, Updates, *Look for a new version* lists everything newer than the running version with its changes and installs the version you choose. The sites keep running. If the new version does not start, the previous one comes back. The address of releases is set on the same page, by default it is the folder [`release`](release) of this repository.
 
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.3.0.tar.gz
-tar xzf sslproxyadmin-1.3.0.tar.gz
-bash sslproxyadmin-1.3.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.4.0.tar.gz
+tar xzf sslproxyadmin-1.4.0.tar.gz
+bash sslproxyadmin-1.4.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -76,23 +76,26 @@ Settings, accounts, statistics and the configuration of nginx stay.
 
 ### The rest of the server
 
-- **nginx, ModSecurity and the rules**: Server, Updates. They are built for the newest stable nginx, and the previous state comes back when nginx does not start.
+- **nginx, ModSecurity and the rules**: Settings, Updates. They are built for the newest stable nginx, and the previous state comes back when nginx does not start.
 - **The system**: security updates install by themselves every day.
 
 ## Schedules of updates
 
-**Settings, Updates** shows everything that the server downloads by itself in one table: when, the last run, the next run, an error, and a button to run it now.
+**Settings, Updates** is the one place for updates of everything on the server. Each kind has a switch, a schedule, the last and the next run, its error and a button to run it now.
 
 | What | Until you change it | What can be chosen |
 |---|---|---|
-| new versions of this application, only announced | every day | day, week, off |
-| IPS signatures Emerging Threats, when they are switched on | every 6 hours | 1, 6 or 12 hours, day, week, off |
-| lists of attackers, when some are switched on | every 6 hours | 1, 6 or 12 hours, day, week, off |
+| looking for new versions of this application | every day | day, week, off |
+| installing them, always with a check of the signature | off | day, week, off |
+| WAF rules OWASP CRS, without a restart of nginx | off | day, week, month, off |
+| IPS signatures Emerging Threats, when they are in use | every 6 hours | 1, 6 or 12 hours, day, week, off |
+| lists of attackers, when some are in use | every 6 hours | 1, 6 or 12 hours, day, week, off |
 | database of countries | every month from DB-IP, twice a week with a key of MaxMind | day, twice a week, week, month, off |
+| nginx, ModSecurity and their modules; the program of MaxMind | off | day, week, month, off |
+| packages of the system (dnf-automatic), only security fixes or all, with or without a restart | as its timer on the server | day, week, off |
 | looking for updates of the system, nginx and the WAF | every 12 hours | 6 or 12 hours, day, week, off |
-| installing packages of the system (dnf-automatic) | as its timer on the server | day, week, off |
 
-nginx, ModSecurity and the OWASP rules are updated only by hand in **Server, Updates**. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
+Modules of nginx are built on the server, which takes several minutes and ends with a restart of nginx. It happens only when something newer exists, and the previous state comes back when nginx does not start. A `crs-setup.conf` edited by hand stays. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
 
 ## Backups
 

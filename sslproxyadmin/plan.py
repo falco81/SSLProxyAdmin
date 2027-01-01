@@ -8,9 +8,13 @@ from datetime import datetime, timedelta
 HOURS = {"1h": 1, "6h": 6, "12h": 12}
 # what can be chosen for each kind, and what applies until somebody chooses
 KINDS = {"app": ("day", "week", "off"), "et": ("1h", "6h", "12h", "day", "week", "off"), "lists": ("1h", "6h", "12h", "day", "week", "off"), "geo": ("day", "twice", "week", "month", "off"),
-         "check": ("6h", "12h", "day", "week", "off"), "dnf": ("day", "week", "off")}
+         "check": ("6h", "12h", "day", "week", "off"), "dnf": ("day", "week", "off"),
+         "crs": ("day", "week", "month", "off"), "stack": ("day", "week", "month", "off"), "install": ("day", "week", "off")}
+# offered when a kind that is off is switched on and had no schedule before
+ON = {"crs": "day", "stack": "week", "install": "day"}
 DEFAULTS = {"app": {"every": "day", "time": "05:00", "day": 0}, "et": {"every": "6h", "time": "04:00", "day": 0}, "lists": {"every": "6h", "time": "04:00", "day": 0},
-            "geo": {"every": "month", "time": "04:00", "day": 2}, "check": {"every": "12h", "time": "05:30", "day": 0}, "dnf": {"every": "day", "time": "06:00", "day": 0}}
+            "geo": {"every": "month", "time": "04:00", "day": 2}, "check": {"every": "12h", "time": "05:30", "day": 0}, "dnf": {"every": "day", "time": "06:00", "day": 0},
+            "crs": {"every": "off", "time": "03:00", "day": 0}, "stack": {"every": "off", "time": "03:30", "day": 6}, "install": {"every": "off", "time": "05:15", "day": 0}}
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 RETRY = 3600                                                     # a failed download is tried again after an hour
 
@@ -25,7 +29,12 @@ def clean(kind: str, d: dict) -> dict:
     t, day = str(d.get("time") or DEFAULTS[kind]["time"]), d.get("day", 0)
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) or type(day) is not int or not 0 <= day <= 6:
         raise PlanError("enter a valid time")
-    return {"every": d["every"], "time": t, "day": day}
+    return {"every": d["every"], "time": t, "day": day, **({"was": d["was"]} if d["every"] == "off" and d.get("was") in KINDS[kind][:-1] else {})}
+
+
+def back(kind: str, p: dict) -> str:
+    """How often it ran before it was switched off."""
+    return p["was"] if p.get("was") in KINDS[kind][:-1] else ON.get(kind) or DEFAULTS[kind]["every"]
 
 
 def _fits(p: dict, t: datetime) -> bool:

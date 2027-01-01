@@ -784,7 +784,6 @@ proxy("POST", "/network", "network_set", "admin", True, ("dev", *(f"ipv{v}.{k}" 
 proxy("POST", "/network/confirm", "network_confirm", "admin", note="network.confirmed")
 proxy("POST", "/network/cancel", "network_cancel", "admin", note="network.cancelled")
 proxy("GET", "/updates", "updates", "operator", keys=("check",))
-proxy("POST", "/updates/auto", "auto_updates", "admin", keys=("on", "type", "reboot"), note="updates")
 proxy("GET", "/jobs", "jobs", "operator")
 proxy("POST", "/jobs", "job_start", "admin", keys=("kind",), note="job")
 proxy("GET", "/jobs/{id}", "job_log", "operator", keys=("id", "off"))
@@ -994,12 +993,44 @@ def app_update_set(r, d):
 
 @route("POST", "/app/update/install", "admin", sudo=True)
 def app_update_install(r, d):
-    if remote.JOB["running"]:                                    # the installation restarts the service in the middle of it
-        raise ApiError("a backup is running, install the update when it finishes")
-    data, sig = release.download(update_url(), str(d["version"]))
-    agent.call("update", version=d["version"], data=base64.b64encode(data).decode(), signature=base64.b64encode(sig).decode())
+    install_release(str(d["version"]))
     r.audit("update.installed", d["version"])
     return {"ok": True}
+
+
+def install_release(version: str) -> None:
+    """The helper checks the signature and installs."""
+    if remote.JOB["running"]:                                    # the installation restarts the service in the middle of it
+        raise ApiError("a backup is running, install the update when it finishes")
+    data, sig = release.download(update_url(), version)
+    agent.call("update", version=version, data=base64.b64encode(data).decode(), signature=base64.b64encode(sig).decode())
+
+
+def install_plan() -> dict:
+    return {**plan.DEFAULTS["install"], **store.get("install.plan", {})}
+
+
+def install_last() -> int:
+    """A schedule that was just switched on waits for its time."""
+    return max(int(setting("install.at") or 0), install_plan().get("since", 0))
+
+
+def install_state() -> dict:
+    p, last, st = install_plan(), install_last(), agent.call("update_status")
+    return {"kind": "install", "options": plan.KINDS["install"], "used": True, "own": "", "plan": p, "back": plan.back("install", p), "last": max(int(setting("install.at") or 0), st.get("at", 0)), "next": plan.following(p, last), "new": new_version(),
+            "error": f"version {st.get('version')} could not be installed" if st.get("state") == "failed" and release.number(st["version"]) > release.number(__version__) else ""}
+
+
+def install_newest() -> None:
+    """The scheduled installation. A version that failed once is left for the administrator."""
+    st = agent.call("update_status")
+    if remote.JOB["running"] or st.get("state") == "running" or any(j["state"] == "running" for j in agent.call("jobs")["jobs"]):
+        return                                                   # tried again in a minute
+    setting("install.at", str(int(time.time())))
+    v = look_for_releases()
+    if v and not (st.get("state") == "failed" and st.get("version") == v[0]["version"]):
+        install_release(v[0]["version"])
+        remote.audit("", "", "update.installed", v[0]["version"])
 
 
 def app_plan() -> dict:
@@ -1009,7 +1040,7 @@ def app_plan() -> dict:
 
 def app_state() -> dict:
     p, last, err = app_plan(), int(setting("update.at") or 0), setting("update.error") or ""
-    return {"kind": "app", "options": plan.KINDS["app"], "used": True, "own": "", "plan": p, "last": last, "next": plan.following(p, last, bool(err)), "error": err, "new": new_version()}
+    return {"kind": "app", "options": plan.KINDS["app"], "used": True, "own": "", "plan": p, "back": plan.back("app", store.get("update.plan", {})), "last": last, "next": plan.following(p, last, bool(err)), "error": err, "new": new_version()}
 
 
 def look_for_releases() -> list:
@@ -1032,12 +1063,15 @@ def watch_releases():
             s = app_state()
             if plan.due(s["plan"], s["last"], bool(s["error"])):
                 look_for_releases()
+        with contextlib.suppress(Exception):
+            if plan.due(install_plan(), install_last()):
+                install_newest()
 
 
 @route("GET", "/plans", "admin")
 def plans(r, d):
     o = agent.call("plans")
-    o["plans"]["app"] = app_state()
+    o["plans"].update(app=app_state(), install=install_state())
     return o
 
 
@@ -1046,10 +1080,15 @@ def plans_set(r, d):
     k = str(d["kind"])
     p = plan.clean(k, d)
     if k == "app":
+        now = app_plan()["every"]
+        was = now if now != "off" else app_state()["back"]
         setting("update.auto", "0" if p["every"] == "off" else "1")
-        store.put("update.plan", {**p, "every": "day"} if p["every"] == "off" else p)
+        store.put("update.plan", {**p, "every": was, "was": was} if p["every"] == "off" else p)
+    elif k == "install":
+        now = install_plan()["every"]
+        store.put("install.plan", {**plan.clean(k, {**p, "was": now if now != "off" else install_state()["back"]}), "since": int(time.time())})
     else:
-        agent.call("plan_set", kind=k, **p)
+        agent.call("plan_set", kind=k, **p, **{x: str(d[x]) for x in ("type", "reboot") if x in d})
     r.audit("plan", f"{k}: {p['every']} {p['time']}")
     return app_state() if k == "app" else {"ok": True}
 

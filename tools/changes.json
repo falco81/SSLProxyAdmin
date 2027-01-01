@@ -1,4 +1,20 @@
 {
+  "1.4.0": {
+    "en": [
+      "Settings, Updates is now the one place for updates of everything. Updates moved there from the page Server and from the tab Application.",
+      "Every kind has its switch, schedule, last and next run and a button to run it now.",
+      "New schedules: installing new versions of this application, WAF rules OWASP CRS, and nginx with ModSecurity. They are off until you switch them on.",
+      "WAF rules can be updated alone, without building nginx and without a restart.",
+      "A crs-setup.conf edited by hand stays after an update. The program of MaxMind is updated too."
+    ],
+    "cs": [
+      "Nastavení, Aktualizace je teď jediné místo pro aktualizace všeho. Přesunuly se tam ze stránky Server a z karty Aplikace.",
+      "Každý druh má vypínač, plán, poslední a příští běh a tlačítko pro okamžité spuštění.",
+      "Nové plány: instalace nových verzí aplikace, pravidla WAF OWASP CRS a nginx s ModSecurity. Jsou vypnuté, dokud je nezapnete.",
+      "Pravidla WAF jde aktualizovat samostatně, bez sestavování nginx a bez restartu.",
+      "Ručně upravený crs-setup.conf po aktualizaci zůstane. Aktualizuje se i program MaxMind."
+    ]
+  },
   "1.3.0": {
     "en": [
       "Settings, Updates: schedules of all updates in one place, with the last run, the next run, errors and a button to run each of them now.",

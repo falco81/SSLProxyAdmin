@@ -38,6 +38,7 @@ ok("a failed one again after an hour", plan.due(d, now - 3600, True, now) and no
 ok("never run", plan.due(d, 0, now=now) and plan.following(d, 0, now=now) == now)
 for k in plan.KINDS:
     ok("default " + k, plan.clean(k, plan.DEFAULTS[k]) == plan.DEFAULTS[k])
+ok("switching on again", plan.back("et", {"was": "week"}) == "week" and plan.back("stack", {}) == "week" and plan.back("et", {"was": "off"}) == "6h" and plan.clean("et", {"every": "off", "was": "1h"})["was"] == "1h" and "was" not in plan.clean("et", {"every": "day", "was": "1h"}))
 for e in ("day", "week", "twice", "month"):
     for i in range(7):
         p = {"every": e, "time": "04:05", "day": i if e in ("week", "twice") else 0}

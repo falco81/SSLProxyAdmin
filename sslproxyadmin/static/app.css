@@ -153,3 +153,4 @@ tr.go{cursor:pointer}tr.go:hover td{background:var(--raised)}tbody:last-child tr
 @media (max-width:640px){.hero-b .btn{flex:1 1 auto}.runs thead{display:none}.runs tr{display:grid;padding:.6rem 0;border-top:1px solid var(--line)}.runs td{border:0;padding:.15rem 1.3rem;text-align:left}.runs td.acts{white-space:normal;text-align:left}.runs td[data-l]::before{content:attr(data-l) ": ";color:var(--ink3)}}
 /* lists without a heading start with a space, not with a line at the very edge */
 .panel>.tw:first-child,.panel>.ev:first-child{padding-top:.35rem}.panel>.tw:first-child>table>tbody:first-child>tr:first-child>td,.panel>.ev:first-child{border-top:0}.panel>.tw:last-child{padding-bottom:.35rem}
+.switch:disabled{opacity:.45;cursor:default}

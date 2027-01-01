@@ -4,8 +4,10 @@
 #   stack.sh install  first installation: build, nginx, the basic configuration from stack/base
 #   stack.sh geo      downloads the database of countries (MaxMind with a key, otherwise DB-IP)
 #   stack.sh latest   prints the newest versions
+#   stack.sh auto     the same as update, but only when something newer exists; for the schedule
+#   stack.sh crs      only the rules of OWASP CRS, without a build and without a restart
 #   stack.sh update   builds and installs them; the previous state comes back when nginx does not start
-# The configuration in /etc/nginx stays, only the rules of CRS and waf/base.conf are replaced.
+# The configuration in /etc/nginx stays, only the rules of CRS and waf/base.conf are replaced. waf/crs/crs-setup.conf stays when it was edited.
 set -Eeuo pipefail
 W=/usr/local/src/sslproxy PFX=/usr/local/modsecurity MOD=/usr/lib64/nginx/modules SAVE=/var/lib/sslproxyadmin/root/stack
 GH=https://github.com
@@ -18,6 +20,10 @@ newest() { # url, pattern of a release tag
 }
 nginx_newest() { dnf -q --disableexcludes=all --disablerepo='*' --enablerepo=nginx-stable repoquery --latest-limit=1 --arch "$(uname -m)" --qf '%{version}\n' nginx | grep -E '^[0-9.]+$' | sort -V | tail -1; }
 installed() { nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+'; }
+
+have_modsec() { basename "$(readlink -f "$PFX/lib/libmodsecurity.so.3")" | sed 's/^.*\.so\.//'; }
+have_crs() { grep -oEm1 'ver\. ?[0-9.]+' /etc/nginx/waf/crs/rules/REQUEST-901-INITIALIZATION.conf | grep -oE '[0-9]+\.[0-9]+\.[0-9]+'; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; } # is the first version newer than the second
 
 latest() {
   echo "nginx=$(nginx_newest)"
@@ -55,12 +61,17 @@ R
     pcre2-devel yajl yajl-devel libxml2-devel libcurl-devel openssl-devel zlib-devel libmaxminddb libmaxminddb-devel
 }
 
-maxmind() { # the program of MaxMind, newest release, with a timer twice a week
+geoprogram() { # the program of MaxMind, newest release; it is in no repository, so dnf does not update it. Every step has to succeed.
   T=$(mktemp -d); G=$GH/maxmind/geoipupdate/releases
-  N=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$G/latest" | sed 's,.*/v,,'); F=geoipupdate_${N}_linux_amd64.rpm
-  curl -fsSL -o "$T/$F" "$G/download/v$N/$F"; curl -fsSL -o "$T/sum" "$G/download/v$N/checksums-sha256.txt"
-  (cd "$T" && grep " $F\$" sum | sha256sum -c -)
-  dnf -y install "$T/$F"; rm -rf "$T"
+  N=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$G/latest" | sed 's,.*/v,,') && [[ $N =~ ^[0-9.]+$ ]] || return 1
+  if [ "$(rpm -q --qf '%{VERSION}' geoipupdate 2>/dev/null)" = "$N" ]; then rm -rf "$T"; echo "geoipupdate $N is the newest"; return 0; fi
+  F=geoipupdate_${N}_linux_amd64.rpm
+  curl -fsSL -o "$T/$F" "$G/download/v$N/$F" && curl -fsSL -o "$T/sum" "$G/download/v$N/checksums-sha256.txt" &&
+    (cd "$T" && grep " $F\$" sum | sha256sum -c -) && dnf -y install "$T/$F" && rm -rf "$T"
+}
+
+maxmind() { # with a timer twice a week
+  geoprogram
   cat > /etc/systemd/system/geoipupdate.service <<'R'
 [Unit]
 Description=Download of the GeoLite2 database
@@ -103,6 +114,12 @@ jobs() { # one compiler needs about 1.5 GB of memory
   echo $((M < 1 ? 1 : M < N ? M : N))
 }
 
+EDITED=
+setup_edited() { # crs-setup.conf changed by hand stays; without the sources of its version nobody can tell, so it stays too
+  S=/etc/nginx/waf/crs/crs-setup.conf; EDITED=
+  if [ -f "$S" ] && ! cmp -s "$S" "$W/crs/crs-setup.conf.example"; then EDITED=1; echo "crs-setup.conf was edited, it stays"; fi
+}
+
 build() {
   mkdir -p "$W"; chmod 700 "$W"
   J=$(jobs); export J
@@ -112,6 +129,7 @@ build() {
   fetch modsec $MODSEC "$(newest $MODSEC '^v3\.[0-9]+\.[0-9]+$')"
   fetch connector $CONN "$(newest $CONN '^v1\.[0-9]+\.[0-9]+$')"
   fetch geoip2 $GEO2 "$(newest $GEO2 '^3\.[0-9]+$')"
+  setup_edited
   fetch crs $CRS "$(newest $CRS '^v4\.[0-9]+\.[0-9]+$')"
   say "ModSecurity, this takes a few minutes"
   rm -rf "$W/stage"
@@ -144,7 +162,7 @@ put() {
   install -m 755 "$W"/nginx/objs/ngx_http_modsecurity_module.so "$W"/nginx/objs/ngx_http_geoip2_module.so "$W"/nginx/objs/ngx_stream_geoip2_module.so "$MOD/"
   mkdir -p /etc/nginx/waf/crs
   rm -rf /etc/nginx/waf/crs/rules; cp -r "$W/crs/rules" /etc/nginx/waf/crs/
-  cp "$W/crs/crs-setup.conf.example" /etc/nginx/waf/crs/crs-setup.conf
+  [ -n "$EDITED" ] || cp "$W/crs/crs-setup.conf.example" /etc/nginx/waf/crs/crs-setup.conf
   cp "$W/modsec/unicode.mapping" /etc/nginx/waf/
   sed -E -e 's/^SecRuleEngine .*/SecRuleEngine On/' -e 's#^SecAuditLog .*#SecAuditLog /var/log/nginx/modsec/audit.log#' -e 's/^SecAuditLogParts .*/SecAuditLogParts ABHZ/' \
     -e 's/^SecAuditLogRelevantStatus .*/SecAuditLogRelevantStatus "^(?:403|413|5)"/' -e 's#^Sec(Tmp|Data)Dir .*#Sec\1Dir /var/cache/nginx/modsec/#' \
@@ -228,4 +246,36 @@ update() {
   trap - ERR
   say "Done: nginx $(installed), ModSecurity $(ls "$PFX"/lib | grep -oE 'so\.3\.[0-9]+\.[0-9]+' | head -1 | cut -c4-), CRS $(grep -oEm1 'ver\. ?[0-9.]+' /etc/nginx/waf/crs/rules/REQUEST-901-INITIALIZATION.conf | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
 }
-case "${1:-}" in latest|update|packages|geo) "$1" ;; install) install_all ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac
+
+auto() {
+  if rpm -q geoipupdate >/dev/null 2>&1; then geoprogram || echo "geoipupdate could not be updated"; fi
+  NEW=$(latest)
+  for X in nginx modsecurity crs; do grep -qE "^$X=[0-9.]+$" <<< "$NEW" || { echo "The newest version of $X could not be found"; exit 1; }; done
+  v() { grep "^$1=" <<< "$NEW" | cut -d= -f2; }
+  echo "installed: nginx $(installed), ModSecurity $(have_modsec), CRS $(have_crs)"; echo "newest:    nginx $(v nginx), ModSecurity $(v modsecurity), CRS $(v crs)"
+  if newer "$(v nginx)" "$(installed)" || newer "$(v modsecurity)" "$(have_modsec)" || newer "$(v crs)" "$(have_crs)"; then update; else echo "Nothing newer exists."; fi
+}
+
+crs() {
+  T=$(newest $CRS '^v4\.[0-9]+\.[0-9]+$'); [ -n "$T" ]; H=$(have_crs)
+  if ! newer "${T#v}" "$H"; then echo "OWASP CRS $H is the newest."; return; fi
+  mkdir -p "$W"; chmod 700 "$W"; setup_edited
+  fetch crs $CRS "$T"
+  rm -rf "$SAVE-crs"; mkdir -p "$SAVE-crs"; chmod 700 "$SAVE-crs"; cp -a /etc/nginx/waf/crs "$SAVE-crs/"
+  back() {
+    trap - ERR
+    say "It did not work, the previous rules come back"
+    rm -rf /etc/nginx/waf/crs; cp -a "$SAVE-crs/crs" /etc/nginx/waf/crs; labels
+    nginx -t && systemctl reload nginx
+    exit 1
+  }
+  trap back ERR
+  rm -rf /etc/nginx/waf/crs/rules; cp -r "$W/crs/rules" /etc/nginx/waf/crs/
+  [ -n "$EDITED" ] || cp "$W/crs/crs-setup.conf.example" /etc/nginx/waf/crs/crs-setup.conf
+  chmod -R u=rwX,go=rX /etc/nginx/waf/crs; chown -R root:root /etc/nginx/waf/crs; labels
+  nginx -t
+  systemctl reload nginx
+  trap - ERR
+  say "Done: OWASP CRS $H -> $(have_crs)"
+}
+case "${1:-}" in latest|update|auto|crs|packages|geo) "$1" ;; install) install_all ;; *) sed -n '2,11p' "$0"; exit 2 ;; esac
