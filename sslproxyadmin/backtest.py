@@ -195,11 +195,15 @@ def _page(p, o, step, problem):
     if c == 400 and not o["https"] and p["tls"]:
         problem("need_https", "bad", "page", [{"do": "scheme", "v": "https"}])
     elif c >= 500:
-        problem("own_5xx", "bad", "page", c=c)
+        problem("behind" if c in (502, 503, 504) else "own_5xx", "bad", "page", c=c)
     elif c == 421:
         problem("misdirected", "bad", "page", [{"do": "ssl_name", "v": ""}] if o["name"] != o["host"] else [], name=o["name"], host=o["host"])
     elif c == 404:
         problem("missing", "warn", "page", u=o["uri"])
+    elif c == 403:
+        problem("forbidden", "warn", "page", u=o["uri"])
+    elif c == 405:
+        problem("method", "tip", "page")
     elif c == 400:
         problem("refuses", "warn", "page", host=o["host"])
     elif c in (301, 302, 303, 307, 308):
@@ -210,7 +214,7 @@ def _page(p, o, step, problem):
             problem("loop", "bad", "page", u=p["location"])
     if p["ms"] > 3000:
         problem("slow", "warn", "page", n=p["ms"])
-    state = "bad" if bad or c >= 500 or c == 421 or c == 400 and p["tls"] else "warn" if c in (400, 404) or p["ms"] > 3000 else "ok"
+    state = "bad" if bad or c >= 500 or c == 421 or c == 400 and p["tls"] else "warn" if c in (400, 403, 404) or p["ms"] > 3000 else "ok"
     step("page", state, p["ms"], **{k: p[k] for k in ("code", "size", "type", "server", "location", "title")}, uri=o["uri"])
 
 

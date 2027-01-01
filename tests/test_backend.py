@@ -26,7 +26,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/silent":
             time.sleep(3)
             return
-        self.send_response(502 if p == "/own" else 301 if p in ("/loop", "/away") else 404 if p == "/missing" else 200)
+        self.send_response(502 if p == "/own" else 500 if p == "/crash" else 403 if p == "/forbidden" else 405 if p == "/method" else 301 if p in ("/loop", "/away") else 404 if p == "/missing" else 200)
         self.send_header("Content-Length", "31")
         if p == "/big":
             self.send_header("X-Big", "a" * 20000)
@@ -87,11 +87,13 @@ def test_plain():
     page = r["targets"][0]["steps"][-1]
     assert r["level"] == "ok" and page["code"] == 200 and page["title"] == "Mail & more" and not codes(r)
     assert H.seen["host"] == "app.example.com" and H.seen["x-forwarded-proto"] == "https"
-    for path, code in {"/big": "big", "/twice": "twice", "/own": "own_5xx", "/loop": "loop", "/close": "closed"}.items():
+    for path, code in {"/big": "big", "/twice": "twice", "/own": "behind", "/crash": "own_5xx", "/loop": "loop", "/close": "closed"}.items():
         r = run(u, path)
         assert codes(r) == [code] and r["level"] == "bad", (path, r)
     assert codes(run(u, "/missing")) == ["missing"] and codes(run(u, "/away")) == ["elsewhere"]
     assert codes(run(u, "/date")) == []
+    assert codes(run(u, "/forbidden")) == ["forbidden"] and run(u, "/forbidden")["level"] == "warn"
+    assert codes(run(u, "/method")) == ["method"] and run(u, "/method")["level"] == "ok"
     backtest.ANSWER = 1
     assert codes(run(u, "/silent")) == ["silent"]
     backtest.ANSWER = 15

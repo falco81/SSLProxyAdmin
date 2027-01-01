@@ -1,4 +1,14 @@
 {
+  "1.5.1": {
+    "en": [
+      "Test of a backend: a page refused with code 403 is no longer shown as working.",
+      "Errors 502, 503 and 504 that come from the backend itself are explained: its web server cannot reach the application behind it."
+    ],
+    "cs": [
+      "Test backendu: stránka odmítnutá kódem 403 se už neukazuje jako funkční.",
+      "Chyby 502, 503 a 504, které vrací sám backend, jsou vysvětlené: jeho webový server se nedostane k aplikaci za ním."
+    ]
+  },
   "1.5.0": {
     "en": [
       "Test of a backend at every path of a site: it makes a real request the same way as nginx and shows the way step by step: name, connection, encryption, certificate and page, with times.",
