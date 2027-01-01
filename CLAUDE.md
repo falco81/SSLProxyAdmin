@@ -10,6 +10,8 @@
 - `install.sh` without parameters asks and installs everything, also on a clean AlmaLinux 9. `--yes` takes answers from the environment, `--upgrade` upgrades.
 - The newest version in the command line example of README.md has to match the release.
 - Dark is the default appearance of the web interface.
+- Before a release of a changed web interface `tests/pages.js` has to open every page and tab on a test server without a problem.
+- Settings in the main menu hold everything about the application; the gear next to the name only what belongs to the signed-in user.
 - Released packages are never changed; `python3 tools/release.py check` must pass before a push.
 - The code runs with the system Python 3.9 and its standard library only. No pip packages, no build of the JavaScript.
 - Files in `/etc/nginx` are the only source of truth. Edits by hand must keep working: change files only through `ngx.py` and `model.py`, which keep everything else as it is.

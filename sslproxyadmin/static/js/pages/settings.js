@@ -2,10 +2,14 @@ import { html, useState, useEffect, Ico, Btn, Note, Head, Panel, Field, In, Num,
 import { t, te, tn, dt, ago, size, lang, setLang } from "../i18n.js";
 import { api, can, go, S, set, setTheme, qs, refresh } from "../state.js";
 export const prefs = async o => { const p = { ...S.me.prefs, ...o }; if (o.lang) { setLang(o.lang); try { localStorage.lang = o.lang; } catch { } } if (o.theme) setTheme(o.theme); set({ me: { ...S.me, prefs: p } }); try { await api("/me", { prefs: p }); } catch (e) { fail(e); } };
+/** Settings of the whole application, only for administrators. */
 export function Settings({ q }) {
-  const tab = q.tab || "me", T = { me: Me, users: Users, backup: Backups, update: Update, audit: Audit }[tab] || Me;
-  return html`<${Head} title=${t("Settings")}/><${Tabs} v=${tab} set=${v => go("/settings?tab=" + v)} tabs=${[["me", t("My account")], can("admin") && ["users", t("Accounts")], can("admin") && ["backup", t("Backups")], can("admin") && ["update", t("Application")], can("admin") && ["audit", t("Who did what")]]}/><${T} q=${q}/>`;
+  if (!can("admin")) return html`<${Account}/>`;
+  const T = { update: Update, users: Users, backup: Backups, audit: Audit }, tab = T[q.tab] ? q.tab : "update";
+  return html`<${Head} title=${t("Settings")}/><${Tabs} v=${tab} set=${v => go("/settings?tab=" + v)} tabs=${[["update", t("Application")], ["users", t("Accounts")], ["backup", t("Backups")], ["audit", t("Who did what")]]}/><${T[tab]} q=${q}/>`;
 }
+/** What belongs to the signed-in person: appearance, password, two-step sign-in. */
+export const Account = () => html`<${Head} title=${t("My account")} sub=${S.me.name}/><${Me}/>`;
 const Pw = ({ v, set, ac = "new-password", ...p }) => html`<input class="in" type="password" autocomplete=${ac} value=${v} onInput=${e => set(e.target.value)} ...${p}/>`;
 function Me() {
   const [o, so] = useState(""), [a, sa] = useState(""), [c, sc] = useState(""), [b, run] = useBusy(), [tw, st] = useState(null), [code, sco] = useState(""), th = S.me.prefs.theme || "dark";

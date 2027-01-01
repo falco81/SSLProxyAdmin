@@ -57,14 +57,14 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 
 ### The application
 
-**In the browser.** Settings, Application, *Look for a new version* lists everything newer than the running version with its changes and installs the version you choose. The sites keep running. If the new version does not start, the previous one comes back. The address of releases is set on the same page, by default it is the folder [`release`](release) of this repository.
+**In the browser.** Settings in the main menu, Application, *Look for a new version* lists everything newer than the running version with its changes and installs the version you choose. The sites keep running. If the new version does not start, the previous one comes back. The address of releases is set on the same page, by default it is the folder [`release`](release) of this repository.
 
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.1.1.tar.gz
-tar xzf sslproxyadmin-1.1.1.tar.gz
-bash sslproxyadmin-1.1.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.1.2.tar.gz
+tar xzf sslproxyadmin-1.1.2.tar.gz
+bash sslproxyadmin-1.1.2/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -104,7 +104,7 @@ sslproxyadmin passwd admin
 
 ## Development
 
-The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py` and `tools/check_i18n.py` must pass.
+The code is Python 3.9 without packages and JavaScript without a build. `python3 tests/test_core.py`, `tests/test_release.py` and `tools/check_i18n.py` must pass. `tests/pages.js` opens every page of a test server in a browser.
 
 A release is made by raising the version in `sslproxyadmin/__init__.py`, describing it in `tools/changes.json` and running `python3 tools/release.py build --key FILE`. The private key never belongs to the repository; the tool refuses a key inside it, and `tools/release.py check` and the checks on GitHub look for private keys in all files and packages.
 

@@ -1,4 +1,16 @@
 {
+  "1.1.2": {
+    "en": [
+      "Settings are in the main menu: updates of the application, accounts, backups and who did what.",
+      "The gear next to the name of the user opens only the own account: language, colors, password and two-step sign-in.",
+      "Fixed: the tab Kinds of robots on the page Robots and AI could not be shown in version 1.1.1."
+    ],
+    "cs": [
+      "Nastavení je v hlavním menu: aktualizace aplikace, účty, zálohy a kdo co udělal.",
+      "Kolečko u jména uživatele otevře jen vlastní účet: jazyk, barvy, heslo a dvoufázové přihlášení.",
+      "Opraveno: karta Druhy robotů na stránce Roboti a AI nešla ve verzi 1.1.1 zobrazit."
+    ]
+  },
   "1.1.1": {
     "en": [
       "Fixed: the tab Traps on the page Robots and AI stayed empty and nothing in the menu could be opened after it.",

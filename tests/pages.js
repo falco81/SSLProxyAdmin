@@ -1,0 +1,21 @@
+// Opens every page and every tab in a browser and fails when one of them cannot be shown. Run it before a release on a test server:
+//   SPA_URL=https://proxy.example.com SPA_PASSWORD=... node tests/pages.js        (needs Playwright; SPA_LOCALE=cs-CZ for the Czech texts)
+// SPA_IP=127.0.0.1 sends the name to another address, SPA_PART=1/3 opens only a third of the pages, SPA_VERBOSE=1 lists them.
+const { chromium } = require("playwright");
+(async () => {
+  const { SPA_URL: B, SPA_PASSWORD: pw, SPA_USER: user = "admin", SPA_IP: ip, SPA_LOCALE: locale = "en-US", SPA_PART: part = "1/1" } = process.env, host = new URL(B).hostname, [n, of] = part.split("/").map(Number);
+  const b = await chromium.launch({ args: ip ? [`--host-resolver-rules=MAP ${host} ${ip}`] : [], proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: host } : undefined });
+  const p = await (await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1300, height: 850 }, locale })).newPage(); p.setDefaultTimeout(8000);
+  let at = "sign-in", views = 0, bad = 0; const fail = m => { bad++; console.log(`FAILED  ${at}: ${m}`); };
+  p.on("pageerror", e => fail(e.message)); p.on("console", m => m.type() === "error" && !/status of (401|4\d\d)/.test(m.text()) && fail(m.text())); p.on("response", r => r.status() >= 400 && r.status() !== 401 && fail(`${r.status()} ${r.url()}`));
+  await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a"); await p.waitForTimeout(600);
+  const look = async () => { views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); };
+  const links = [...new Set(await p.$$eval("aside a[href^='/']", l => l.map(a => a.getAttribute("href"))))].filter((_, i) => i % of === n - 1);
+  const seen = new Set(links.concat(await p.$$eval("aside a[href^='/']", l => l.map(a => a.getAttribute("href")))));
+  for (const u of links) {                                       // the list grows: pages of sites and other details are opened too
+    at = u; await p.goto(B + u); await p.waitForTimeout(450); await look(); for (const x of await p.$$eval("main a[href^='/']", l => l.map(a => a.getAttribute("href")))) if (!x.includes("?") && !seen.has(x)) { seen.add(x); links.push(x); }
+    const tabs = p.locator(".tabs button, .tabs a"), k = await tabs.count();
+    for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); }
+  }
+  console.log(`${views} views, ${bad} problems`); await b.close(); process.exit(bad ? 1 : 0);
+})().catch(e => { console.log(e.message); process.exit(1); });
