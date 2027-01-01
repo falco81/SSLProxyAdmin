@@ -88,6 +88,12 @@ def test_robots_log():
         x = get("/.env", 404, "GPTBot", "trap")
         c.db.execute("INSERT INTO bot(t,site,ip,cc,kind,name,act,path,req) VALUES(?,?,?,?,?,?,?,?,?)", (int(time.time()), *x[1:]))
         r = c.robots(act="stop", kind="ai")
+        from sslproxyadmin import agent
+        now = int(time.time())
+        agent.COL = c
+        for site, t in (("old.example.com", now - 7200), ("bad.example.com", now - 600), ("bad.example.com", now - 7000)):
+            c.db.execute("INSERT INTO minute(t, site, total, server) VALUES(?,?,40,20)", (t, site))
+        assert [x["site"] for x in agent.failing(now)] == ["bad.example.com"]      # a repaired site is not reported
         assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(act="allow")["total"] == 0
 
 

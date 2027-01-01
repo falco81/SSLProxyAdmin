@@ -1,4 +1,14 @@
 {
+  "1.10.1": {
+    "en": [
+      "The warning about failing backends is shown only while the errors last. It says which site it is, and it disappears half an hour after the last error. Errors repaired long ago are not counted.",
+      "The overview says what exactly to change instead of one general sentence."
+    ],
+    "cs": [
+      "Upozornění na chyby cílového serveru se ukazuje, jen dokud chyby trvají. Řekne, o který web jde, a zmizí půl hodiny po poslední chybě. Dávno opravené chyby se nepočítají.",
+      "Přehled říká, co přesně změnit, místo jedné obecné věty."
+    ]
+  },
   "1.10.0": {
     "en": [
       "Robots and AI have a log: which robots came, what they opened and whether they were refused, slowed down, verified or let through. It can be filtered by kind, program, address, path and site, for an hour up to a month. Records from the present logs are added after the upgrade.",

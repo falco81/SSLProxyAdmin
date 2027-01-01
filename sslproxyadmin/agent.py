@@ -726,7 +726,7 @@ def op_overview(_):
     c = []
     with contextlib.suppress(AgentError):
         c = cert_info(read(cert_paths()[0]))[:1]
-    return {"live": live, "advice": len([x for x in advisor.get("list", []) if x["level"] > 1]), "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
+    return {"live": live, "advice": [x for x in advisor.get("list", []) if x["level"] > 1], "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
             "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
             "kernel": os.uname().release, "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
             "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
@@ -1986,10 +1986,11 @@ def op_advice(a):
         add("workers", 2, have=o["worker_processes"], want=cpus, set={"worker_processes": "auto"})
     if o["gzip"] != "on":
         add("gzip", 1, set={"gzip": "on", "gzip_types": "text/css application/javascript text/javascript application/json image/svg+xml", "gzip_min_length": "1024", "gzip_proxied": "any", "gzip_vary": "on"})
-    if s["total"] > 1000 and s["server"] > s["total"] * .03:
-        add("errors", 2, n=s["server"], share=round(100 * s["server"] / s["total"], 1))
-    if s["total"] > 1000 and s["limited"] > s["total"] * .03:
-        add("limits", 2, n=s["limited"], share=round(100 * s["limited"] / s["total"], 1))
+    for x in failing(now):
+        add("errors", 2, **x)
+    day = COL.stats(24)["total"]
+    if day["total"] > 1000 and day["limited"] > day["total"] * .03:
+        add("limits", 2, n=day["limited"], share=round(100 * day["limited"] / day["total"], 1))
     single = [x["names"][0] for x in model.sites(f) if x["enabled"] and not x["admin"] and not any(l["target"].split("://")[-1].split("/")[0] in {p["name"] for p in balance.pools(f)} for l in x["locations"])]
     if single:
         add("single", 0, n=len(single))
@@ -2008,6 +2009,12 @@ def op_advice(a):
 
 
 # ------------------------------------------------------------- background
+
+def failing(now: int) -> list[dict]:
+    """Sites whose backend fails now: many errors in three hours and some of them in the last half an hour."""
+    l = COL.q("SELECT site, SUM(total) total, SUM(server) n, SUM(CASE WHEN t>? THEN server ELSE 0 END) fresh FROM minute WHERE t>? AND site<>'' GROUP BY site", now - 1800, now - 3 * 3600)
+    return [{"site": x["site"], "n": x["n"], "share": round(100 * x["n"] / x["total"], 1)} for x in sorted(l, key=lambda x: -x["n"]) if x["n"] >= 10 and x["fresh"] and x["n"] > x["total"] * .03][:3]
+
 
 def watch_logs():
     n, robots_at = 0, None

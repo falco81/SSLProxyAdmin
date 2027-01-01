@@ -69,9 +69,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.10.0.tar.gz
-tar xzf sslproxyadmin-1.10.0.tar.gz
-bash sslproxyadmin-1.10.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.10.1.tar.gz
+tar xzf sslproxyadmin-1.10.1.tar.gz
+bash sslproxyadmin-1.10.1/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

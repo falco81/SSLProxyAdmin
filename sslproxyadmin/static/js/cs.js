@@ -1426,8 +1426,6 @@ export const CS = {
   "nginx has {h} processes but the machine has {w} processors.": "nginx má procesů {h}, ale stroj má procesorů {w}.",
   "Turn on compression": "Zapněte kompresi",
   "Pages and scripts are sent uncompressed. With compression they load faster.": "Stránky a skripty se posílají nekomprimované. S kompresí se načtou rychleji.",
-  "Backends often fail": "Cílové servery často selhávají",
-  "{s} % of requests ended with an error of a backend. Look into the log and consider a second server.": "{s} % požadavků skončilo chybou cílového serveru. Podívejte se do záznamů a zvažte druhý server.",
   "Limits refuse many requests": "Limity odmítají hodně požadavků",
   "{s} % of requests were over a limit. Either it is an attack, or the limits are too strict.": "{s} % požadavků překročilo limit. Buď je to útok, nebo jsou limity moc přísné.",
   "Sites on a single server": "Weby na jediném serveru",
@@ -1459,7 +1457,6 @@ export const CS = {
   "Networks with a bad reputation": "Sítě se špatnou pověstí",
   "Requests in a week": "Požadavky za týden",
   "Robots and traps": "Roboti a pasti",
-  "The server could use more resources or another setting.": "Serveru by prospělo víc prostředků nebo jiné nastavení.",
   "At once for opening a trap": "Hned za otevření pasti",
   "At once for pretending to be a search engine": "Hned za vydávání se za vyhledávač",
   "The real owner of the address is verified in DNS.": "Skutečný vlastník adresy se ověřuje v DNS.",
@@ -2131,5 +2128,7 @@ export const CS = {
   "Who opened a trap": "Kdo spadl do pasti",
   "let through": "vpuštěno",
   "Let through": "Vpuštěno",
+  "The backend of {n} fails": "Cílový server webu {n} selhává",
+  "In the last three hours {s} % of requests ended with an error. The message disappears half an hour after the last one.": "Za poslední tři hodiny skončilo chybou {s} % požadavků. Zpráva zmizí půl hodiny po poslední chybě.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };

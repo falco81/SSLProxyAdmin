@@ -1,5 +1,6 @@
 import { html, useState, Ico, Btn, Note, Head, Panel, CC, Seg, Empty, Meter, State, useApi, Chart, Bars } from "../ui.js";
 import { World } from "../map.js";
+import { ADV } from "./system.js";
 import { t, tn, nf, short, ago, dur, size, land } from "../i18n.js";
 import { api, qs, can, go } from "../state.js";
 
@@ -31,7 +32,7 @@ export function problems(o) {
   if (o.reboot) l.push(["warn", t("A restart of the server is needed to use the new kernel."), "/system?tab=updates"]);
   if (o.selinux === "Permissive" || o.selinux === "Disabled") l.push(["warn", t("SELinux does not protect this server now."), "/system?tab=selinux"]);
   const sec = o.updates?.packages?.filter(p => p.security).length; if (sec) l.push(["warn", t("Security updates are waiting: {n}", { n: tn(sec, "package") }), "/system?tab=updates"]);
-  if (o.advice) l.push(["warn", t("The server could use more resources or another setting."), "/system?tab=advice"]);
+  for (const x of o.advice || []) l.push(["warn", ADV(x).join(". "), "/system?tab=advice"]);
   const st = Object.values(o.updates?.stack || {}).filter(x => x.new && x.new !== x.have).length; if (st) l.push(["", t("A new version of nginx, ModSecurity or the WAF rules is available."), "/system?tab=updates"]);
   return l;
 }
