@@ -31,7 +31,7 @@ import time
 import zlib
 from urllib.parse import urlsplit
 
-from . import __version__, balance, collect, fw, model, plan, release, shield
+from . import __version__, backtest, balance, collect, fw, model, plan, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -1741,6 +1741,23 @@ def probe(url: str) -> dict:
 def op_probe(a):
     u = str(a["url"])
     return probe("tcp://" + balance.server_addr(u[6:]) if u.startswith("tcp://") else model._target(u))
+
+
+def op_backend_test(a):
+    """One real request to a backend with the settings of a form that may not be saved yet."""
+    u, host = model._target(a["url"]), str(a.get("host") or "").strip().lower()
+    need(model.NAME.fullmatch(host) and "*" not in host, "enter at least one host name")
+    path, loc, mod, name = str(a.get("path") or "/"), str(a.get("loc") or "/"), str(a.get("mod") or ""), str(a.get("name") or "").strip().lower()
+    need(re.fullmatch(r"/[!-~]{0,900}", path), f"wrong path {path}")
+    need(not name or model.NAME.fullmatch(name) and "*" not in name, f"{name} is not a host name")
+    f = nginx_files()
+    site = next((s for s in model.sites(f) if host in s["names"]), None)
+    ca = site["ca"] if site and os.path.isfile(site["ca"]) else model.CA_BUNDLE
+    m = re.search(r"(?m)^\s*proxy_buffer_size\s+(\d+)([kKmM]?);", f.get(model.SNIP + "/proxy.conf", ""))
+    group = next((p for p in balance.pools(f) if p["name"] == urlsplit(u).hostname), None)
+    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "verify": bool(a.get("verify")), "ca": ca, "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
+                            "buffer": int(m[1]) * {"": 1, "k": 1024, "m": 1 << 20}[m[2].lower()] if m else 4096, "info": lambda pem: (cert_info(pem) or [{}])[0]},
+                        [s["addr"] for s in group["servers"] if not s["down"]] if group else None)
 
 
 # --------------------------------------- reputation, signatures, DH parameters

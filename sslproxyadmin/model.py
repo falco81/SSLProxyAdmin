@@ -277,11 +277,17 @@ def _listens(s: Node) -> list[str]:
     return [" ".join(n.args) for n in s.all("listen")]
 
 
+def ssl_name(n: Node) -> str:
+    """The fixed name that the certificate of a backend is checked for."""
+    return next((a for a in n.get("proxy_ssl_name") or [] if "$" not in a), "")
+
+
 def _loc(n: Node, i: int) -> dict:
     a = n.args
     mod, path = (a[0], a[1]) if len(a) > 1 else ("", a[0] if a else "/")
     o = {"i": i, "mod": mod, "path": path, "kind": "other", "target": "", "code": "", "waf_off": n.get("modsecurity") == ["off"],
-         "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"]}
+         "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"],
+         "ssl_name": ssl_name(n)}
     if n.get("proxy_pass"):
         o.update(kind="proxy", target=n.get("proxy_pass")[0])
     elif n.get("return"):
@@ -317,7 +323,7 @@ def sites(files: dict) -> list[dict]:
                         "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": "snippets/mtls.conf" in inc, "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
-                        "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "log": (s.get("access_log") or [""])[0]})
+                        "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
     return out
 
 
@@ -378,6 +384,11 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
             n.put("proxy_buffering", "off", before=["proxy_pass"])
         else:
             n.remove("proxy_buffering")
+        # the name that the certificate of the backend is checked for; without it nginx takes the name of the site
+        name, was = str(d.get("ssl_name") or "").strip().lower(), ssl_name(n)
+        if kind == "proxy" and "ssl_name" in d and name != was.lower():
+            need(not name or NAME.fullmatch(name) and "*" not in name, f"{name} is not a host name")
+            _toggle(n, "proxy_ssl_name", name, name, before=["proxy_pass"])
     order.append(n)
 
 

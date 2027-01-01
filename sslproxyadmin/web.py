@@ -757,6 +757,7 @@ proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "limit", "after
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url",))
+proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")

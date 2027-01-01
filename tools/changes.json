@@ -1,4 +1,16 @@
 {
+  "1.5.0": {
+    "en": [
+      "Test of a backend at every path of a site: it makes a real request the same way as nginx and shows the way step by step: name, connection, encryption, certificate and page, with times.",
+      "It explains in plain words why visitors would get error 502 or 504 and offers a repair with one click.",
+      "The name that the certificate of a backend is checked for can be set. nginx takes the name of the site, which fails when the backend has a certificate for another name."
+    ],
+    "cs": [
+      "Test backendu u každé cesty webu: pošle skutečný požadavek stejně jako nginx a ukáže cestu po krocích: jméno, spojení, šifrování, certifikát a stránku, i s časy.",
+      "Srozumitelně vysvětlí, proč by návštěvníci dostali chybu 502 nebo 504, a nabídne opravu jedním kliknutím.",
+      "Dá se nastavit jméno, pro které se ověřuje certifikát backendu. nginx bere jméno webu, což selže, když má backend certifikát na jiné jméno."
+    ]
+  },
   "1.4.4": {
     "en": [
       "Events of the WAF, statistics and automatic blocking work on AlmaLinux 9. Its older SQLite refused to store them, so pages stayed empty. What is still in the logs is read again after the update.",

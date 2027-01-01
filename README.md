@@ -11,6 +11,7 @@
 
 - **Publishes sites.** A wizard asks for the name, the servers, who may enter and what kind of application it is, and sets everything else by good practice. Every site is redirected from http to https.
 - **Balances load** among groups of servers: in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
+- **Tests a backend** with a real request, step by step from the name to the page, explains why visitors would get error 502 and offers a repair.
 - **Publishes TCP and UDP ports** (L4) for mail, databases, DNS or remote access, with the same balancing, TLS that ends here or goes through by name, and rules of who may connect.
 - **Blocks attacks.** ModSecurity with OWASP CRS, settings and exceptions for each site, an exception from an event with one click, a test of any request, own rules.
 - **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
@@ -63,9 +64,9 @@ On a server that already has nginx in the same layout (see `stack/base` and `tes
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.4.4.tar.gz
-tar xzf sslproxyadmin-1.4.4.tar.gz
-bash sslproxyadmin-1.4.4/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.5.0.tar.gz
+tar xzf sslproxyadmin-1.5.0.tar.gz
+bash sslproxyadmin-1.5.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

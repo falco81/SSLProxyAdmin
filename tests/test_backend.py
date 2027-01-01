@@ -1,0 +1,156 @@
+"""The test of a backend against small servers on this computer."""
+import http.server
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from sslproxyadmin import agent, backtest, model  # noqa: E402
+
+D = tempfile.mkdtemp()
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    seen = {}
+
+    def do_GET(self):
+        H.seen = {"path": self.path, **{k.lower(): v for k, v in self.headers.items()}}
+        p = self.path
+        if p == "/close":
+            return
+        if p == "/silent":
+            time.sleep(3)
+            return
+        self.send_response(502 if p == "/own" else 301 if p in ("/loop", "/away") else 404 if p == "/missing" else 200)
+        self.send_header("Content-Length", "31")
+        if p == "/big":
+            self.send_header("X-Big", "a" * 20000)
+        if p == "/twice":
+            self.send_header("Content-Length", "31")
+        if p == "/date":
+            self.send_header("Date", "again")
+        if p in ("/loop", "/away"):
+            self.send_header("Location", "https://app.example.com/loop" if p == "/loop" else "https://other.example.com/")
+        self.end_headers()
+        self.wfile.write(b"<title>Mail &amp; more</title>....")
+
+    def log_message(self, *a):
+        pass
+
+
+def serve(cert=None):
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    s.daemon_threads = True
+    s.handle_error = lambda *a: None
+    if cert:
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.load_cert_chain(f"{D}/{cert}.pem", f"{D}/{cert}.key")
+        s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s.server_address[1]
+
+
+def make(name, days="30"):
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{D}/{name}.key", "-out", f"{D}/{name}.pem", "-days", days, "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}"], check=True, stderr=subprocess.DEVNULL)
+
+
+def run(url, path="/", verify=False, name="app.example.com", ca="mail.example.com", group=None, loc="/"):
+    return backtest.run(url, {"host": "app.example.com", "name": name, "verify": verify, "ca": f"{D}/{ca}.pem", "path": path, "uri": backtest.uri(url, loc, "", path), "agent": "t", "buffer": 16384,
+                              "info": lambda p: agent.cert_info(p)[0]}, group)
+
+
+def codes(r):
+    return [p["code"] for p in r["problems"]] + [p["code"] for x in r["targets"] for p in x["problems"]]
+
+
+def fixes(r):
+    return [f for x in r["targets"] for p in x["problems"] for f in p["fixes"]]
+
+
+def test_names():
+    c = backtest.covers
+    assert c("*.example.com", "a.example.com") and not c("*.example.com", "a.b.example.com") and not c("*.example.com", "example.com") and c("A.example.com", "a.example.com")
+    assert backtest.better_name(["*.example.com"], "mail.example.com", "x.example.org") == "mail.example.com"
+    assert backtest.better_name(["mail.example.com"], "192.0.2.1", "x.example.org") == "mail.example.com"
+    assert backtest.uri("https://a/b/", "/mail/", "", "/mail/x") == "/b/x" and backtest.uri("https://a", "/mail/", "", "/mail/x") == "/mail/x"
+
+
+def test_plain():
+    p = serve()
+    u = f"http://127.0.0.1:{p}"
+    r = run(u)
+    page = r["targets"][0]["steps"][-1]
+    assert r["level"] == "ok" and page["code"] == 200 and page["title"] == "Mail & more" and not codes(r)
+    assert H.seen["host"] == "app.example.com" and H.seen["x-forwarded-proto"] == "https"
+    for path, code in {"/big": "big", "/twice": "twice", "/own": "own_5xx", "/loop": "loop", "/close": "closed"}.items():
+        r = run(u, path)
+        assert codes(r) == [code] and r["level"] == "bad", (path, r)
+    assert codes(run(u, "/missing")) == ["missing"] and codes(run(u, "/away")) == ["elsewhere"]
+    assert codes(run(u, "/date")) == []
+    backtest.ANSWER = 1
+    assert codes(run(u, "/silent")) == ["silent"]
+    backtest.ANSWER = 15
+    r = run(f"https://127.0.0.1:{p}")
+    assert codes(r) == ["plain"] and fixes(r)[0] == {"do": "scheme", "v": "http"}
+
+
+def test_certificate():
+    make("mail.example.com")
+    make("app.example.com")
+    p = serve("mail.example.com")
+    u = f"https://127.0.0.1:{p}"
+    r = run(u, verify=True)
+    assert codes(r) == ["cert_name"] and r["level"] == "bad" and fixes(r)[0] == {"do": "ssl_name", "v": "mail.example.com"}, r
+    r = run(u, verify=True, name="mail.example.com")
+    assert r["level"] == "ok" and not codes(r), r
+    assert codes(run(u, verify=True, name="mail.example.com", ca="app.example.com")) == ["cert_self"]
+    assert run(u)["level"] == "ok" and not codes(run(u))
+    assert codes(run(u, name="mail.example.com")) == ["could_verify"]
+
+
+def test_addresses():
+    p = serve()
+    dead = backtest.socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    q = dead.getsockname()[1]
+    assert codes(run(f"http://127.0.0.1:{q}")) == ["refused"]
+    r = run("http://pool", group=[f"127.0.0.1:{p}", f"127.0.0.1:{q}"])
+    assert codes(r) == ["some_dead"] and r["level"] == "warn" and len(r["targets"]) == 2
+    assert run("http://pool", group=[])["level"] == "bad"
+    was = backtest.resolve
+    backtest.resolve = lambda h, p: ([], 5, "unknown")
+    assert codes(run("http://nowhere.example.com")) == ["dns"]
+    backtest.resolve = was
+
+
+def test_name_in_configuration():
+    n = model.parse("location /mail/ {\n    proxy_ssl_name mail.example.com; # by hand\n    proxy_pass https://192.0.2.5;\n}\n").block[0]
+    l = model._loc(n, 0)
+    assert l["ssl_name"] == "mail.example.com"
+    for d, want in (({}, "mail.example.com"), ({"ssl_name": "a.example.com"}, "a.example.com"), ({"ssl_name": ""}, ""), ({"ssl_name": "b.example.com"}, "b.example.com")):
+        x = {**l, **d}
+        if not d:
+            x.pop("ssl_name")
+        model._apply_loc(None, n, x, [])
+        assert model.ssl_name(n) == want, d
+    for bad in ("a b.example.com", "x;y.example.com", "*.example.com"):
+        try:
+            model._apply_loc(None, n, {**l, "ssl_name": bad}, [])
+        except model.ModelError:
+            continue
+        raise AssertionError(bad)
+
+
+if __name__ == "__main__":
+    try:
+        for k, f in list(globals().items()):
+            if k.startswith("test_"):
+                f()
+                print("ok", k)
+    finally:
+        shutil.rmtree(D)

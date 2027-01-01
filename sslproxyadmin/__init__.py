@@ -1,2 +1,2 @@
 """SSLProxyAdmin: web administration of an nginx reverse proxy with ModSecurity, GeoIP and iptables."""
-__version__ = "1.4.4"
+__version__ = "1.5.0"
