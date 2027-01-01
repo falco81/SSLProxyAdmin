@@ -67,6 +67,9 @@ def group_of(p: str, sites: dict, files: dict) -> str:
     m = re.fullmatch(re.escape(model.WAF) + r"/(?:before|after|site)-(.+)\.conf", p)
     if m and m[1] in sites.values():
         return "site:" + m[1]
+    m = re.fullmatch(r"/etc/nginx/(?:snippets/mtls-site|conf\.d/04-cert)-(.+)\.conf", p)
+    if m and m[1] in sites.values():
+        return "site:" + m[1]
     if p.startswith(balance.STREAM + "/") or p == balance.POOLS:
         return "ports"
     if p == model.GEO:

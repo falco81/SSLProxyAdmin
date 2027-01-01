@@ -9,6 +9,7 @@ import difflib
 import fcntl
 import glob
 import grp
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -32,7 +33,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, collect, fw, mikrotik, model, monitor, plan, release, shield
+from . import __version__, backtest, balance, clientcert, collect, fw, mikrotik, model, monitor, plan, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -563,7 +564,7 @@ def op_log(a):
     kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
     if kind == "access":
         site, st, after, pages = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0), bool(a.get("pages"))
-        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log", "sslproxyadmin-refused.log")]
+        paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log", "sslproxyadmin-refused.log", "client-certs.log")]
         names = sorted(os.path.basename(p)[:-4] for p in paths)
         if site:
             need(site in names, "there is no such log")
@@ -2013,6 +2014,59 @@ def _restore(a) -> dict:
             s = lambda b: None if b is None else b.decode("utf-8", "replace")
             remember({p: s(before[p]) for p in hist}, {p: s(todo[p]) for p in hist}, str(a.get("user", ""))[:80], "imported from a package" if a.get("partial") else "restored from a backup")
         return {"changed": sorted([*todo, *[p for p in files if backup_kind(p) == "app"]])}
+
+
+def op_client_certs(a):
+    """Client certificates that came to sites with own rules, the newest first. Every certificate once for a site."""
+    by: dict = {}
+    for p in sorted(glob.glob(clientcert.LOG + "*"), key=os.path.getmtime)[-12:]:
+        for r in tail_lines(p, one_json, 20000) if not p.endswith(".gz") else packed_lines(p):
+            try:
+                k, t = (r["site"], r["fp"]), float(r["t"])
+                x = by.setdefault(k, {"site": r["site"], "fp": r["fp"], "subject": r["dn"], "issuer": r["issuer"], "serial": r["serial"], "to": int(ssl.cert_time_to_seconds(r["end"])), "n": 0, "first": t, "t": 0, "ip": "", "ua": ""})
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+            x["n"] += 1
+            x["first"] = min(x["first"], t)
+            if t >= x["t"]:
+                x.update(t=t, ip=str(r.get("ip", ""))[:45], ua=str(r.get("ua", ""))[:200])
+    l = sorted(by.values(), key=lambda x: -x["t"])
+    return {"certs": [x for x in l if not a.get("site") or x["site"] == a["site"]][:300]}
+
+
+def one_json(l: str):
+    with contextlib.suppress(ValueError):
+        return json.loads(l)
+    return None
+
+
+def packed_lines(p: str) -> list[dict]:
+    out = []
+    with contextlib.suppress(OSError, EOFError, ValueError), gzip.open(p, "rb") as f:
+        for l in f.read(20 << 20).decode("utf-8", "replace").splitlines():
+            with contextlib.suppress(ValueError):
+                out.append(json.loads(l))
+    return out
+
+
+def op_client_cert_read(a):
+    """What is in a file with a client certificate (only its public part is needed), and whether an authority made it."""
+    try:
+        b = base64.b64decode(str(a.get("data") or ""), validate=True)
+    except ValueError:
+        b = b""
+    need(0 < len(b) < 200000, "the certificate is not in the PEM format")
+    if b"-----BEGIN" not in b:
+        b = ssl.DER_cert_to_PEM_cert(b).encode()
+    pem = (re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", b.decode("latin1"), re.S) or [""])[0] + "\n"
+    info = cert_info(pem)
+    need(info, "there is no certificate in this file; choose a .crt, .cer or .pem file, not a .p12 file with the key")
+    c = {**info[0], "fp": hashlib.sha1(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()}
+    ca = str(a.get("ca") or "") or ca_path()
+    need(not ca or ca == ca_path() or model.CA_FILE.fullmatch(ca), "choose an authority from the list")
+    if ca and os.path.exists(ca):
+        c["trusted"] = run("openssl", "verify", "-CAfile", ca, "-no-CApath", "-no_check_time", stdin=pem)[0] == 0
+    return {"cert": c}
 
 
 def op_admin_refused(_):

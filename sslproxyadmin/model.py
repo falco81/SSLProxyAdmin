@@ -11,7 +11,8 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from .ngx import Node, NgxError, dump, parse, quote
+from . import clientcert
+from .ngx import ModelError, Node, NgxError, dump, need, parse, quote
 
 ETC = "/etc/nginx"
 CONF, WAF, SNIP = ETC + "/conf.d", ETC + "/waf", ETC + "/snippets"
@@ -21,15 +22,6 @@ COMMON, CUSTOM = SNIP + "/site-common.conf", WAF + "/custom.conf"
 NAME = re.compile(r"(?=.{1,253}$)(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}")
 SIZE = re.compile(r"\d{1,6}[kKmMgG]?")
 TIME = re.compile(r"\d{1,7}(ms|s|m|h|d)?")
-
-
-class ModelError(Exception):
-    pass
-
-
-def need(ok, msg):
-    if not ok:
-        raise ModelError(msg)
 
 
 def network(s: str) -> str:
@@ -414,7 +406,7 @@ def sites(files: dict) -> list[dict]:
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
             out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
-                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": bool(_asks(s)), "links": any("-links" in n.args[0] for n in _asks(s)), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
+                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": bool(_asks(s)), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
                         "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
@@ -426,7 +418,7 @@ def site_tls(files: dict, s: Node) -> dict:
     one = lambda k: (s.get(k) or [""])[0]
     m = next((MTLS.fullmatch(n.args[0]) for n in _asks(s)), None)
     return {"cert": one("ssl_certificate"), "key": one("ssl_certificate_key"), "protocols": " ".join(s.get("ssl_protocols") or []), "ciphers": one("ssl_ciphers"), "dh": one("ssl_dhparam"),
-            "ca": ca_of(files.get("/etc/nginx/" + m[0], "")) if m and m[2] else ""}
+            "ca": ca_of(files.get("/etc/nginx/" + m[0], "")) if m and m[2] or m and m[3] and "#@ ca own" in files.get("/etc/nginx/" + m[0], "") else ""}
 
 
 PROTOCOLS = ("", "TLSv1.3", "TLSv1.2 TLSv1.3")
@@ -501,7 +493,7 @@ if ($without_cert = "") { return 403; }
 
 
 # snippets that ask for a client certificate: of the common authority, or of another one from the folder client-ca
-MTLS = re.compile(r"snippets/mtls(-links)?(?:-ca-([\w.-]+))?\.conf")
+MTLS = re.compile(r"snippets/mtls(-links)?(?:-ca-([\w.-]+))?\.conf|snippets/mtls-site-([\w.-]+)\.conf")
 CA_FILE = re.compile(r"/etc/nginx/client-ca/[A-Za-z0-9][\w.-]*\.(?:pem|crt|cer)")
 CERT_FILE = re.compile(r"/etc/nginx/cert/[A-Za-z0-9][\w.-]*\.(?:pem|crt|cer|key)")
 CA_LINE = re.compile(r"(?m)^(\s*ssl_client_certificate\s+)([^\s;]+);")
@@ -525,13 +517,34 @@ def ca_snippet(files: dict, ca: str) -> str:
     return "# Written by SSLProxyAdmin from mtls.conf, with another authority\n" + re.sub(r"\A(?:#[^\n]*\n)+", "", t)
 
 
-def links_snippet(files: dict, ca: str = "") -> str:
-    """The same authority as in mtls.conf, which may have been edited by hand, or another one."""
+def _cert(files: dict, s: Node) -> dict:
+    """Public links of ownCloud and own rules for client certificates."""
+    m = next((MTLS.fullmatch(n.args[0]) for n in _asks(s)), None)
+    t = files.get("/etc/nginx/" + m[0], "") if m and m[3] else ""
+    return {"links": bool(m and (m[1] or "#@ links" in t)), "cert": clientcert.settings(t)}
+
+
+def _optional(files: dict, ca: str = "") -> str:
+    """The same authority as in mtls.conf, which may have been edited by hand, or another one. The decision is left to what follows."""
     t = ca_snippet(files, ca) if ca else files.get(SNIP + "/mtls.conf", "")
     t, n = re.subn(r"(?m)^(\s*ssl_verify_client\s+)on;", r"\1optional;", t)
     t, k = re.subn(r"(?m)^\s*if \(\$ssl_client_verify != SUCCESS\)\s*\{[^}]*\}[^\n]*\n?", "", t)
     need(n == 1 and k == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
-    return "# Written by SSLProxyAdmin from mtls.conf\n" + t.rstrip("\n") + '\nset $without_cert "";\n' + OPEN
+    return t
+
+
+def links_snippet(files: dict, ca: str = "") -> str:
+    return "# Written by SSLProxyAdmin from mtls.conf\n" + _optional(files, ca).rstrip("\n") + '\nset $without_cert "";\n' + OPEN
+
+
+def cert_files(files: dict, slug: str, c: dict, ca: str, links: bool, log: bool) -> dict:
+    """Both files of own rules of a site."""
+    need(not links or c["scope"] == "all", "public links of ownCloud need the certificate for the whole site")
+    need(re.fullmatch(r"[\w.-]{1,60}", slug), "this name of a site is too long")
+    t = re.sub(r"\A(?:#[^\n]*\n)+", "", _optional(files, ca))
+    opened = OPEN[:OPEN.index("if ($ssl_client_verify = SUCCESS)")] if links else ""
+    s = clientcert.snippet(c, slug, ("#@ ca own\n" if ca else "") + ("#@ links\n" if links else "") + t, opened, log)
+    return {clientcert.snippet_path(slug): s, clientcert.outer_path(slug): clientcert.outer(c, slug)}
 
 
 def again(files: dict) -> dict:
@@ -539,7 +552,10 @@ def again(files: dict) -> dict:
     out = {}
     for p, t in files.items():
         m = MTLS.fullmatch(p[len("/etc/nginx/"):])
-        if m and (m[1] or m[2]):
+        if m and m[3]:
+            with contextlib.suppress(ModelError):
+                out.update(cert_files(files, m[3], clientcert.settings(t), ca_of(t) if "#@ ca own" in t else "", "#@ links" in t, "\naccess_log " in t))
+        elif m and (m[1] or m[2]):
             with contextlib.suppress(ModelError):                # mtls.conf edited by hand stays as it was
                 ca = ca_of(t) if m[2] else ""
                 out[p] = links_snippet(files, ca) if m[1] else ca_snippet(files, ca)
@@ -687,7 +703,11 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     which = LINKS if d.get("links") else "snippets/mtls.conf"
     if ca and d.get("mtls"):
         which = which[:-5] + "-ca-" + re.sub(r"\.\w+$", "", ca.rsplit("/", 1)[1]) + ".conf"
-    if d.get("mtls") and (d.get("links") or ca):
+    own_rules = clientcert.clean(d["cert"], names) if d.get("cert") is not None else _cert(files, s)["cert"]
+    if d.get("mtls") and not clientcert.plain(own_rules):
+        which = clientcert.snippet_path(slug)[len("/etc/nginx/"):]
+        out.update(cert_files(files, slug, own_rules, ca, bool(d.get("links")), bool(s.get("access_log"))))
+    elif d.get("mtls") and (d.get("links") or ca):
         t = links_snippet(files, ca) if d.get("links") else ca_snippet(files, ca)
         if files.get("/etc/nginx/" + which) != t:
             out["/etc/nginx/" + which] = t
@@ -768,8 +788,12 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     every = "\n".join(t for p, t in f.items() if t and p.startswith(CONF + "/"))
     for p in f:                                                  # an authority that no site uses any more
         m = MTLS.fullmatch(p[len("/etc/nginx/"):])
-        if m and m[2] and p in files and m[0] not in every:
+        if m and (m[2] or m[3]) and p in files and m[0] not in every:
             out[p] = None
+            if m[3]:
+                out.pop(clientcert.outer_path(m[3]), None)
+                if clientcert.outer_path(m[3]) in files:
+                    out[clientcert.outer_path(m[3])] = None
     return {p: t for p, t in out.items() if files.get(p) != t}, slug
 
 
@@ -781,7 +805,7 @@ def site_delete(files: dict, sid: str) -> dict:
     out: dict = {}
     if len(sv) == 1:
         out[s["file"]] = None
-        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf"):
+        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf", clientcert.snippet_path(sid), clientcert.outer_path(sid)):
             if p in files:
                 out[p] = None
     else:

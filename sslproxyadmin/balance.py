@@ -149,7 +149,7 @@ def pools(files: dict) -> list[dict]:
                 st = n.get("sticky")
                 out.append({"name": n.args[0], "file": p, "method": _method(n), "servers": [_member(s) for s in n.all("server")], "keepalive": int((n.get("keepalive") or ["0"])[0]),
                             "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)],
-                            "sticky": st[1] if st and st[0] == "cookie" else "", "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
+                            "sticky": st[1] if st and st[0] == "cookie" else "", "sticky_for": next((x[8:] for x in (st or []) if x.startswith("expires=")), ""), "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
     return out
 
 
@@ -176,7 +176,9 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
     if d.get("sticky"):
         need(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(d["sticky"])), "the name of a cookie has letters, digits and dashes")
         need(m in ("", "least_conn", "random"), "a cookie works only with in turn, least busy or random choice")
-        n.add("sticky", "cookie", d["sticky"], "path=/", "secure", "httponly", "samesite=lax")
+        keep = str(d.get("sticky_for") or "")
+        need(not keep or keep == "max" or model.TIME.fullmatch(keep), "the time is a number with s, m or h, for example 120s")
+        n.add("sticky", "cookie", d["sticky"], *([f"expires={keep}"] if keep else []), "path=/", "secure", "httponly", "samesite=lax")
     mon = monitor.clean(d["monitor"]) if d.get("monitor") else None
     l = [{**x, "addr": str(x.get("addr") or "").strip(), "down": bool(x.get("down"))} for x in d.get("servers") or []]
     gone = outs(l, {x["addr"] for x in cur[old]["servers"] if x["out"]}) if old in cur and mon and mon["act"] else set()
@@ -733,7 +735,7 @@ def advice(files: dict, sid: str, shield: dict, profile: str) -> list[dict]:
     want = 2 if profile in ("login", "admin", "api") else 1
     add("level", 1, (s["pl"] or w["pl"]) >= want, {"site": {"pl": want}}, on=False)
     add("geo", 2, s["geo"]["mode"] != "off", {"site": {"geo": {"mode": "inherit", "countries": []}}})
-    add("mtls", 2 if profile == "admin" else 0, s["mtls"], {"site": {"mtls": True}}, on=False)
+    add("mtls", 2 if profile == "admin" else 0, s["mtls"] and s["cert"]["scope"] not in ("ask", "only"), {"site": {"mtls": True}}, on=False)
     add("login", 2, profile in ("static", "api") or any(x["login"] for x in s["locations"]), None)
     add("hsts", 2, t["hsts"] and t["hsts_days"] >= 180, {"tls": {"hsts": True, "hsts_days": 365}})
     add("tls", 2, "TLSv1" not in t["protocols"] and "TLSv1.1" not in t["protocols"], {"tls": {"modern": False}})

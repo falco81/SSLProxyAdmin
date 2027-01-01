@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets, transfer
+from . import __version__, agent, balance, clientcert, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets, transfer
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -869,6 +869,20 @@ proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")
 proxy("POST", "/firewall/cancel", "fw_cancel", "admin", note="firewall.cancelled")
+proxy("GET", "/clientcert", "client_certs", "operator", keys=("site",))
+proxy("POST", "/clientcert/read", "client_cert_read", "operator", keys=("data", "ca"))
+
+
+@route("POST", "/clientcert/check", "operator")
+def _(r, d):
+    """Which of these certificates get in with settings that are not saved yet."""
+    c, now = clientcert.clean(d.get("cert") or {}), time.time()
+    l = d.get("certs") or []
+    if not isinstance(l, list) or len(l) > 400 or not all(isinstance(x, dict) for x in l):
+        raise ApiError("wrong request")
+    return {"l": [clientcert.verdict(c, {**x, "days": int((float(x.get("to") or 0) - now) // 86400)}) for x in l]}
+
+
 proxy("GET", "/certs", "certs", "operator")
 proxy("POST", "/certs", "cert_put", "admin", True, ("kind", "cert", "key", "id", "new", "add"), "certificate")
 proxy("POST", "/certs/delete", "cert_delete", "admin", True, ("kind", "id"), "certificate")

@@ -1,4 +1,18 @@
 {
+  "1.18.0": {
+    "en": [
+      "Rules for client certificates of each site: where a certificate is needed, which names, e-mails, organizations, serial numbers or fingerprints get in, blocked certificates, networks without a certificate, what the others see and headers for the backend.",
+      "Certificates that come are listed with what the rules do with them, also before the rules are saved.",
+      "The target of a path of a website is chosen the same way as of a port: one server or a group, which can be made without leaving the form.",
+      "The form of a group has sections for servers, balancing, persistence and checks. A server is in operation, a backup or in maintenance. The cookie that keeps a visitor on one server can have its own name and validity."
+    ],
+    "cs": [
+      "Pravidla pro klientské certifikáty u každého webu: kde je certifikát potřeba, která jména, e-maily, organizace, sériová čísla nebo otisky projdou, zablokované certifikáty, sítě bez certifikátu, co uvidí ostatní a hlavičky pro backend.",
+      "Příchozí certifikáty jsou v seznamu i s tím, co s nimi pravidla udělají, také před uložením.",
+      "Cíl cesty webu se vybírá stejně jako u portu: jeden server, nebo skupina, kterou můžeš vytvořit bez opuštění formuláře.",
+      "Formulář skupiny má části pro servery, balancování, perzistenci a kontroly. Server je v provozu, záložní, nebo v údržbě. Cookie, která drží návštěvníka na jednom serveru, může mít vlastní název a platnost."
+    ]
+  },
   "1.17.0": {
     "en": [
       "Active monitors of groups of servers: a request with its own method, headers and body, expected codes and text, or a TCP, UDP or ping check. A broken server is taken out of use and returns by itself.",

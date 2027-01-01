@@ -4,6 +4,15 @@ from __future__ import annotations
 import re
 
 
+class ModelError(Exception):
+    pass
+
+
+def need(ok, msg):
+    if not ok:
+        raise ModelError(msg)
+
+
 class NgxError(Exception):
     pass
 

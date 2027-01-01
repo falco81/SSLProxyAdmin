@@ -293,7 +293,7 @@ class Collector:
         mins: dict = {}
         dims: dict = {}
         try:
-            names = sorted(x for x in os.listdir(LOGS) if x.endswith(".log") and x not in ("error.log", "stream.log", "sslproxyadmin-refused.log"))
+            names = sorted(x for x in os.listdir(LOGS) if x.endswith(".log") and x not in ("error.log", "stream.log", "sslproxyadmin-refused.log", "client-certs.log"))
         except OSError:
             names = []
         bots = []

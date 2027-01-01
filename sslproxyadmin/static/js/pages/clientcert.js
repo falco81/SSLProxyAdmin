@@ -1,0 +1,79 @@
+// Rules for client certificates of one site: where they are needed, which ones get in and what the others see.
+import { html, useState, useEffect, Ico, Btn, Note, Panel, Field, In, Sel, Switch, Seg, Choice, Num, CC, useApi, useBusy, fail, toast, pickFile } from "../ui.js";
+import { t, te, nf, dt, ago } from "../i18n.js";
+import { api, can } from "../state.js";
+
+const KIND = () => ({ cn: [t("Name (CN)"), t("for example workpc")], email: [t("E-mail"), t("for example jan@example.com")], o: [t("Organization (O)"), t("for example Example Ltd.")], ou: [t("Department (OU)"), t("for example IT")], l: [t("City (L)"), ""], st: [t("Region (ST)"), ""], c: [t("Country (C)"), "CZ"], issuer: [t("Issued by authority (CN)"), t("for example Example CA")], serial: [t("Serial number"), "1A2B3C"], fp: [t("Fingerprint SHA-1"), "aa:bb:cc…"] });
+const ATTR = { cn: "CN", email: "emailAddress", o: "O", ou: "OU", l: "L", st: "ST", c: "C" };
+/** Parts of a name by RFC 2253: a backslash stands before special characters and before bytes of letters with accents. */
+export function parts(dn) {
+  const out = []; let k = "", v = [], key = true;
+  const end = () => { if (k) out.push([k, new TextDecoder().decode(new Uint8Array(v))]); k = ""; v = []; key = true; };
+  for (let i = 0; i < (dn || "").length; i++) {
+    const c = dn[i];
+    if (key) { if (c === "=") key = false; else k += c; continue; }
+    if (c === "\\") { const h = dn.slice(i + 1, i + 3); if (/^[0-9A-F]{2}$/i.test(h)) { v.push(parseInt(h, 16)); i += 2; } else { v.push(...new TextEncoder().encode(dn[++i] || "")); } }
+    else if (c === "," || c === "+") end(); else v.push(...new TextEncoder().encode(c));
+  }
+  end(); return out;
+}
+const one = (dn, k) => parts(dn).find(x => x[0] === ATTR[k])?.[1] || "";
+const value = (c, k) => k === "issuer" ? one(c.issuer, "cn") : k === "serial" || k === "fp" ? c[k] : one(c.subject, k);
+const title = c => one(c.subject, "cn") || one(c.subject, "email") || c.serial;
+
+/** Values of one rule as tags with suggestions from certificates that already came. */
+function Values({ k, v, set, certs }) {
+  const [x, sx] = useState(""), all = [...new Set(certs.map(c => value(c, k)).filter(Boolean))].filter(y => !v.includes(y)), hit = all.filter(y => y.toLowerCase().includes(x.trim().toLowerCase())).slice(0, 6);
+  const add = y => { y = y.trim(); if (y) set([...new Set([...v, y])]); sx(""); };
+  return html`<div class="stack-s grow" style="min-width:0">${v.length > 0 && html`<div class="ccs">${v.map(y => html`<span class="c" key=${y}><span class="any">${y}</span><button type="button" aria-label=${t("Remove {n}", { n: y })} onClick=${() => set(v.filter(z => z !== y))}>×</button></span>`)}</div>`}
+    <div class="row wrap"><div style="flex:1 1 200px;max-width:340px"><${In} v=${x} set=${sx} placeholder=${KIND()[k][1]} aria-label=${t("Add a value")} onBlur=${() => x.trim() && add(x)} onKeyDown=${e => { if (e.key === "Enter") { e.preventDefault(); add(x); } }}/></div>${hit.map(y => html`<${Btn} cls="s" icon="plus" onMouseDown=${e => e.preventDefault()} onClick=${() => add(y)}>${y}</${Btn}>`)}</div></div>`;
+}
+/** One certificate as a card. */
+function Card({ c, r, rules, blocked, block, unblock, allow, drop }) {
+  const P = parts(c.subject), rest = P.filter(x => x[0] !== "CN").map(x => x[1]).join(" · "), days = Math.floor((c.to - Date.now() / 1000) / 86400);
+  const why = !r ? "" : r.ok ? t("gets in") : r.why === "blocked" ? t("blocked") : r.why === "expired" ? t("expired") : r.why === "days" ? t("expires too soon") : t("does not meet rule {n}", { n: r.rule + 1 });
+  return html`<article class=${"idc " + (!r ? "" : r.ok ? "yes" : "no")}><div class="idp"><${Ico} n=${!r ? "fingerprint" : r.ok ? "badge-check" : "ban"}/></div><div class="grow" style="min-width:0"><div class="row wrap" style="gap:.3rem .6rem"><b class="any">${title(c)}</b>${r && html`<span class=${"tag " + (r.ok ? "good" : "bad")}>${why}</span>`}${c.file && html`<span class="tag">${t("from a file")}</span>`}${c.trusted === false && html`<span class="tag bad">${t("from another authority")}</span>`}</div>
+    ${rest && html`<p class="small dim any">${rest}</p>`}<p class="small dim">${days < 0 ? html`<span class="bad">${t("expired {d}", { d: dt(c.to, { day: "numeric", month: "numeric", year: "numeric" }) })}</span>` : t("valid until {d}", { d: dt(c.to, { day: "numeric", month: "numeric", year: "numeric" }) })} · ${t("serial number")} <span class="mono any">${c.serial}</span></p>
+    ${c.t > 0 && html`<p class="small dim" title=${c.ua}>${t("last came {d}", { d: ago(c.t) })} · <${CC} ip=${c.ip}/> <span class="mono">${c.ip}</span> · ${nf(c.n)}×</p>`}</div>
+    <div class="row wrap">${blocked ? html`<${Btn} cls="s" icon="lock-open" onClick=${unblock}>${t("Unblock")}</${Btn}>` : html`${allow && html`<${Btn} cls="s" icon="check" title=${t("Adds {v} to rule {n}", { v: allow.y, n: allow.n })} onClick=${allow.go}>${t("Allow")}</${Btn}>`}<${Btn} cls="s" kind="danger" icon="ban" onClick=${block}>${t("Block")}</${Btn}>`}${drop && html`<${Btn} cls="s sq" kind="quiet" icon="x" label=${t("Remove from the list")} onClick=${drop}/>`}</div></article>`;
+}
+const HEAD = () => ({ verify: ["X-SSL-Client-Verify", t("whether the certificate is right")], cn: ["X-SSL-Client-CN", t("name")], email: ["X-SSL-Client-Email", t("e-mail")], dn: ["X-SSL-Client-S-DN", t("whole name")], issuer: ["X-SSL-Client-I-DN", t("authority")], serial: ["X-SSL-Client-Serial", t("serial number")], fp: ["X-SSL-Client-Fingerprint", t("fingerprint")], end: ["X-SSL-Client-Not-After", t("end of validity")] });
+
+export function ClientCert({ id, v, set, ca, names }) {
+  const s = useApi(() => can("operator") ? api("/clientcert?site=" + encodeURIComponent(id)) : Promise.resolve({ certs: [] }), [id], 15000), [mine, sm] = useState([]), [res, sr] = useState({}), [find, sf] = useState(""), [b, run] = useBusy();
+  const certs = [...mine.filter(c => !(s.data?.certs || []).some(x => x.fp === c.fp)), ...(s.data?.certs || [])], K = KIND(), same = v.rules.length === 0;
+  const key = JSON.stringify([v, certs.map(c => c.fp)]);
+  useEffect(() => {
+    if (!certs.length || !can("operator")) return; let live = true;
+    const w = setTimeout(() => api("/clientcert/check", { cert: { ...v, rules: v.rules.filter(r => r.v.length), ...(["only", "except"].includes(v.scope) && !v.paths.length ? { scope: "all" } : {}) }, certs: certs.map(({ subject, issuer, serial, fp, to }) => ({ subject, issuer, serial, fp, to })) }).then(r => live && sr({ error: "", m: Object.fromEntries(r.l.map((x, i) => [certs[i].fp, x])) }), e => live && sr({ error: e.message, m: {} })), 350);
+    return () => { live = false; clearTimeout(w); };
+  }, [key]);
+  const rule = (i, o) => set({ rules: v.rules.map((r, k) => k === i ? { ...r, ...o } : r) });
+  // the value that the certificate misses in the first rule it does not meet
+  const allow = (c, r) => { if (r?.why !== "rule") return null; const filled = v.rules.map((x, i) => [x, i]).filter(([x]) => x.v.length)[r.rule]; if (!filled || filled[0].not) return null; const [x, i] = filled, y = value(c, x.k); return y ? { y, n: i + 1, go: () => rule(i, { v: [...new Set([...x.v, y])] }) } : null; };
+  const add = run("add", async () => { const f = await pickFile(".crt,.cer,.pem,.der"); if (!f) return; try { if (f.size > 150000) throw new Error(t("This file is too large for a certificate.")); const a = new Uint8Array(await f.arrayBuffer()); let x = ""; for (const y of a) x += String.fromCharCode(y); const r = await api("/clientcert/read", { data: btoa(x), ca }); sm(l => [{ ...r.cert, file: true, t: 0, n: 0 }, ...l.filter(c => c.fp !== r.cert.fp)]); toast(t("{n} was added to the list", { n: title(r.cert) })); } catch (e) { fail(e); } });
+  const shown = certs.filter(c => !find.trim() || (parts(c.subject).map(x => x[1]).join(" ") + " " + c.serial + " " + c.fp + " " + c.ip).toLowerCase().includes(find.trim().toLowerCase())), lost = v.block.filter(x => !certs.some(c => c.fp === x.fp));
+  const deny = ["403", "444"].includes(v.deny) ? v.deny : "url", plain = same && !v.block.length && v.scope === "all" && !v.nets.length && deny === "403" && !v.days && !v.depth && !v.pass.length, [txt, sx] = useState(null);
+  return html`<${Panel} title=${t("Rules for client certificates")} acts=${html`<span class=${"tag " + (plain ? "" : "info")}>${plain ? t("Every certificate of your authority gets in") : t("Own rules")}</span>`}><div class="stack" style="gap:1.5rem">
+  <section class="stack-s"><h3>${t("Where the certificate is needed")}</h3><${Choice} v=${v.scope} set=${k => set({ scope: k })} opts=${[["all", t("Whole site"), t("Nobody gets anywhere without it.")], ["only", t("Only some paths"), t("For example only the administration.")], ["except", t("Everything except some paths"), t("For example a public part or an interface for programs.")], ["ask", t("Nowhere, only ask"), t("Everybody gets in, the backend learns who has one.")]]}/>
+    ${["only", "except"].includes(v.scope) && html`<${Field} label=${v.scope === "only" ? t("Paths that need the certificate") : t("Paths open without the certificate")} hint=${v.scope === "only" ? t("One on each line, for example /admin. It covers everything that starts like this.") : t("One on each line, for example /public. Everything inside is open too.")}><textarea class="in mono" rows="3" spellcheck="false" value=${txt ?? v.paths.join("\n")} onInput=${e => { sx(e.target.value); set({ paths: e.target.value.split("\n").map(x => x.trim()).filter(Boolean) }); }} onBlur=${() => sx(null)}></textarea></${Field}>`}
+    ${v.scope === "ask" && !v.pass.length && html`<${Note}>${t("Choose below what the backend learns, otherwise asking has no effect.")}</${Note}>`}</section>
+  <section class="stack-s"><h3>${t("Who gets in")}</h3><${Choice} v=${same} set=${x => set({ rules: x ? [] : v.rules.length ? v.rules : [{ k: "cn", not: false, v: [] }] })} opts=${[[true, t("Every certificate of the authority"), t("Except the blocked ones below.")], [false, t("Only certificates that meet rules"), t("By name, e-mail, organization and more.")]]}/>
+    ${!same && html`<div class="crules">${v.rules.map((r, i) => html`${i > 0 && html`<span class="cand">${t("and also")}</span>`}<div class="crule" key=${i}><span class="num">${i + 1}</span><div class="stack-s grow" style="min-width:0"><div class="row wrap"><div style="width:min(100%,235px)"><${Sel} aria-label=${t("Attribute of the certificate")} v=${r.k} set=${k => rule(i, { k, v: [] })} opts=${Object.entries(K).map(([k, x]) => [k, x[0]])}/></div><${Seg} label=${t("Condition")} v=${r.not} set=${n => rule(i, { not: n })} opts=${[[false, t("is one of")], [true, t("is none of")]]}/></div><${Values} k=${r.k} v=${r.v} set=${l => rule(i, { v: l })} certs=${certs}/>${!r.v.length && html`<p class="small warnt">${t("Add at least one value.")}</p>`}</div><${Btn} kind="quiet" cls="sq" icon="trash-2" label=${t("Remove the rule")} onClick=${() => set({ rules: v.rules.filter((_, k) => k !== i) })}/></div>`)}</div>
+    <div class="row wrap"><${Btn} cls="s" icon="plus" onClick=${() => set({ rules: [...v.rules, { k: v.rules.some(r => r.k === "cn") ? "o" : "cn", not: false, v: [] }] })}>${t("Add a rule")}</${Btn}><span class="small dim">${t("All rules must be met. A star stands for anything, for example *@example.com. Large and small letters differ.")}</span></div>`}</section>
+  <section class="stack-s"><div class="row wrap"><h3 class="grow">${t("Certificates")}</h3>${certs.length > 5 && html`<div style="width:min(100%,240px)"><${In} v=${find} set=${sf} placeholder=${t("Find a certificate")} aria-label=${t("Find a certificate")}/></div>`}${can("operator") && html`<${Btn} cls="s" icon="upload" busy=${b === "add"} onClick=${add}>${t("Add from a file")}</${Btn}>`}</div>
+    ${res.error && html`<${Note} kind="warn">${te(res.error)}</${Note}>`}
+    ${shown.length ? html`<div class="idl">${shown.map(c => { const bl = v.block.some(x => x.fp === c.fp); return html`<${Card} key=${c.fp} c=${c} r=${res.m?.[c.fp]} blocked=${bl} block=${() => set({ block: [...v.block, { fp: c.fp, name: title(c) }] })} unblock=${() => set({ block: v.block.filter(x => x.fp !== c.fp) })} allow=${allow(c, res.m?.[c.fp])} drop=${c.file && (() => sm(mine.filter(x => x.fp !== c.fp)))}/>`; })}</div>` : html`<p class="small dim">${certs.length ? t("Nothing like this is in the list.") : t("Certificates that come to this site appear here, and you see at once what the rules do with them.")}</p>`}
+    ${lost.length > 0 && html`<div class="stack-s"><span class="lab">${t("Other blocked certificates")}</span><div class="ccs block">${lost.map(x => html`<span class="c" key=${x.fp} title=${x.fp}>${x.name || x.fp.slice(0, 12)}<button type="button" aria-label=${t("Remove {n}", { n: x.name || x.fp })} onClick=${() => set({ block: v.block.filter(y => y.fp !== x.fp) })}>×</button></span>`)}</div></div>`}
+    ${plain && html`<${Switch} v=${v.log} set=${x => set({ log: x })} label=${t("Record certificates that come")} hint=${t("With own rules they are always recorded. Turn it on to see them before you make rules.")}/>`}</section>
+  ${v.scope !== "ask" && html`<section class="stack-s"><h3>${t("What visitors without a right certificate see")}</h3><${Choice} v=${deny} set=${k => set({ deny: k === "url" ? "https://" : k })} opts=${[["403", t("Refusal"), t("The page 403 Forbidden.")], ["444", t("Nothing"), t("The connection is closed without an answer.")], ["url", t("Another page"), t("They are redirected, for example to instructions.")]]}/>${deny === "url" && html`<${In} mono v=${v.deny} set=${x => set({ deny: x.trim() })} aria-label=${t("Where to redirect")} placeholder="https://example.com/help"/>`}</section>`}
+  <details open=${!!(v.nets.length || v.days || v.depth || v.pass.length)}><summary class="b" style="cursor:pointer">${t("More settings")}</summary><div class="stack" style="margin-top:.9rem;gap:1.2rem">
+    ${v.scope !== "ask" && html`<${Nets} v=${v.nets} set=${l => set({ nets: l })}/>`}
+    <div class="grid2"><${Field} label=${t("Certificate must be valid at least")} hint=${t("Devices with an older one are refused. 0 means it is not checked.")}><${Num} v=${v.days} set=${x => set({ days: +x || 0 })} min="0" max="365"/></${Field}><${Field} label=${t("Longest chain of authorities")} hint=${t("0 keeps the common setting. Raise it when certificates are made by an intermediate authority.")}><${Num} v=${v.depth} set=${x => set({ depth: +x || 0 })} min="0" max="9"/></${Field}></div>
+    <div class="stack-s"><span class="lab">${t("What the backend learns about the certificate")}</span><div class="oks">${Object.entries(HEAD()).map(([k, [h, x]]) => html`<label class="row"><input type="checkbox" checked=${v.pass.includes(k)} onChange=${e => set({ pass: e.target.checked ? [...v.pass, k] : v.pass.filter(y => y !== k) })}/><span><span class="mono small">${h}</span> <span class="dim small">${x}</span></span></label>`)}</div><p class="small dim">${t("Sent as headers. What a visitor sends under these names is replaced. Without a right certificate they stay empty.")}</p></div>
+  </div></details></div></${Panel}>`;
+}
+function Nets({ v, set }) {
+  const [x, sx] = useState(null), own = useApi(() => api("/geo").catch(() => null)).data?.trusted || [];
+  return html`<${Field} label=${t("Networks that do not need the certificate")} hint=${t("One on each line. Everybody from these networks gets in without it.")}><textarea class="in mono" rows="3" spellcheck="false" placeholder="192.0.2.0/24" value=${x ?? v.join("\n")} onInput=${e => { sx(e.target.value); set(e.target.value.split(/[\s,]+/).filter(Boolean)); }} onBlur=${() => sx(null)}></textarea></${Field}>${own.some(n => !v.includes(n.net)) && html`<div><${Btn} cls="s" icon="plus" onClick=${() => { sx(null); set([...new Set([...v, ...own.map(n => n.net)])]); }}>${t("Add own networks")}</${Btn}></div>`}`;
+}

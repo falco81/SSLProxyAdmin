@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.17.0.tar.gz
-tar xzf sslproxyadmin-1.17.0.tar.gz
-bash sslproxyadmin-1.17.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.18.0.tar.gz
+tar xzf sslproxyadmin-1.18.0.tar.gz
+bash sslproxyadmin-1.18.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -117,6 +117,18 @@ A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a gro
 nginx alone notices a broken server only when a request of a visitor fails. With **Watch the servers** the application checks every server itself: a page with a method, headers, body, expected codes and text, or a TCP, UDP or ping check. After a chosen number of failures the server is taken out of use, after successes it returns. When all servers fail, all of them stay in use. Every such change loads the configuration of nginx, which closes running UDP connections of published ports.
 
 Settings of checks are a comment in the group in `/etc/nginx/conf.d/05-pools.conf`. Changes made by checks are listed in Load balancing and not in the history.
+
+## Rules for client certificates
+
+By default every certificate of your authority opens the whole site. A site can have its own rules:
+
+- **Where**: the whole site, only some paths, everything except some paths, or nowhere, when the backend only learns who came.
+- **Who**: name, e-mail, organization, department, place, issuing authority, serial number or fingerprint is, or is not, one of chosen values. `*` stands for anything.
+- **Blocked certificates**, for example of a lost phone, networks that do not need a certificate, and the shortest remaining validity.
+- **What the others see**: a refusal, nothing, or another page.
+- **Headers** `X-SSL-Client-*` for the backend. The same headers from visitors are replaced. A path with its own `proxy_set_header` in the file does not get them.
+
+Certificates that come are listed with what the rules do with them, also before the rules are saved. The settings are a comment in `/etc/nginx/snippets/mtls-site-NAME.conf`.
 
 ## Certificates
 
