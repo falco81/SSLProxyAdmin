@@ -21,7 +21,7 @@ const MODS = () => ({
   hand: ["user", t("Added by hand"), "", null] });
 const why = (x, M) => x.module === "hand" ? x.why === "added by hand" ? t("Added by hand") : x.why : M[x.module]?.[3]?.(nf(x.hits)) || x.why;
 const bare = n => n.replace(/\/(32|128)$/, ""), same = (a, b) => JSON.stringify(a) === JSON.stringify(b), tidy = f => ({ ...f });
-const VIEWS = () => [["", t("Addresses")], ["what", t("What to send")], logTab()], HERE = "/settings?tab=mikrotik";
+const VIEWS = () => [["", t("Addresses")], ["what", t("What to block")], logTab()], HERE = "/settings?tab=mikrotik";
 
 /** The list of the router is a part of Blocked addresses, only the connection is in Settings. */
 export const Mikrotik = p => html`<${Router} ...${p}/>`;
@@ -68,7 +68,7 @@ function Addresses({ add, setAdd: sa, d, q, put, pg, s, run, b }) {
 }
 function Add({ close }) {
   const [n, sn] = useState(""), [h, sh] = useState(24), [note, st] = useState(""), [b, run] = useBusy();
-  return html`<${Layer} title=${t("Add an address to the router")} width=${500} close=${() => close()} foot=${html`<span class="grow"></span><${Btn} onClick=${() => close()}>${t("Cancel")}</${Btn}><${Btn} kind="primary" busy=${b} disabled=${!n.trim() || !h} onClick=${run("a", async () => { await api("/mikrotik/ban", { net: n, hours: h, note }); toast(t("Added")); close(true); })}>${t("Add")}</${Btn}>`}><${Field} label=${t("Address or network")} hint=${t("For example 198.51.100.7 or 198.51.100.0/24.")}><${In} mono v=${n} set=${sn}/></${Field}><div class="grid2"><${Field} label=${t("For hours")} hint=${t("At most 5760, which is 240 days.")}><${Num} v=${h} set=${sh} min="1" max="5760"/></${Field}><${Field} label=${t("Note")}><${In} v=${note} set=${st}/></${Field}></div></${Layer}>`;
+  return html`<${Layer} title=${t("Add an address to the router")} width=${500} close=${() => close()} foot=${html`<span class="grow"></span><${Btn} onClick=${() => close()}>${t("Cancel")}</${Btn}><${Btn} kind="primary" busy=${b} disabled=${!n.trim() || !h} onClick=${run("a", async () => { await api("/mikrotik/ban", { net: n, hours: h, note }); toast(t("Added")); close(true); })}>${t("Add")}</${Btn}>`}><${Field} label=${t("Address or network")} hint=${t("IPv4 or IPv6, for example 198.51.100.7, 198.51.100.0/24 or 2001:db8:5::/48.")}><${In} mono v=${n} set=${sn}/></${Field}><div class="grid2"><${Field} label=${t("For hours")} hint=${t("At most 5760, which is 240 days.")}><${Num} v=${h} set=${sh} min="1" max="5760"/></${Field}><${Field} label=${t("Note")}><${In} v=${note} set=${st}/></${Field}></div></${Layer}>`;
 }
 
 function What({ f, up }) {

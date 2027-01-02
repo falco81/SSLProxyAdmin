@@ -774,6 +774,12 @@ def refused(f, *a):
     return False
 
 
+def test_waf_ipv6():
+    f = {model.WAF + "/base.conf": "", model.BLOCK: ""}
+    ch = model.allow_write(f, [{"net": "2001:db8::7", "waf": True, "at": 1}, {"net": "2001:db8:5::/48", "waf": True, "at": 1}, {"net": "2001:db8::/32", "waf": True, "at": 1}, {"net": "198.51.100.7", "waf": True, "at": 1}])
+    assert [x.split('"')[1] for x in ch[model.ALLOWED].splitlines()[1:]] == ["@ipMatch 2001:db8::7", "@ipMatch 2001:db8:5::/48", "@ipMatch 2001:db8::/32", "@ipMatch 198.51.100.7/32"]
+
+
 def test_delivery():
     f = fixture()
     for n, k in (("blue", 11), ("green", 12), ("shadow", 13)):

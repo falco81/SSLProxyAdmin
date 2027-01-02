@@ -191,11 +191,16 @@ map "$trusted_net$allowed_ip" $pass_net {
 """
 
 
+def waf_net(n: str) -> str:
+    """A network for @ipMatch. ModSecurity refuses a single IPv6 address written with /128."""
+    return n.removesuffix("/128")
+
+
 def allow_write(files: dict, items: list[dict]) -> dict:
     """Allowed addresses; those with waf=True are not checked by the WAF either."""
     free = [network(x["net"]) for x in items if x.get("waf")]
     ch = {BLOCK: block_write([b for b in block_read(files) if not any(inside(b["net"], x["net"]) for x in items)], items),
-          ALLOWED: "# ALLOWED ADDRESSES - written by SSLProxyAdmin. The WAF does not check them.\n" + "".join(f'SecRule REMOTE_ADDR "@ipMatch {n}" "id:{19000 + i},phase:1,pass,nolog,t:none,ctl:ruleEngine=Off"\n' for i, n in enumerate(dict.fromkeys(free)))}
+          ALLOWED: "# ALLOWED ADDRESSES - written by SSLProxyAdmin. The WAF does not check them.\n" + "".join(f'SecRule REMOTE_ADDR "@ipMatch {waf_net(n)}" "id:{19000 + i},phase:1,pass,nolog,t:none,ctl:ruleEngine=Off"\n' for i, n in enumerate(dict.fromkeys(free)))}
     need(len(free) < 900, "too many addresses")
     b = files.get(WAF + "/base.conf", "")
     if free and ALLOWED not in b:
@@ -957,7 +962,7 @@ def waf_site_write(files: dict, slug: str, w: dict) -> dict:
         meta = "#@ " + json.dumps(m, ensure_ascii=False) + "\n"
         act = "ctl:ruleEngine=Off" if not rule else f"ctl:ruleRemoveTargetById={rule};{target}" if target else f"ctl:ruleRemoveById={rule}"
         if ip:
-            before += meta + f'SecRule REMOTE_ADDR "@ipMatch {ip}" "id:{20000 + i},phase:1,pass,nolog,t:none,' + (f'chain"\n  SecRule REQUEST_FILENAME "@beginsWith {path}" "t:none,{act}"\n' if path else f'{act}"\n')
+            before += meta + f'SecRule REMOTE_ADDR "@ipMatch {waf_net(ip)}" "id:{20000 + i},phase:1,pass,nolog,t:none,' + (f'chain"\n  SecRule REQUEST_FILENAME "@beginsWith {path}" "t:none,{act}"\n' if path else f'{act}"\n')
         elif path:
             before += meta + f'SecRule REQUEST_FILENAME "@beginsWith {path}" "id:{20000 + i},phase:1,pass,nolog,t:none,{act}"\n'
         elif target:

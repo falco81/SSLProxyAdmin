@@ -1,20 +1,33 @@
 // Opens every page and every tab in a browser and fails when one of them cannot be shown. Run it before a release on a test server:
 //   SPA_URL=https://proxy.example.com SPA_PASSWORD=... node tests/pages.js        (needs Playwright; SPA_LOCALE=cs-CZ for the Czech texts)
-// SPA_IP=127.0.0.1 sends the name to another address, SPA_PART=1/3 opens only a third of the pages, SPA_VERBOSE=1 lists them.
+// SPA_IP=127.0.0.1 sends the name to another address, SPA_PART=1/3 opens only a third of the pages, SPA_VERBOSE=1 lists them, SPA_WIDTH=1000 makes the window narrower.
 const { chromium } = require("playwright");
 (async () => {
-  const { SPA_URL: B, SPA_PASSWORD: pw, SPA_USER: user = "admin", SPA_IP: ip, SPA_LOCALE: locale = "en-US", SPA_PART: part = "1/1" } = process.env, host = new URL(B).hostname, [n, of] = part.split("/").map(Number);
+  const { SPA_URL: B, SPA_PASSWORD: pw, SPA_USER: user = "admin", SPA_IP: ip, SPA_LOCALE: locale = "en-US", SPA_PART: part = "1/1", SPA_WIDTH: width = 1300 } = process.env, host = new URL(B).hostname, [n, of] = part.split("/").map(Number);
   const b = await chromium.launch({ args: ip ? [`--host-resolver-rules=MAP ${host} ${ip}`] : [], proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: host } : undefined });
-  const p = await (await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1300, height: 850 }, locale })).newPage(); p.setDefaultTimeout(8000);
+  const p = await (await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: +width, height: 850 }, locale })).newPage(); p.setDefaultTimeout(8000);
   let at = "sign-in", views = 0, bad = 0; const fail = m => { bad++; console.log(`FAILED  ${at}: ${m}`); };
   p.on("pageerror", e => fail(e.message)); p.on("console", m => m.type() === "error" && !/status of (401|4\d\d)/.test(m.text()) && fail(m.text())); p.on("response", r => r.status() >= 400 && r.status() !== 401 && fail(`${r.status()} ${r.url()}`));
-  await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a"); await p.waitForTimeout(600);
+  await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a", { state: "attached" }); await p.waitForTimeout(600);
   // Every search field suggests: fields after Ctrl+Space, values after a name of a field.
   const hints = async () => { const f = p.locator("main .find.rich input").first(); if (!await f.count()) return; await f.focus(); await p.keyboard.press("Control+Space"); const n = await p.locator(".hints [role=option]").count(); if (!n) return fail("no suggestions"); await p.keyboard.press("ArrowDown"); await p.keyboard.press("Enter"); await p.waitForTimeout(250); if (!/^\w+:$/.test(await f.inputValue())) fail("a suggestion was not used: " + await f.inputValue()); await p.keyboard.press("Escape"); const shown = () => p.locator(".hints").count(); if (await shown()) fail("Escape leaves the suggestions open"); await p.keyboard.press("Control+Space"); await p.keyboard.press("Control+Space"); if (await shown()) fail("Ctrl+Space does not close the suggestions"); await p.locator("main .find .fi button").first().click(); await p.waitForTimeout(400); };
-  const look = async () => { views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
+  // No text may lie over another one. Pinned parts and charts are left out, hidden ends of long texts do not count.
+  const overlaps = async () => { const e = await p.evaluate(() => {
+    const out = [], box = [], w = document.createTreeWalker(document.querySelector("[data-layer]") || document.querySelector("main"), NodeFilter.SHOW_TEXT); let n;
+    while ((n = w.nextNode())) {
+      if (!n.data.trim()) continue; const el = n.parentElement; if (el.closest("svg, option, textarea, .toasts, .hints") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      let clip = [-1e6, -1e6, 1e6, 1e6], skip = false;
+      for (let x = el; x && x !== document.body; x = x.parentElement) { const s = getComputedStyle(x); if (s.position === "sticky" || s.position === "fixed" && !x.matches("[data-layer], [data-layer] *")) { skip = true; break; } if (s.overflowX !== "visible" || s.overflowY !== "visible") { const b = x.getBoundingClientRect(); clip = [Math.max(clip[0], b.left), Math.max(clip[1], b.top), Math.min(clip[2], b.right), Math.min(clip[3], b.bottom)]; } }
+      if (skip) continue; const r = document.createRange(); r.selectNodeContents(n);
+      for (const b of r.getClientRects()) { const q = [Math.max(b.left, clip[0]), Math.max(b.top, clip[1]), Math.min(b.right, clip[2]), Math.min(b.bottom, clip[3])]; if (q[2] - q[0] > 2 && q[3] - q[1] > 2) box.push([...q, el, n.data.trim().slice(0, 50)]); }
+    }
+    box.sort((a, b) => a[1] - b[1]);
+    for (let i = 0; i < box.length && out.length < 3; i++) for (let j = i + 1; j < box.length && box[j][1] < box[i][3]; j++) { const a = box[i], b = box[j]; if (a[4] !== b[4] && Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > 3 && Math.min(a[3], b[3]) - b[1] > 6) { out.push(`"${a[5]}" and "${b[5]}"`); break; } }
+    return out; }); for (const x of e) fail("texts lie over each other: " + x); };
+  const look = async () => { await overlaps(); views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
   // Pinned parts have to touch each other: nothing may show through between the title and the tabs while the page scrolls.
   const pinned = async () => { const e = await p.evaluate(async () => {
-    const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t) return ""; let r = "", t0;
+    const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t || getComputedStyle(h).position !== "sticky") return ""; let r = "", t0;
     for (let y = 0; y < 200 && !r; y += 7) { scrollTo(0, y); await new Promise(requestAnimationFrame); const a = h.getBoundingClientRect(), b = t.getBoundingClientRect(); t0 ??= b.top; if (a.bottom < b.top + 2) r = `a gap of ${(b.top - a.bottom).toFixed(1)} px under the title at ${y}`; else if (Math.abs(b.top - t0) > 1) r = `the tabs moved by ${(b.top - t0).toFixed(1)} px`; }
     scrollTo(0, 0); return r; }); if (e) fail(e); };
   const links = [...new Set(await p.$$eval("aside a[href^='/']", l => l.map(a => a.getAttribute("href"))))].filter((_, i) => i % of === n - 1);

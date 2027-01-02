@@ -856,7 +856,7 @@ export const CS = {
   "Block an address": "Zablokovat adresu",
   "Block": "Zablokovat",
   "Address or network": "Adresa nebo síť",
-  "For example 198.51.100.7 or 198.51.100.0/24.": "Například 198.51.100.7 nebo 198.51.100.0/24.",
+  "IPv4 or IPv6, for example 198.51.100.7, 198.51.100.0/24 or 2001:db8:5::/48.": "IPv4 i IPv6, například 198.51.100.7, 198.51.100.0/24 nebo 2001:db8:5::/48.",
   "For how long": "Na jak dlouho",
   "Forever": "Napořád",
   "They pass from any country and have no limits. The WAF still checks them.": "Projdou z kterékoliv země a nemají limity. WAF je kontroluje dál.",
@@ -2166,7 +2166,7 @@ export const CS = {
   "Failed sign-ins": "Neúspěšná přihlášení",
   "Answers 401 of sites. Some programs cause them in normal work, choose a high number.": "Odpovědi 401 od webů. Některé programy je způsobují i při běžné práci, zvolte vysoké číslo.",
   "Added by hand": "Přidáno ručně",
-  "What to send": "Co posílat",
+  
   "Never send": "Nikdy neposílat",
   "Router": "Router",
   "Clear the list on the router too?": "Vyčistit i seznam na routeru?",

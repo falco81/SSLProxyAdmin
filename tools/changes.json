@@ -1,4 +1,18 @@
 {
+  "1.24.1": {
+    "en": [
+      "Overview: a long IPv6 address in the latest attacks no longer lies over the address of the page. The same was corrected in signed-in devices, and all pages were checked at four widths of the window.",
+      "Access to this administration is only in Settings, Access. Countries keep only own networks.",
+      "Blocked addresses: the router has the tab What to block too, as this proxy does.",
+      "A single IPv6 address can be excluded from the WAF, in Always allowed and in exceptions. ModSecurity refused it before and nothing was saved."
+    ],
+    "cs": [
+      "Přehled: dlouhá adresa IPv6 v posledních útocích už neleží přes adresu stránky. Stejná chyba je opravená u přihlášených zařízení a všechny stránky prošly kontrolou ve čtyřech šířkách okna.",
+      "Přístup ke správě je jen v Nastavení, Přístup. V Zemích zůstaly jen vlastní sítě.",
+      "Blokované adresy: router má záložku Co blokovat stejně jako tato proxy.",
+      "Jednu adresu IPv6 jde vyjmout z kontroly WAF, ve Vždy povolených i ve výjimkách. Dřív ji ModSecurity odmítl a nic se neuložilo."
+    ]
+  },
   "1.24.0": {
     "en": [
       "Websites and TCP/UDP ports offer nearly everything that nginx can do. A website has HTTP/3, compression, headers for the server and for visitors, and for each path a memory of answers, own times and limits, and copies of requests to another group.",
