@@ -2,10 +2,12 @@
 import { html, useState, useEffect, useRef, Ico, Btn, In, Ptr, bareIp } from "../ui.js";
 import { t, nf, dt } from "../i18n.js";
 import { api } from "../state.js";
-const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Connection")], tls: ["lock", t("Encryption")], cert: ["badge-check", t("Certificate")], page: ["file-text", t("Page")] });
+import { stepText, MONSAY, what, MON } from "./monitor.js";
+const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Connection")], tls: ["lock", t("Encryption")], cert: ["badge-check", t("Certificate")], page: ["file-text", t("Page")], ping: ["server", t("Server")], monitor: ["activity", t("Active monitor")] });
 export const MARK = { ok: "check", warn: "triangle-alert", bad: "x", off: "minus", skip: "minus" };
 /** What is wrong, in one sentence, and what it means. */
 export const SAY = {
+  monitor: a => MONSAY(a),
   need_cert: a => a.have ? [t("The server does not accept this client certificate"), t("Another authority may have issued it, or it has expired. Choose another one under Encryption with the server.")] : [t("The server asks for a client certificate"), t("Choose one under Encryption with the server. The server must trust the authority that issued it.")],
   dns: a => [t("The proxy cannot find the name {h}", a), t("The DNS server that this proxy uses does not know it. Add the name there or enter an IP address.")],
   dns_slow: a => [t("The name was found only after {n} ms", { n: nf(a.n) }), t("nginx asks for it when it starts, so a slow DNS server can delay or stop its start. An IP address does not need DNS.")],
@@ -47,12 +49,12 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
   const now = useRef(path); now.current = path;
   const run = async (path = now.current) => {
     const my = ++n.current; sb(true); se(""); so(false);
-    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify, out: l.out || {}, source: { vips: site.vips, src: site.source } }); if (my === n.current) sr(x); }
+    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify, out: l.out || {}, monitor: l.monitor || null, source: { vips: site.vips, src: site.source } }); if (my === n.current) sr(x); }
     catch (e) { if (my === n.current) { sr(null); se(e.message); } }
     if (my === n.current) sb(false);
   };
   useEffect(() => { run(); return () => { n.current++; }; }, [go]);
-  const asked = [l.mod, l.path, l.target, l.ssl_name || "", !!site.verify].join("\n"), was = useRef(asked);
+  const asked = [l.mod, l.path, l.target, l.ssl_name || "", !!site.verify, JSON.stringify(l.monitor || null)].join("\n"), was = useRef(asked);
   useEffect(() => { if (was.current === asked) return;                                  // changed by hand: the old result would only confuse
     const before = was.current.split("\n")[1]; was.current = asked;
     if (path === (before || "/") || !path.startsWith(l.path)) sp(first);
@@ -61,10 +63,10 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
   useEffect(() => { if (again.current) { again.current = false; run(); } });                 // after a repair the form is new here
   const fix = f => { again.current = true; sf(true); f.do === "verify" ? up({ verify: f.v }) : f.do === "scheme" ? set({ target: l.target.replace(/^https?:/i, f.v + ":") }) : set({ [f.do]: f.v }); };
   const seen = new Set(), all = r ? [...r.problems, ...r.targets.flatMap(x => x.problems)].filter(p => { const k = p.code + JSON.stringify(p.args); return !seen.has(k) && seen.add(k); }).sort((a, b) => RANK[a.level] - RANK[b.level]) : [];
-  const page = r?.targets.map(x => x.steps.find(s => s.k === "page" && s.code)).find(Boolean), wall = all.find(p => p.level === "bad" && !["own_5xx", "behind", "loop", "misdirected", "need_https"].includes(p.code)), level = old ? "idle" : err ? "bad" : busy && !r ? "run" : r?.level;
+  const page = r?.targets.map(x => x.steps.find(s => s.k === "page" && s.code)).find(Boolean), wall = all.find(p => p.level === "bad" && !["own_5xx", "behind", "loop", "misdirected", "need_https", "monitor"].includes(p.code)), level = old ? "idle" : err ? "bad" : busy && !r ? "run" : r?.level;
   const gate = wall && (["silent", "timeout"].includes(wall.code) ? 504 : 502);
   return html`<section class=${"bt " + level + (busy ? " busy" : "")} ref=${box} aria-label=${t("Test of the backend")} aria-busy=${busy}>
-    <header><div class="bt-v" role="status"><span class="bt-i"><${Ico} n=${level === "run" || old ? "refresh-cw" : level === "ok" ? "circle-check" : level === "warn" ? "triangle-alert" : "circle-alert"}/></span><div><b>${old ? t("The settings have changed") : level === "run" ? t("Asking the backend…") : err ? t("The test could not run") : level === "ok" ? t("Everything works") : level === "warn" ? all.every(p => p.level !== "warn" || ["forbidden", "missing", "refuses"].includes(p.code)) ? t("The backend answers, but not with the page") : t("It works, with a problem") : t("Visitors would not see the site")}</b>
+    <header><div class="bt-v" role="status"><span class="bt-i"><${Ico} n=${level === "run" || old ? "refresh-cw" : level === "ok" ? "circle-check" : level === "warn" ? "triangle-alert" : "circle-alert"}/></span><div><b>${old ? t("The settings have changed") : level === "run" ? t("Asking the backend…") : err ? t("The test could not run") : level === "ok" ? t("Everything works") : level === "warn" ? all.every(p => p.level !== "warn" || ["forbidden", "missing", "refuses"].includes(p.code)) ? t("The backend answers, but not with the page") : t("It works, with a problem") : all.some(p => p.code === "monitor") && all.every(p => p.code === "monitor" || p.level !== "bad") ? t("The server is down by the active monitor") : t("Visitors would not see the site")}</b>
       <span>${old ? t("The test runs again after the site is saved.") : err || (level === "run" ? l.target : gate ? t("The proxy would answer with error {c}.", { c: gate }) : page ? `${page.code}${page.title ? " · " + page.title : ""}` : "")}</span></div></div>
       <form class="bt-p" onSubmit=${e => { e.preventDefault(); e.stopPropagation(); run(); }}><${In} mono aria-label=${t("Page to ask for")} v=${path} set=${sp}/><${Btn} cls="s" icon="refresh-cw" busy=${busy} type="submit">${old ? t("Test") : t("Again")}</${Btn}><${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${close}/></form></header>
     ${(r ? r.targets.length ? r.targets : [{ addr: r.host, level: "bad", steps: [] }] : err || old ? [] : [{ addr: "", level: "run", steps: [] }]).map(x => html`<${Way} key=${x.addr} x=${x} r=${r}/>`)}
@@ -73,7 +75,7 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
   </section>`;
 }
 function Way({ x, r }) {
-  const S = STEP(), keys = [...(!r || r.dns ? ["dns"] : []), "connect", ...(!r || r.https ? ["tls", "cert"] : []), "page"], by = Object.fromEntries(x.steps.map(s => [s.k, s])); if (r?.dns) by.dns = r.dns;
+  const S = STEP(), eyes = x.steps.filter(s => s.must), keys = [...(!r || r.dns ? ["dns"] : []), "connect", ...(!r || r.https ? ["tls", "cert"] : []), "page"], by = Object.fromEntries(x.steps.filter(s => !s.must).map(s => [s.k, s])); if (r?.dns) by.dns = r.dns;
   const text = (k, s) => !s ? "" : k === "connect" ? x.addr : k === "tls" ? s.proto ? s.proto.replace("v", " ") : s.error : k === "cert" ? !s.checked ? t("not verified") : s.trust === "ok" && s.match ? t("valid until {d}", { d: dt(s.to, { dateStyle: "medium" }) }) : s.match ? t("not trusted") : (s.names[0] || "?") : k === "page" ? s.code ? `${s.code} · ${s.server || s.type || ""}`.replace(/ · $/, "") : s.error : s.error || r.host;
-  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !r ? "wait" : s ? s.state : "skip", w = text(k, s); return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${!r ? S[k][0] : MARK[st]}/></span><b>${S[k][1]}</b><span class=${"bt-t" + (bareIp(w) ? " all" : "")} title=${s?.error || w}>${r && !s ? t("not reached") : html`${w}<${Ptr} ip=${w}/>`}</span><span class="bt-m num">${s && st !== "skip" && !(k === "cert") ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
+  return html`<ol class="bt-w" aria-label=${x.addr}>${[...(r?.dns ? [["dns", by.dns]] : []), ...eyes.filter(s => s.k === "ping").map(s => [s.k, s]), ...keys.filter(k => !r || k !== "dns").map(k => [k, by[k]]), ...eyes.filter(s => s.k !== "ping").map(s => [s.k, s])].map(([k, s], i) => { const st = !r ? "wait" : s ? s.state : "skip", w = s?.must ? stepText(s) : text(k, s); return html`<li class=${st} key=${i} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${!r ? S[k][0] : MARK[st]}/></span><b>${S[k][1]}</b><span class=${"bt-t" + (bareIp(w) ? " all" : "")} title=${s?.must ? what(MON(s.m)) : s?.error || w}>${r && !s ? t("not reached") : html`${w}<${Ptr} ip=${w}/>`}</span><span class="bt-m num">${s && st !== "skip" && !(k === "cert") ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
 }

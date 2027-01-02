@@ -286,6 +286,26 @@ def test_one_server():
     assert f[x["file"]] == plain[x["file"]], f[x["file"]]
 
 
+def test_web_page_of_udp():
+    m = monitor.web_ports({"type": "https", "port": "", "more": [{"type": "http"}, {"type": "udp", "port": ""}, {"type": "https", "port": 8443}, {"type": "tcp"}]})
+    assert m["port"] == 443 and [x.get("port") for x in m["more"]] == [80, "", 8443, None]
+
+
+def test_into():
+    """In the test of servers the monitor decides."""
+    m, no = {"type": "ping", "act": False}, {"ok": False, "why": "silent", "ms": 9}
+    t = lambda a: {"server": a, "level": "ok", "steps": [{"k": "ping", "state": "off", "ms": 0}, {"k": "answer", "state": "ok", "ms": 0, "silent": True}], "problems": [{"code": "udp_unknown", "level": "tip", "fixes": [], "args": {}}]}
+    r = monitor.into({"level": "ok", "targets": [t("a"), t("b"), t("c")]}, "server", {"a": (m, no), "b": (m, {"ok": True, "ms": 1})})
+    a, b, c = r["targets"]
+    assert r["level"] == "warn" and a["level"] == "bad" and [s["state"] for s in a["steps"]] == ["bad", "off"] and a["steps"][0]["must"] and [p["code"] for p in a["problems"]] == ["monitor"]
+    assert b["level"] == "ok" and [s["state"] for s in b["steps"]] == ["ok", "ok"] and b["problems"][0]["code"] == "udp_silent"
+    assert c == t("c")                                           # without a monitor ping stays only a help
+    assert monitor.into({"level": "ok", "targets": [t("a")]}, "server", {"a": (m, no)})["level"] == "bad"
+    two = {"ok": True, "ms": 3, "checks": [no, {"ok": True, "ms": 3}]}
+    r = monitor.into({"level": "ok", "targets": [t("a")]}, "server", {"a": ({**m, "more": [{"type": "tcp"}], "enough": 1}, two)})
+    assert r["level"] == "ok" and [(s["k"], s["state"]) for s in r["targets"][0]["steps"]] == [("ping", "warn"), ("answer", "ok"), ("monitor", "ok")]
+
+
 def _refused(f):
     try:
         f()

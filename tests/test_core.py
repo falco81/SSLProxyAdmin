@@ -645,7 +645,7 @@ def test_monitor_decides():
         assert mon.show()["state"]["web"][k[1]]["ready"] and out() == [True, False]
         assert refuses(mon.back, "web", "192.0.2.2:80")
         mon.back(*k); mon.step()
-        assert out() == [False, False] and mon.show()["events"][0]["ok"]
+        assert out() == [False, False] and mon.events[-1]["ok"]
     finally:
         monitor.time.monotonic, monitor.check = real, keep
 
@@ -798,6 +798,27 @@ def test_block_log():
         assert sum(y["stop"] for y in r["series"]) == 2 and sum(y["pass"] for y in r["series"]) == 2
         assert [y["act"] for y in c.blocks(q="person:eve")["rows"]] == ["remove"] and c.blocks(q="-action:add")["total"] == 2
         assert c.values("blocks", "address", "192", (0, 0), "")[0]["k"] == "192.0.2.7"
+
+
+def test_monitor_log():
+    with tempfile.TemporaryDirectory() as d:
+        c, now, n = collect.Collector(d + "/s.db", lambda ip: ""), int(time.time()), "web:shop:/app"
+        bad = {"ok": False, "why": "code", "code": 502, "ms": 12}
+        for t, act, r in ((100, "up", {"ok": True, "ms": 3}), (90, "up", {}), (80, "fail", bad), (70, "down", bad), (60, "fail", bad), (50, "down", bad), (10, "up", {"ok": True, "ms": 4})):
+            c.checked(n, "192.0.2.9:80", act, r, now - t)         # what is known is not repeated
+        c.checked("port:ssh", "[2001:db8::9]:22", "fail", {"why": "timeout"}, now - 5)
+        c.checked("blue", "192.0.2.9:81", "down", {"why": "refused"}, now - 4)
+        c.checked("blue", "192.0.2.9:81", "ready", {"why": "ready"}, now - 3)
+        c.checked("blue", "192.0.2.9:81", "fail", {"why": "refused"}, now - 2)
+        r = c.checks()
+        assert [(x["kind"], x["service"], x["act"]) for x in r["rows"]] == [("group", "blue", "ready"), ("group", "blue", "down"), ("port", "ssh", "fail"), *[("web", "shop /app", a) for a in ("up", "down", "fail", "start")]], r["rows"]
+        assert (r["down"], r["up"], r["fail"], r["longest"]) == (2, 1, 2, 60) and r["rows"][3]["lasted"] == 60 and r["rows"][4]["lasted"] == 30
+        assert c.checks(q='service:"shop /app" status:5xx')["total"] == 2 and c.checks(q="server:2001*,*2001*")["total"] == 1 and c.checks(q="kind:group (result:down OR why:x)")["total"] == 1
+        assert {x["k"] for x in c.values("monitor", "service", "", (0, 0), "")} == {"blue", "ssh", "shop /app"}
+        c.save(d + "/b.db")
+        e = collect.Collector(d + "/n.db", lambda ip: "")
+        e.load(d + "/b.db")
+        assert e.checks()["total"] == 7
 
 
 def refused(f, *a):

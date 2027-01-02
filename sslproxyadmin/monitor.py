@@ -238,6 +238,40 @@ def check(addr: str, m: dict) -> dict:
     return {**(good[0] if ok else next(r for r in rs if not r["ok"])), "ms": max(r["ms"] for r in rs), "checks": rs}
 
 
+def into(r: dict, key: str, res: dict, code: str = "monitor") -> dict:
+    """Puts results of active monitors into the test of servers. They decide: a server that does not pass is down in the test too.
+    r: {targets, level}. key: what a target is known by. res: that value -> (settings, result of check())."""
+    hit = False
+    for t in r["targets"]:
+        m, c = res.get(t.get(key)) or (None, None)
+        if not m:
+            continue
+        one_by_one = list(zip([m, *m.get("more", [])], c.get("checks") or [c]))
+        step = [{"k": "ping" if p["type"] == "ping" else "monitor", "state": "ok" if x["ok"] else "warn" if c["ok"] else "bad", "ms": x["ms"], "must": True,
+                 "r": {k: v for k, v in x.items() if k != "checks"}, "m": {k: p.get(k, "") for k in ("type", "method", "host", "path", "expect")}} for p, x in one_by_one]
+        pings = [s for s in step if s["k"] == "ping"]
+        old = [s for s in t["steps"] if not (pings and s["k"] == "ping")]
+        at = 1 if old and old[0]["k"] == "dns" else 0
+        t["steps"] = old[:at] + pings + old[at:] + [s for s in step if s["k"] != "ping"]
+        quiet = [p for p in t["problems"] if p["code"] in ("udp_silent", "udp_unknown")]
+        if c["ok"]:
+            for p in quiet:
+                if any(s["state"] == "ok" for s in step):
+                    p["code"] = "udp_silent"
+            continue
+        hit = True
+        t["level"] = "bad"
+        t["problems"] = [p for p in t["problems"] if p not in quiet]
+        for s in t["steps"]:
+            if s.get("silent"):                                  # without an answer nobody knows whether the service runs
+                s["state"] = "off"
+        bad = next(s for s in step if s["state"] == "bad")
+        t["problems"].append({"code": code, "level": "bad", "fixes": [], "args": {"type": bad["m"]["type"], "act": bool(m.get("act")), "r": bad["r"]}})
+    if hit:
+        r["level"] = "bad" if all(t["level"] == "bad" for t in r["targets"]) else "bad" if r["level"] == "bad" else "warn"
+    return r
+
+
 def refused(where: tuple, m: dict, name: str) -> dict | None:
     """Why a server closed an encrypted connection. Its message can be lost when our question crosses it, so now nothing is asked."""
     end = time.monotonic() + min(2, m["timeout"])
@@ -324,7 +358,7 @@ class Monitors:
     """Runs the checks and decides. files(): texts of nginx. put(changes, files): tries, writes and loads them, without a record in the history."""
 
     def __init__(self, files, put, keep=None):
-        self.files, self.put, self.keep = files, put, keep or (lambda l: None)
+        self.files, self.put, self.keep = files, put, keep or (lambda *r: None)    # keep(name, server, what happened, result): the log
         self.state: dict = {}                                    # (group, server) -> what is known
         self.events = collections.deque(maxlen=300)
         self.lock, self.pool = threading.Lock(), ThreadPoolExecutor(24, "monitor")
@@ -378,7 +412,10 @@ class Monitors:
             x["good"] = x["good"] or now
             if x["ok"] is None and r["ok"]:
                 x.update(ok=True, streak=0, good=0.0, since=int(time.time()))
+                self.keep(*k, "up", r)
             elif x["streak"] < (m["rise"] if r["ok"] else m["fall"]) or r["ok"] and now - x["good"] < m.get("wait", 0):
+                if not r["ok"]:
+                    self.keep(*k, "fail", r)
                 return                                           # not enough yet
             elif r["ok"] and m.get("manual"):
                 if not x["ready"]:
@@ -400,8 +437,8 @@ class Monitors:
         self.next = 0.0
 
     def _say(self, k, r) -> None:
+        self.keep(*k, "ready" if r.get("why") == "ready" else "up" if r["ok"] else "down", r)
         self.events.append({"t": int(time.time()), "group": k[0], "addr": k[1], **{a: r[a] for a in ("ok", "why", "code", "got") if a in r}})
-        self.keep(list(self.events))
 
     def apply(self, f: dict) -> None:
         with self.lock:
@@ -440,7 +477,13 @@ class Monitors:
             out: dict = {}
             for (g, a), x in self.state.items():
                 out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "ready": x["ready"], "hist": list(x["hist"])}
-            return {"state": out, "events": list(self.events)[::-1], "error": self.error}
+            return {"state": out, "error": self.error}
+
+
+def web_ports(m: dict) -> dict:
+    """A service of UDP has no web page on its own port, so a page is asked for on the usual port of the same server."""
+    one = lambda x: {**x, "port": {"http": 80, "https": 443}[x["type"]]} if x.get("type") in ("http", "https") and not x.get("port") else x
+    return {**one(m), **({"more": [one(x) for x in m["more"]]} if m.get("more") else {})}
 
 
 def single(f: dict, sites: list, ports: list, t: dict) -> list[dict]:
@@ -455,7 +498,7 @@ def single(f: dict, sites: list, ports: list, t: dict) -> list[dict]:
                 m = {**l["monitor"], "bind": bind(l["monitor"], s["vips"], s["source"])}
                 out.append({"name": f"web:{s['id']}:{l['mod']}{l['path']}", "monitor": m, "servers": [{"addr": f"{h}:{u.port or (443 if u.scheme == 'https' else 80)}", "out": "", "url": re.match(r"https?://[^/]+", l["target"], re.I)[0]}]})
     for p in ports:
-        m = {**p["monitor"], "bind": bind(p["monitor"], p.get("vips"), p.get("src") or "")}
+        m = {**(web_ports(p["monitor"]) if p["proto"] == "udp" else p["monitor"]), "bind": bind(p["monitor"], p.get("vips"), p.get("src") or "")}
         out.append({"name": "port:" + p["id"], "monitor": m, "servers": [{"addr": a, "out": "", "url": "tcp://" + a} for a in dict.fromkeys(s["addr"] for s in balance.port_servers(p, {}) if not s.get("down"))]})
     return out
 
@@ -485,5 +528,6 @@ def put(n, d) -> None:
 
 
 def kept(m: dict) -> str:
-    """The comment in the group."""
-    return "#@ monitor " + json.dumps(m, ensure_ascii=True, sort_keys=True)
+    """The comment in the configuration, without what is empty or switched off."""
+    short = lambda d: {k: [short(x) for x in v] if k == "more" else v for k, v in d.items() if k == "act" or v not in ("", [], False, 0) or v != DEFAULT.get(k, v)}
+    return "#@ monitor " + json.dumps(short(m), ensure_ascii=True, sort_keys=True)

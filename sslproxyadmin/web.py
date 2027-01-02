@@ -1012,12 +1012,13 @@ proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/checks", "checks", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/apps", "apps")
 proxy("POST", "/apps", "apps", "operator", keys=("look",))
 proxy("GET", "/cache", "cache")
 proxy("POST", "/cache/clear", "cache_clear", "operator", note="cache cleared")
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
-NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks"}      # answers with names of their addresses
+NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks", "/checks"}      # answers with names of their addresses
 
 
 @route("GET", "/names")
@@ -1043,10 +1044,10 @@ proxy("POST", "/mikrotik/ban", "mikrotik_ban", "admin", keys=("net", "hours", "n
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
 proxy("POST", "/probe", "probe", "operator", keys=("url", "source",))
-proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "source", "host", "path", "loc", "mod", "name", "verify", "out"))
+proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "source", "host", "path", "loc", "mod", "name", "verify", "out", "monitor"))
 proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "source", "monitor"))
 proxy("POST", "/monitors/back", "monitor_back", "operator", keys=("group", "addr"), note="server returned to its group")
-proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "source", "proto", "port", "tls", "pp", "name", "out"))
+proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "source", "proto", "port", "tls", "pp", "name", "out", "watch"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")

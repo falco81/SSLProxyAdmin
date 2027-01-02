@@ -441,11 +441,16 @@ def monitor_put(ch: dict, base: dict) -> None:
             known({p: t for p, t in k.items() if t is not None})
 
 
-MONITORS = monitor.Monitors(quick_files, monitor_put, lambda l: write(STATE + "/monitors.json", json.dumps(l, ensure_ascii=False), 0o600))
+MONITORS = monitor.Monitors(quick_files, monitor_put, lambda *r: COL.checked(*r))
 
 
 def watch_monitors():
-    MONITORS.events.extend(jload(STATE + "/monitors.json", []))
+    try:
+        if not COL.q("SELECT 1 FROM mon LIMIT 1"):               # the log of versions before 1.28.1
+            for e in jload(STATE + "/monitors.json", []):
+                COL.checked(str(e["group"]), str(e["addr"]), "ready" if e.get("why") == "ready" else "up" if e.get("ok") else "down", e, int(e["t"]))
+    except Exception as e:                                      # noqa: BLE001
+        print("monitors:", repr(e), flush=True)
     while True:
         try:
             MONITORS.step()
@@ -504,13 +509,42 @@ def op_monitor_back(a):
     return {"ok": True}
 
 
+def check_of(m) -> dict:
+    """Settings of a monitor from a form, with a client certificate only from the list."""
+    need(isinstance(m, dict) and all(isinstance(x, dict) for x in m.get("more") or []), "wrong request")
+    own = lambda x: {**x, **{k: v for k, v in backend_cert({"cert": x.get("cert")}).items() if k in ("cert", "key")}}
+    return monitor.clean({**own(m), "more": [own(x) for x in m.get("more") or []]})
+
+
+def watched(a: dict, l: list, f: dict) -> dict:
+    """Results of active monitors for a test: server -> (settings, result). watch: monitors of a form, a server alone or groups by name."""
+    jobs: dict = {}
+    groups = {p["name"]: p for p in balance.pools(f)}
+    source = a["source"] if isinstance(a.get("source"), dict) else {}
+    for w in (a.get("watch") or [])[:20]:
+        need(isinstance(w, dict), "wrong request")
+        g = groups.get(str(w.get("group") or ""))
+        if w.get("group") and not (g and g["monitor"]):
+            continue
+        m = check_of(g["monitor"] if g else w.get("monitor"))
+        if not g and a.get("proto") == "udp":
+            m = monitor.web_ports(m)
+        src = m.get("src") or g and g.get("src") or source.get("src") or ""
+        m["bind"] = leaves({"source": {**source, "src": src}}, f)
+        for s in [x["addr"] for x in g["servers"]] if g else [balance.server_addr(s) for s in w.get("servers") or [] if str(s).strip()]:
+            if s in l:
+                jobs.setdefault(s, m)
+    if not jobs:
+        return {}
+    with ThreadPoolExecutor(8) as ex:
+        return dict(zip(jobs, zip(jobs.values(), ex.map(lambda s: monitor.check(s, jobs[s]), jobs))))
+
+
 def op_monitor_test(a):
     """One check of each server with settings that may not be saved yet."""
-    m = a["monitor"]
-    need(isinstance(m, dict), "wrong request")
-    own = lambda x: {**x, **{k: v for k, v in backend_cert({"cert": x.get("cert")}).items() if k in ("cert", "key")}}
-    need(all(isinstance(x, dict) for x in m.get("more") or []), "wrong request")
-    m = monitor.clean({**own(m), "more": [own(x) for x in m.get("more") or []]})
+    m = check_of(a["monitor"])
+    if isinstance(a.get("source"), dict) and a["source"].get("udp"):
+        m = monitor.web_ports(m)
     l = list(dict.fromkeys(balance.server_addr(s) for s in a["servers"] if str(s).strip()))[:20]
     need(l, "a group needs at least one server")
     with ThreadPoolExecutor(8) as ex:
@@ -640,6 +674,11 @@ def op_blocks(a):
             "counts": {"proxy": len(model.block_read(f)), "allowed": len(model.allow_read(f)), "router": ROUTER.count() if ROUTER else 0}}
 
 
+def op_checks(a):
+    """Log of active monitors."""
+    return COL.checks(window(a, 168), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
+
+
 def op_cache(a):
     """Memory of answers: how much is there, and its clearing. Only the one directory that nginx fills by itself."""
     n = size = 0
@@ -665,8 +704,8 @@ hints: dict = {}
 def op_suggest(a):
     """Values of one field of a log in the chosen time, most frequent first. `q` is the rest of the filter."""
     kind, field, part, q = str(a.get("kind")), str(a.get("field")), str(a.get("part") or "")[:200], str(a.get("q") or "")[:query.MAX]
-    if kind in ("waf", "bots", "blocks"):
-        need(field in {"waf": collect.WAF_FIELDS, "bots": collect.BOT_FIELDS, "blocks": collect.BLOCK_FIELDS}[kind], "unknown field")
+    if kind in ("waf", "bots", "blocks", "monitor"):
+        need(field in {"waf": collect.WAF_FIELDS, "bots": collect.BOT_FIELDS, "blocks": collect.BLOCK_FIELDS, "monitor": collect.MON_FIELDS}[kind], "unknown field")
         return {"values": COL.values(kind, field, part, window(a, 24), q)}
     need(field in collect.LOG_FIELDS.get(kind, {}), "unknown field")
     key = (kind, q, a.get("hours"), a.get("from"), a.get("to"))
@@ -2523,7 +2562,10 @@ def op_port_test(a):
     l = list(dict.fromkeys(balance.server_addr(balance.with_port(s, port if port.isdigit() else "")) for s in (a.get("servers") or [])[:backtest.MOST]))
     need(l, "a group needs at least one server")
     need(not name or model.NAME.fullmatch(name), f"{name} is not a host name")
-    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "out": backend_cert(a.get("out")), "name": name.replace("*", "www", 1), "bind": leaves(a), "info": lambda pem: (cert_info(pem) or [{}])[0]})
+    o = {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "out": backend_cert(a.get("out")), "name": name.replace("*", "www", 1), "bind": leaves(a), "info": lambda pem: (cert_info(pem) or [{}])[0]}
+    with ThreadPoolExecutor(1) as ex:
+        w = ex.submit(watched, a, l, nginx_files())
+        return monitor.into(backtest.ports(l, o), "server", w.result())
 
 
 def backend_cert(o) -> dict:
@@ -2549,9 +2591,14 @@ def op_backend_test(a):
     ca = site["ca"] if site and os.path.isfile(site["ca"]) else model.CA_BUNDLE
     m = re.search(r"(?m)^\s*proxy_buffer_size\s+(\d+)([kKmM]?);", f.get(model.SNIP + "/proxy.conf", ""))
     group = next((p for p in balance.pools(f) if p["name"] == urlsplit(u).hostname), None)
-    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "bind": leaves(a, f), "verify": bool(a.get("verify")), "ca": ca, "out": backend_cert(a.get("out")), "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
-                            "buffer": int(m[1]) * {"": 1, "k": 1024, "m": 1 << 20}[m[2].lower()] if m else 4096, "info": lambda pem: (cert_info(pem) or [{}])[0]},
-                        [s["addr"] for s in group["servers"] if not s["down"]] if group else None)
+    o = {"host": host, "name": name or site and site["ssl_name"] or host, "bind": leaves(a, f), "verify": bool(a.get("verify")), "ca": ca, "out": backend_cert(a.get("out")), "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
+                            "buffer": int(m[1]) * {"": 1, "k": 1024, "m": 1 << 20}[m[2].lower()] if m else 4096, "info": lambda pem: (cert_info(pem) or [{}])[0]}
+    l = [s["addr"] for s in group["servers"] if not s["down"]] if group else None
+    x = urlsplit(u)
+    alone = f"{x.netloc if x.port else x.netloc + (':443' if x.scheme == 'https' else ':80')}"
+    with ThreadPoolExecutor(1) as ex:
+        w = ex.submit(watched, {**a, "watch": [{"group": group["name"]}] if group else [{"monitor": a["monitor"], "servers": [alone]}] if a.get("monitor") else []}, l if group else [alone], f)
+        return monitor.into(backtest.run(u, o, l), "server", w.result())
 
 
 # --------------------------------------- reputation, signatures, DH parameters

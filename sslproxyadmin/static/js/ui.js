@@ -120,6 +120,8 @@ const dialog = o => new Promise(r => ask({ ...o, r }));
 export const confirm = o => dialog({ kind: "ask", ...o });
 export const askPassword = () => dialog({ kind: "pw" });
 /** Shows what will change in the files. Resolves to true when it should be done. */
+/** A card that can be clicked anywhere, not only on its button. What has its own action inside keeps it. */
+export const hit = fn => fn ? { "data-hit": "", onClick: e => { if (!e.defaultPrevented && !e.target.closest("a,button,input,select,textarea,summary,label,.bt,.veil") && !String(getSelection())) fn(); } } : {};
 export const review = (res, o = {}) => dialog({ kind: "diff", res, ...o });
 function Password({ done }) {
   const [p, sp] = useState(""), [e, se] = useState(""), [b, sb] = useState(false), ok = async ev => { ev.preventDefault(); sb(true); try { await api("/sudo", { password: p }, true); done(true); } catch (x) { se(x.message); sb(false); } };
@@ -133,7 +135,7 @@ export function Dialogs() {
   if (o.kind === "diff") return html`<${Layer} key=${o.id} title=${o.title || t("Check the change")} width=${980} close=${() => done(false)} foot=${foot}><p class="dim">${o.text || t("nginx has already tried this on a copy and accepts it. The sites keep running while it is loaded.")}</p>${o.extra}<${Changes} l=${o.res.changed}/></${Layer}>`;
   return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><p class="dim any" style="white-space:pre-line">${o.text}</p></${Layer}>`;
 }
-export const Diff = ({ text }) => html`<div class="diff" tabindex="0">${(text || "").split("\n").slice(2).map(l => html`<div class=${l[0] === "+" ? "a" : l[0] === "-" ? "d" : l[0] === "@" ? "h" : ""}>${l || " "}</div>`)}</div>`;
+export const Diff = ({ text }) => html`<div class="diff" tabindex="0">${(text || "").split("\n").slice(2).map(l => html`<div class=${l[0] === "+" ? "a" : l[0] === "-" ? "d" : l[0] === "@" ? "h" : ""} style=${`--n:${/^[+ -]( *)/.exec(l)?.[1].length || 0}`}><i>${"+-".includes(l[0]) ? l[0] : ""}</i><span>${(l[0] === "@" ? l : l.slice(1).trimStart()) || " "}</span></div>`)}</div>`;
 export const Changes = ({ l }) => l.map(x => html`<div class="stack-s" key=${x.path}><div class="row"><b class="mono any">${x.path}</b>${x.state !== "changed" && html`<span class=${"tag " + (x.state === "new" ? "good" : "bad")}>${x.state === "new" ? t("new file") : t("deleted file")}</span>`}</div><${Diff} text=${x.diff}/></div>`);
 /** Saves a change of nginx: tries it, shows the differences, applies it and offers to take it back. Resolves to the result or null. */
 export async function save(path, body, { quick, done, title, danger, yes, text, extra } = {}) {

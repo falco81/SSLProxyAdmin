@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS bot(id INTEGER PRIMARY KEY, t INTEGER, site TEXT, ip 
 CREATE INDEX IF NOT EXISTS bot_t ON bot(t);
 CREATE TABLE IF NOT EXISTS block(id INTEGER PRIMARY KEY, t INTEGER, ip TEXT, cc TEXT, act TEXT, by TEXT, note TEXT, until INTEGER);
 CREATE INDEX IF NOT EXISTS block_t ON block(t);
+CREATE TABLE IF NOT EXISTS mon(id INTEGER PRIMARY KEY, t INTEGER, kind TEXT, service TEXT, addr TEXT, act TEXT, why TEXT, code INTEGER, got TEXT, ms INTEGER, days INTEGER, lasted INTEGER);
+CREATE INDEX IF NOT EXISTS mon_t ON mon(t);
+CREATE INDEX IF NOT EXISTS mon_s ON mon(kind, service, addr, id);
 CREATE TABLE IF NOT EXISTS flow(tab TEXT, t INTEGER, k TEXT, down INTEGER, up INTEGER, most INTEGER, PRIMARY KEY(tab, k, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sys(t INTEGER PRIMARY KEY, cpu REAL, mem REAL, rx INTEGER, tx INTEGER);
 """.format(c=", ".join(f"{c} INTEGER DEFAULT 0" for c in COLS))
@@ -216,7 +219,7 @@ class Collector:
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
-                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "sys", "flow"):
+                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "mon", "sys", "flow"):
                         if t in have:
                             cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
                             there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
@@ -398,6 +401,7 @@ class Collector:
             self.db.execute("DELETE FROM waf WHERE t<? OR id<(SELECT MAX(id) FROM waf)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM bot WHERE t<? OR id<(SELECT MAX(id) FROM bot)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM block WHERE t<?", (now - max(days, 30) * 86400,))
+            self.db.execute("DELETE FROM mon WHERE t<? OR id<(SELECT MAX(id) FROM mon)-200000", (now - max(days, 30) * 86400,))
             self.db.execute("DELETE FROM flow WHERE t<?", (now - 400 * 86400,))
             self.db.execute("DELETE FROM flow WHERE tab='minute' AND t<?", (now - 8 * 86400,))
             self.db.execute("DELETE FROM sys WHERE t<?", (now - 8 * 86400,))
@@ -548,9 +552,36 @@ class Collector:
         return {"rows": self.q(f"SELECT * FROM block WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a), "total": self.q(f"SELECT COUNT(*) n FROM block WHERE {cond}", *a)[0]["n"], **scale,
                 "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='add') stop, SUM(act<>'add') pass FROM block WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
 
+    # ---- active monitors
+    def checked(self, name: str, addr: str, act: str, r: dict, t: int = 0) -> None:
+        """Writes down what a monitor found: down, up, ready (waits for a person) or fail (one failed check, not enough yet).
+
+        What is already known is not repeated, so a restart of the agent adds nothing. The first good result of a new monitor is `start`."""
+        m = re.match(r"(web|port):(.*)", name, re.S)
+        kind, service = (m[1], re.sub(r"^([^:]*):(.*)$", lambda x: x[1] + ("" if x[2] == "/" else " " + x[2]), m[2]) if m[1] == "web" else m[2]) if m else ("group", name)
+        t, who = t or int(time.time()), (kind, service, addr)
+        with self.lock:
+            last = self.db.execute("SELECT act,t FROM mon WHERE kind=? AND service=? AND addr=? AND act<>'fail' ORDER BY id DESC LIMIT 1", who).fetchone()
+            was = last and ("up" if last[0] == "start" else last[0])
+            if act == was or act == "fail" and was in ("down", "ready") or act == "ready" and was == "up":
+                return
+            if act == "up" and not last:
+                act = "start"
+            since = self.db.execute("SELECT MAX(t) FROM mon WHERE kind=? AND service=? AND addr=? AND act IN " + ("('up','start')" if act == "down" else "('down')"), who).fetchone()[0] if act in ("up", "down") else None
+            self.db.execute("INSERT INTO mon(t,kind,service,addr,act,why,code,got,ms,days,lasted) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (t, *who, act, str(r.get("why") or ""), r.get("code"), str(r.get("got") or "")[:200], r.get("ms"), r.get("days"), t - since if since else None))
+
+    def checks(self, span=(0, 0), q="", limit=50, offset=0) -> dict:
+        when, a, scale = self._when("mon", span)
+        c, p = query.sql(query.parse(q, MON_FIELDS), MON_FIELDS, MON_WORDS)
+        cond, a, step = f"{when} AND {c}", a + p, scale["step"]
+        return {"rows": self.q(f"SELECT * FROM mon WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a), **scale,
+                **self.q(f"SELECT COUNT(*) total, COALESCE(SUM(act='down'),0) down, COALESCE(SUM(act='up'),0) up, COALESCE(SUM(act='fail'),0) fail, COALESCE(MAX(CASE WHEN act='up' THEN lasted END),0) longest FROM mon WHERE {cond}", *a)[0],
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='down') stop, SUM(act='fail') pass FROM mon WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
+
     def values(self, kind: str, field: str, part: str, span, q: str) -> list[dict]:
         """What one field holds in the chosen time, most frequent first."""
-        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("block", BLOCK_FIELDS, ("ip", "note", "by")) if kind == "blocks" else ("bot", BOT_FIELDS, ("req", "path", "name"))
+        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("block", BLOCK_FIELDS, ("ip", "note", "by")) if kind == "blocks" else ("mon", MON_FIELDS, MON_WORDS) if kind == "monitor" else ("bot", BOT_FIELDS, ("req", "path", "name"))
         when, a, _ = self._when(table, span)
         c, p = query.sql(query.parse(q, fields), fields, words)
         if kind == "waf" and field in ("rule", "message"):
@@ -605,6 +636,8 @@ WAF_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "
               "result": ("is", "CASE blocked WHEN 1 THEN 'blocked' ELSE 'recorded' END"), "score": ("num", "score"), "status": ("num", "code"), "program": ("text", "ua(head)"), "number": ("is", "uid")}
 BOT_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "path"), "program": ("text", "name"), "kind": ("is", lambda v, quoted: ("kind=?", ["" if v == "none" else v])), "result": ("is", _act)}
 BLOCK_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "action": ("is", "act"), "why": ("text", "note"), "person": ("is", "by")}
+MON_FIELDS = {"service": ("is", "service"), "kind": ("is", "kind"), "server": ("text", "addr"), "result": ("is", "act"), "why": ("is", "why"), "answer": ("text", "got"), "status": ("num", "code"), "length": ("num", "lasted")}
+MON_WORDS = ("service", "addr", "why", "got")
 # requests, messages of nginx, ports and messages of the system: rows made by the parsers above
 LOG_FIELDS = {
     "access": {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", lambda r: r["site"] or "access"), "path": ("text", lambda r: r["uri"].split("?")[0]), "query": ("text", lambda r: r["uri"].partition("?")[2]),

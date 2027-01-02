@@ -1,4 +1,26 @@
 {
+  "1.28.1": {
+    "en": [
+      "The tables of schedules in Settings and of backups have their columns back. They were broken by 1.28.0.",
+      "Logs have a new tab Monitors with outages, single failed checks, their reasons and lengths, divided into websites (L7), ports (L4) and groups (LB). The log of Load balancing moved there.",
+      "Websites show the state of their active monitors the same way as ports, with a link to their log.",
+      "A test of a website, port or group respects its active monitor: the check is run for real and decides about the result.",
+      "A page checked on a UDP port is asked for on port 443 or 80, not on the port of the UDP service. Another port can be entered.",
+      "The link of failed checks on the overview leads to the website or port that it is about.",
+      "Whole cards of websites, ports and groups react to the mouse and can be clicked.",
+      "Pictures of traffic have the same length everywhere and texts next to them are aligned. The check of a change wraps long lines instead of scrolling sideways."
+    ],
+    "cs": [
+      "Tabulky plánů v Nastavení a záloh mají zpět své sloupce. Rozbila je verze 1.28.0.",
+      "Logy mají novou záložku Monitory s výpadky, jednotlivými neúspěšnými kontrolami, jejich důvody a délkou, rozdělenou na weby (L7), porty (L4) a skupiny (LB). Log vyvažování zátěže se přesunul sem.",
+      "Weby ukazují stav svých aktivních monitorů stejně jako porty, s odkazem do jejich logu.",
+      "Test webu, portu nebo skupiny respektuje jejich aktivní monitor: kontrola se opravdu provede a rozhoduje o výsledku.",
+      "Stránka kontrolovaná u UDP portu se zkouší na portu 443 nebo 80, ne na portu UDP služby. Jiný port jde zadat.",
+      "Odkaz u neúspěšných kontrol v přehledu vede na web nebo port, kterého se týká.",
+      "Celé karty webů, portů a skupin reagují na myš a jde na ně kliknout.",
+      "Obrázky provozu mají všude stejnou délku a texty vedle nich jsou zarovnané. Kontrola změny dlouhé řádky zalamuje a neposouvá se do stran."
+    ]
+  },
   "1.28.0": {
     "en": [
       "WAF and IPS has a new overview: all layers of protection in order, what each of them found, what to improve and what runs on your websites.",

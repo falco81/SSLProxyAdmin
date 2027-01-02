@@ -262,11 +262,14 @@ def run(target: str, o: dict, group: list | None = None) -> dict:
     u = urlsplit(target)
     port = u.port or (443 if u.scheme == "https" else 80)
     out: dict = {"host": u.hostname, "port": port, "https": u.scheme == "https", "name": o["name"], "level": "ok", "problems": [], "dns": None, "targets": []}
+    of: dict = {}                                                # address -> server of the group
     if group is not None:
         addrs = []
         for g in group:
             h, _, p = g.rpartition(":")
-            addrs += [(h[1:-1], int(p))] if h.startswith("[") else [(h, int(p))] if is_ip(h) else resolve(h, int(p))[0]
+            l = [(h[1:-1], int(p))] if h.startswith("[") else [(h, int(p))] if is_ip(h) else resolve(h, int(p))[0]
+            addrs += l
+            of.update({a: g for a in l})
     elif is_ip(u.hostname):
         addrs = [(u.hostname, port)]
     else:
@@ -281,7 +284,7 @@ def run(target: str, o: dict, group: list | None = None) -> dict:
         return out
     o = {**o, "https": out["https"], "target": u.hostname}
     with ThreadPoolExecutor(MOST) as ex:
-        out["targets"] = list(ex.map(lambda a: one(a, o), addrs[:MOST]))
+        out["targets"] = [{**x, "server": of.get(a, f"{u.hostname if not is_ip(u.hostname) or ':' not in u.hostname else '[' + u.hostname + ']'}:{port}")} for a, x in zip(addrs, ex.map(lambda a: one(a, o), addrs[:MOST]))]
     alive = [x for x in out["targets"] if x["steps"][0]["state"] == "ok"]
     dead = [x for x in out["targets"] if x not in alive]
     if alive and dead:

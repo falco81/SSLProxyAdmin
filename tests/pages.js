@@ -24,7 +24,9 @@ const { chromium } = require("playwright");
     box.sort((a, b) => a[1] - b[1]);
     for (let i = 0; i < box.length && out.length < 3; i++) for (let j = i + 1; j < box.length && box[j][1] < box[i][3]; j++) { const a = box[i], b = box[j]; if (a[4] !== b[4] && Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > 3 && Math.min(a[3], b[3]) - b[1] > 6) { out.push(`"${a[5]}" and "${b[5]}"`); break; } }
     return out; }); for (const x of e) fail("texts lie over each other: " + x); };
-  const look = async () => { await overlaps(); views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
+  // A table stays a table: a class with the same name somewhere else could change it into a grid.
+  const tables = async () => { const e = await p.evaluate(() => [...document.querySelectorAll("table")].filter(x => x.checkVisibility() && getComputedStyle(x).display !== "table").map(x => x.className)); if (e.length) fail("a table is not shown as a table: " + e); };
+  const look = async () => { await overlaps(); await tables(); views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
   // Pinned parts have to touch each other: nothing may show through between the title and the tabs while the page scrolls.
   const pinned = async () => { const e = await p.evaluate(async () => {
     const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t || getComputedStyle(h).position !== "sticky") return ""; let r = "", t0;
@@ -47,7 +49,7 @@ const { chromium } = require("playwright");
       for (let i = 0; i < await T.count(); i++) { await T.nth(i).click(); const c = p.locator(D + ".choice button, " + D + "label.sw input"); for (let k = 0; k < Math.min(await c.count(), 24); k++) { at = `${u} > new group, ${i + 1}, choice ${k + 1}`; views++; await c.nth(k).click({ force: true }); await p.waitForTimeout(40); if (!await T.count()) return fail("the form disappeared"); } }
     }
     if (u === "/waf") {                                          // drawers of an application and of a rule of every source, nothing is saved
-      const D = "[data-layer] "; await p.goto(B + u); await p.waitForTimeout(900); if (await p.locator(".run button").count()) { at = u + " > application"; await p.locator(".run button").first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); }
+      const D = "[data-layer] "; await p.goto(B + u); await p.waitForTimeout(900); if (await p.locator(".webrun button").count()) { at = u + " > application"; await p.locator(".webrun button").first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); }
       for (const x of ["crs", "own", "et"]) { at = `${u} > rules ${x}`; await p.goto(`${B}/waf?tab=rules&src=${x}`); await p.waitForTimeout(900); await look(); const r = p.locator("main tbody tr td.mono"); if (await r.count()) { await r.first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); } }
     }
     if (u === "/sites" || u === "/ports") {                      // monitors of one server, every kind of check, nothing is saved
