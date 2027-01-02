@@ -1,4 +1,12 @@
 {
+  "1.19.1": {
+    "en": [
+      "Logs show also older requests and messages from files that the system puts aside at midnight. After midnight the pages were empty."
+    ],
+    "cs": [
+      "Záznamy ukazují i starší požadavky a zprávy ze souborů, které systém o půlnoci odkládá. Po půlnoci byly stránky prázdné."
+    ]
+  },
   "1.19.0": {
     "en": [
       "The proxy can show a client certificate to servers of websites and ports, and offer chosen versions of TLS and ciphers.",

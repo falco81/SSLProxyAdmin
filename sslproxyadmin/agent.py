@@ -4,6 +4,7 @@ Changes of nginx are tried on a copy first, then written, loaded, and taken back
 from __future__ import annotations
 
 import base64
+import collections
 import contextlib
 import difflib
 import fcntl
@@ -531,7 +532,7 @@ def op_event(a):
     r = COL.q("SELECT * FROM waf WHERE id=?", int(a["id"]))
     need(r, "this record is not stored any more")
     e, p = r[0], f"{collect.LOGS}/{os.path.basename(r[0]['site'])}.log"
-    log = tail_lines(p, lambda l: collect.parse_access(l) if f" id={e['uid']}" in l else None, 1, 16 << 20) if e["uid"] else []
+    log = tail_log(p, lambda l: collect.parse_access(l) if f" id={e['uid']}" in l else None, 1, None, 16 << 20) if e["uid"] else []
     return {**e, "rules": json.loads(e["rules"]), "req": log[0] if log else None}       # the same request with its times
 
 
@@ -561,6 +562,60 @@ def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
     return out
 
 
+old_rows: dict = {}
+
+
+def tail_log(path: str, want, limit: int, key=None, scan: int = 48 << 20):
+    """Like tail_lines, and goes on in the older files that logrotate put aside. They do not change, so what was found in them is remembered under `key`."""
+    out = tail_lines(path, want, limit, scan)
+    try:
+        left = scan - os.path.getsize(path)
+    except OSError:
+        left = scan
+    old = []
+    for p in glob.glob(glob.escape(path) + "[.-]*"):
+        if re.fullmatch(r"[.-]\d+(?:\.gz)?", p[len(path):]):
+            with contextlib.suppress(OSError):
+                st = os.stat(p)
+                old.append((st.st_mtime, st.st_size, p))
+    for mtime, size, p in sorted(old, reverse=True):
+        if len(out) >= limit or left <= 0:
+            break
+        k = (p, mtime, size, limit, key)
+        if key is not None and k in old_rows:
+            l, used = old_rows[k]
+        elif p.endswith(".gz"):
+            l, used = packed_tail(p, want, limit, left)
+        else:
+            l, used = tail_lines(p, want, limit, left), size
+        if key is not None:
+            if len(old_rows) >= 60:
+                old_rows.pop(next(iter(old_rows)), None)
+            old_rows[k] = l, used
+        out += [dict(x) for x in l[:limit - len(out)]]
+        left -= used
+    return out
+
+
+def packed_tail(p: str, want, limit: int, left: int) -> tuple[list, int]:
+    """The newest matching lines of a compressed log and its real size. One over the limit is left out."""
+    l: collections.deque = collections.deque(maxlen=limit)
+    try:
+        with open(p, "rb") as f:
+            f.seek(-4, 2)
+            size = int.from_bytes(f.read(4), "little")
+        if size > left:
+            return [], size
+        with gzip.open(p, "rb") as f:
+            for x in f:
+                r = want(x.decode("utf-8", "replace").rstrip("\n"))
+                if r is not None:
+                    l.append(r)
+    except (OSError, EOFError, ValueError):
+        return [], 0
+    return list(l)[::-1], size
+
+
 def op_log(a):
     """access: requests of sites. error: messages of nginx. journal: messages of the system."""
     kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
@@ -585,7 +640,7 @@ def op_log(a):
                 if pages and collect.FILES.search(r["uri"].split("?")[0]):
                     return None
                 return r
-            rows += tail_lines(p, want, max(limit, 1000) if a.get("sum") else limit)
+            rows += tail_log(p, want, max(limit, 1000) if a.get("sum") else limit, (kind, q, st, pages))
         rows.sort(key=lambda r: -r["ts"])
         return {"rows": [r for r in rows[:limit] if r["t"] > after], "logs": names, **({"sum": collect.summary(rows[:1000])} if a.get("sum") else {})}
     if kind == "error":
@@ -594,7 +649,7 @@ def op_log(a):
             if not m or q and q not in l.lower() or "ModSecurity: Access denied" in l or "libmodsecurity3 version" in l:
                 return None
             return {"t": int(time.mktime(time.strptime(m.group(1), "%Y/%m/%d %H:%M:%S"))), "level": m.group(2), "text": m.group(3)[:2000]}
-        return {"rows": tail_lines(collect.LOGS + "/error.log", want, limit)}
+        return {"rows": tail_log(collect.LOGS + "/error.log", want, limit, (kind, q))}
     if kind == "journal":
         unit, pr = str(a.get("unit") or ""), str(a.get("priority") or "")
         need(not unit or re.fullmatch(r"[\w@.:-]{1,100}", unit), "wrong name of a service")
@@ -620,7 +675,7 @@ def op_log(a):
         def want(l):
             r = collect.parse_l4(l)
             return r if r and (not q or q in l.lower()) else None
-        return {"rows": tail_lines(collect.LOGS + "/stream.log", want, limit)}
+        return {"rows": tail_log(collect.LOGS + "/stream.log", want, limit, (kind, q))}
     raise AgentError("unknown log")
 
 
@@ -2083,7 +2138,7 @@ def op_client_cert_read(a):
 def op_admin_refused(_):
     """Who was refused by the administration: addresses with the number of attempts."""
     by: dict = {}
-    for r in tail_lines("/var/log/nginx/sslproxyadmin-refused.log", collect.parse_access, 5000):
+    for r in tail_log("/var/log/nginx/sslproxyadmin-refused.log", collect.parse_access, 5000, "refused"):
         if r:
             x = by.setdefault(r["ip"], {"ip": r["ip"], "cc": r["cc"], "n": 0, "t": 0, "ua": ""})
             x["n"] += 1

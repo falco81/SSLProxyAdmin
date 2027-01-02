@@ -508,6 +508,37 @@ def test_monitor_marks():
     assert balance.outs([{**s[0], "down": True}, s[2]], {s[2]["addr"]}) == set()
 
 
+
+def test_rotated_logs():
+    """A new day starts with an empty log, older requests must stay visible."""
+    import gzip
+    import tempfile
+    from sslproxyadmin import agent
+    with tempfile.TemporaryDirectory() as d:
+        p = d + "/a.example.com.log"
+        put = lambda name, lines, t, f=open: (f(d + "/" + name, "wb").write("".join(x + "\n" for x in lines).encode()), os.utime(d + "/" + name, (t, t)))
+        for names in (("-20270102", "-20270101.gz", "-20261231.gz"), (".1", ".2.gz", ".3.gz")):
+            for f in os.listdir(d):
+                os.unlink(d + "/" + f)
+            put("a.example.com.log", [], 4000)
+            put("a.example.com.log" + names[0], ["d1", "d2"], 3000)
+            for n, l, t in ((names[1], ["c1", "c2"], 2000), (names[2], ["b1"], 1000)):
+                with gzip.open(d + "/a.example.com.log" + n, "wb") as f:
+                    f.write("".join(x + "\n" for x in l).encode())
+                os.utime(d + "/a.example.com.log" + n, (t, t))
+            put("a.example.com.log.bak", ["no"], 5000)
+            want = lambda l: {"l": l}
+            look = lambda n, key=None, w=want: [x["l"] for x in agent.tail_log(p, w, n, key)]
+            assert look(10) == ["d2", "d1", "c2", "c1", "b1"], look(10)
+            assert look(3) == ["d2", "d1", "c2"]
+            assert look(10, "k") == look(10, "k") == look(10)
+            only = lambda l: {"l": l} if l[0] == "c" else None
+            assert look(10, "c", only) == ["c2", "c1"]
+            with open(p, "w") as f:
+                f.write("e1\n")
+            assert look(2, "k") == ["e1", "d2"] and look(10, "k")[0] == "e1"
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):
