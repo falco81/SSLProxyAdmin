@@ -1,4 +1,14 @@
 {
+  "1.31.2": {
+    "en": [
+      "Long addresses of lists of revoked certificates are wrapped and the form is not moved left and right any more. The form also says where to find the address of a list that is missing in the certificate of the authority.",
+      "Scrollbars have the look of the application everywhere. On a phone no page is wider than the screen."
+    ],
+    "cs": [
+      "Dlouhé adresy seznamů odvolaných certifikátů se zalamují a formulář se už neposouvá do stran. Formulář také řekne, kde vzít adresu seznamu, která v certifikátu autority není.",
+      "Posuvníky mají všude vzhled aplikace. Na telefonu není žádná stránka širší než obrazovka."
+    ]
+  },
   "1.31.1": {
     "en": [
       "Fixed: an upgrade of the application removed the stricter limit of requests from the sign-in page of websites until the website was saved again. This version puts it back. Counting of wrong attempts and blocking of addresses worked all the time."

@@ -26,7 +26,9 @@ const { chromium } = require("playwright");
     return out; }); for (const x of e) fail("texts lie over each other: " + x); };
   // A table stays a table: a class with the same name somewhere else could change it into a grid.
   const tables = async () => { const e = await p.evaluate(() => [...document.querySelectorAll("table")].filter(x => x.checkVisibility() && getComputedStyle(x).display !== "table").map(x => x.className)); if (e.length) fail("a table is not shown as a table: " + e); };
-  const look = async () => { await overlaps(); await tables(); views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
+  // Nothing is moved left and right: neither the page nor a form.
+  const wide = async () => { const e = await p.evaluate(() => [document.documentElement, ...document.querySelectorAll("[data-layer] .ob")].filter(x => x.scrollWidth > x.clientWidth + 1).map(x => `${x.className || "the page"} is ${x.scrollWidth - x.clientWidth} px wider than its place`)); for (const x of e) fail(x); };
+  const look = async () => { await overlaps(); await wide(); await tables(); views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
   // Pinned parts have to touch each other: nothing may show through between the title and the tabs while the page scrolls.
   const pinned = async () => { const e = await p.evaluate(async () => {
     const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t || getComputedStyle(h).position !== "sticky") return ""; let r = "", t0;
@@ -45,7 +47,8 @@ const { chromium } = require("playwright");
       for (let k = 0; k < await N.count(); k++) { at = `${u} > new ${k + 1}`; await N.nth(k).click(); await p.waitForTimeout(250); await p.locator(D + ".fold").click(); const c = p.locator(D + ".choice button"); for (let i = 0; i < await c.count(); i++) { await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await look(); await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
     }
     if (u.startsWith("/tls")) {                                  // the check of revoked certificates of every authority, nothing is saved
-      const D = "[data-layer] "; await p.goto(B + "/tls?tab=ca"); await p.waitForTimeout(700); const c = p.locator(".crl button");
+      const D = "[data-layer] "; await p.addInitScript(u => { const f = window.fetch; window.fetch = async (...a) => { const r = await f(...a); if (a[0] !== "/api/certs" || a[1]?.method) return r; const d = await r.json(); for (const c of d.cas || []) for (const l of c.crl?.lists || []) l.suggest = [u, ...l.suggest]; return new Response(JSON.stringify(d), { status: r.status, headers: r.headers }); }; }, "ldap:///CN=Example%20Company%20Infrastructure%20CA,CN=PKI01,CN=CDP,CN=Public%20Key%20Services,CN=Services,CN=Configuration,DC=corp,DC=example,DC=com?certificateRevocationList?base?objectClass=cRLDistributionPoint");      // long addresses of Active Directory
+      await p.goto(B + "/tls?tab=ca"); await p.waitForTimeout(700); const c = p.locator(".crl button");
       for (let k = 0; k < await c.count(); k++) { at = `/tls > revoked certificates ${k + 1}`; await c.nth(k).click(); await p.waitForTimeout(300); await look(); await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
     }
     if (u === "/blocked") for (const v of ["what", "log"]) { at = `${u}?view=${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
