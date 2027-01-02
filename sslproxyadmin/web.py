@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, clientcert, fw, mikrotik, model, ngx, plan, release, remote, shield, store, targets, transfer
+from . import __version__, agent, balance, clientcert, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -267,17 +267,31 @@ def users(r, d):
             c, "SELECT s.rowid id, s.token, u.name, s.ip, s.agent, s.at, s.seen FROM sessions s JOIN users u ON u.id=s.user WHERE s.seen>? ORDER BY s.seen DESC", int(time.time()) - HOURS * 3600)]}
 
 
+AUDIT = {"person": ("is", "user"), "action": ("is", "action"), "address": ("ip", "ip"), "detail": ("text", "detail")}
+
+
+def audit_rows(r, sql: str, more: tuple = (), tail: str = "") -> list[dict]:
+    try:
+        since, until = query.span(r.q)
+    except ValueError as e:
+        raise ApiError(str(e)) from None
+    cond, a = query.sql(query.parse(r.q.get("q", ""), AUDIT), AUDIT, ("user", "action", "detail", "ip"))
+    with connect() as c:
+        query.prepare(c)
+        return rows(c, f"{sql} WHERE at>=? AND at<=? AND {cond} {tail}", since, until or 1 << 40, *a, *more)
+
+
 @route("GET", "/audit", "admin")
 def audit_list(r, d):
-    with connect() as c:
-        q = f"%{r.q.get('q', '')}%"
-        return {"audit": rows(c, "SELECT at,user,ip,action,detail FROM audit WHERE user LIKE ? OR action LIKE ? OR detail LIKE ? OR ip LIKE ? ORDER BY id DESC LIMIT 2000", q, q, q, q)}
+    return {"audit": audit_rows(r, "SELECT at,user,ip,action,detail FROM audit", tail="ORDER BY id DESC LIMIT 5000")}
 
 
-@route("GET", "/cc")
-def countries(r, d):
-    """Countries of addresses, for flags in lists that do not have them."""
-    return agent.call("cc", ips=r.q.get("ips", "").split(",")[:100])
+@route("GET", "/audit/suggest", "admin")
+def audit_suggest(r, d):
+    if r.q.get("field") not in AUDIT:
+        raise ApiError("unknown field")
+    col = AUDIT[r.q["field"]][1]
+    return {"values": audit_rows(r, f"SELECT {col} k, COUNT(*) n FROM audit", (query.like(r.q.get("part", "")),), f"AND {col} LIKE ? ESCAPE '\\' AND {col}<>'' GROUP BY 1 ORDER BY n DESC LIMIT 40")}
 
 
 @route("GET", "/access", "admin")
@@ -825,12 +839,6 @@ def waf_rules(r, d):
     return agent.call("rules")
 
 
-@route("GET", "/waf/events")
-def waf_events(r, d):
-    q = r.q
-    return agent.call("events", hours=q.get("hours", 24), site=q.get("site"), ip=q.get("ip"), rule=q.get("rule"), q=q.get("q"), before=q.get("before"), limit=q.get("limit"), offset=q.get("offset"), blocked={"1": True, "0": False}.get(q.get("blocked")))
-
-
 @route("GET", "/waf/events/{id}")
 def waf_event(r, d):
     e = agent.call("event", id=r.q["id"])
@@ -865,11 +873,25 @@ proxy("GET", "/advice", "advice", keys=("now",))
 proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note="feeds")
 proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
 proxy("GET", "/overview", "overview")
-proxy("GET", "/stats", "stats", keys=("hours", "site"))
-proxy("GET", "/log", "log", keys=("kind", "q", "site", "status", "pages", "sum", "limit", "after", "unit", "priority"))
-proxy("GET", "/robots", "robots", keys=("hours", "site", "kind", "act", "ip", "name", "path", "q", "limit", "offset"))
+TIME = ("hours", "from", "to")
+proxy("GET", "/stats", "stats", keys=(*TIME, "site"))
+proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
+proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
+proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
+NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit"}      # answers with names of their addresses
+
+
+@route("GET", "/names")
+def names_get(r, d):
+    """Names of addresses that were not known when the page was opened. null: still being looked up."""
+    l = [a for a in map(names.address, r.q.get("ips", "").split(",")[:200]) if a]
+    return {"ptr": names.find(dict.fromkeys(l))}
+
+
 ROUTER = (*mikrotik.BASE, "modules")
-proxy("GET", "/mikrotik", "mikrotik", "admin", keys=("module", "q", "limit", "offset"))
+proxy("GET", "/mikrotik", "mikrotik", "admin", keys=("q", "limit", "offset"))
+proxy("GET", "/mikrotik/suggest", "mikrotik_suggest", "admin", keys=("field", "part", "q"))
 proxy("POST", "/mikrotik", "mikrotik_set", "admin", keys=ROUTER, note="mikrotik")
 proxy("POST", "/mikrotik/try", "mikrotik_try", "admin", keys=ROUTER)
 proxy("POST", "/mikrotik/do", "mikrotik_do", "admin", keys=("what",), note="mikrotik")
@@ -1334,6 +1356,8 @@ class Handler(BaseHTTPRequestHandler):
             res = fn(r, d)
             if isinstance(res, Download):
                 return self.file(res.path)
+            if self.command == "GET" and r.user and u.path.removeprefix("/api") in NAMED:
+                res = {**res, "ptr": names.among(res)}
             self.js(res, 200, r.cookie)
         except ApiError as e:
             self.js({"error": str(e), **e.extra}, e.status)
@@ -1385,6 +1409,7 @@ class Server(ThreadingHTTPServer):
 
 def main():
     init()
+    names.start()
     threading.Thread(target=watch_releases, daemon=True).start()
     threading.Thread(target=remote.scheduler, daemon=True).start()
     Server(("127.0.0.1", PORT), Handler).serve_forever()

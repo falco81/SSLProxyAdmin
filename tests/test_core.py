@@ -5,6 +5,8 @@ import io
 import os
 import sys
 import tarfile
+import tempfile
+import time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
@@ -24,7 +26,7 @@ def fixture():
 def refuses(fn, *a):
     try:
         fn(*a)
-    except (model.ModelError, ngx.NgxError, fw.FwError):
+    except (model.ModelError, ngx.NgxError, fw.FwError, ValueError):
         return True
     return False
 
@@ -87,14 +89,14 @@ def test_robots_log():
         assert [get(*a)[6] for a in (("/", 403, "GPTBot", "bot"), ("/.env", 404, "Mozilla/5.0", "trap"), ("/", 200, "bingbot/2", ""), ("/", 403, "bingbot/2", ""))] == ["block", "trap", "allow", "else"]
         x = get("/.env", 404, "GPTBot", "trap")
         c.db.execute("INSERT INTO bot(t,site,ip,cc,kind,name,act,path,req) VALUES(?,?,?,?,?,?,?,?,?)", (int(time.time()), *x[1:]))
-        r = c.robots(act="stop", kind="ai")
+        r = c.robots(q="result:stop kind:ai")
         from sslproxyadmin import agent
         now = int(time.time())
         agent.COL = c
         for site, t in (("old.example.com", now - 7200), ("bad.example.com", now - 600), ("bad.example.com", now - 7000)):
             c.db.execute("INSERT INTO minute(t, site, total, server) VALUES(?,?,40,20)", (t, site))
         assert [x["site"] for x in agent.failing(now)] == ["bad.example.com"]      # a repaired site is not reported
-        assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(act="allow")["total"] == 0
+        assert r["total"] == 1 and r["rows"][0]["name"] == "GPTBot" and r["paths"][0]["k"] == "/.env" and c.robots(q="-result:stop")["total"] == 0 and c.values("bots", "program", "gpt", (0, 0), "")[0]["k"] == "GPTBot"
 
 
 def test_public_links():
@@ -537,6 +539,88 @@ def test_rotated_logs():
             with open(p, "w") as f:
                 f.write("e1\n")
             assert look(2, "k") == ["e1", "d2"] and look(10, "k")[0] == "e1"
+
+
+def test_names():
+    import socket
+    from sslproxyadmin import names, store
+    db, tmp = store.DB, tempfile.TemporaryDirectory()
+    store.DB = tmp.name + "/t.db"
+    store.init()
+    old, asked = socket.gethostbyaddr, []
+
+    def fake(ip):
+        asked.append(ip)
+        if ip == "192.0.2.9":
+            raise socket.herror(1, "no name")
+        if ip == "192.0.2.10":
+            raise socket.gaierror(-3, "no answer")
+        return {"192.0.2.7": "Web-7.Example.com.", "192.0.2.8": "<b>evil</b>"}.get(ip, "v6.example.org"), [], []
+    socket.gethostbyaddr = fake
+    try:
+        assert names.lookup("192.0.2.7") == ("web-7.example.com", names.WEEK)
+        assert names.lookup("192.0.2.8")[0] == "" and names.lookup("192.0.2.9") == ("", names.DAY) and names.lookup("192.0.2.10") == ("", names.SOON)
+        assert [names.address(x) for x in ("192.0.2.7/32", "2001:DB8::1/128", "192.0.2.0/24", "127.0.0.1", "x", "shop.example.com")] == ["192.0.2.7", "2001:db8::1", "", "", "", ""]
+        names.start()
+        o = {"rows": [{"ip": "192.0.2.7", "k": "x"}, {"ip": "192.0.2.7"}], "sum": {"ips": [{"k": "2001:db8::1", "cc": "CZ"}], "sites": [{"k": "192.0.2.99"}]}}
+        assert names.among(o) == {"192.0.2.7": None, "2001:db8::1": None}          # the answer does not wait
+        for _ in range(100):
+            if None not in names.among(o).values():
+                break
+            time.sleep(.02)
+        assert names.among(o) == {"192.0.2.7": "web-7.example.com", "2001:db8::1": "v6.example.org"}
+        with store.connect() as c:
+            assert store.one(c, "SELECT name FROM names WHERE ip='192.0.2.7'")["name"] == "web-7.example.com"
+    finally:
+        socket.gethostbyaddr = old
+        store.DB = db
+
+
+def test_query():
+    """One filter gives the same results for rows of a log and in the database, and nothing typed there can break the command."""
+    import sqlite3
+    from sslproxyadmin import query
+    f = {"address": ("ip", "ip"), "site": ("is", "site"), "status": ("num", "st"), "path": ("text", "p")}
+    l = [{"ip": "192.0.2.1", "site": "a.example.com", "st": 403, "p": "/login page"}, {"ip": "2001:db8::5", "site": "b.example.com", "st": 200, "p": "/x.php"}, {"ip": "198.51.100.7", "site": "a.example.com", "st": 500, "p": "/100%_a"}]
+    db = sqlite3.connect(":memory:")
+    query.prepare(db)
+    db.execute("CREATE TABLE r(ip,site,st,p)")
+    for x in l:
+        db.execute("INSERT INTO r VALUES(?,?,?,?)", tuple(x.values()))
+    for q, want in (("", "111"), ("address:192.0.2.0/24", "100"), ("address:2001:db8::/32", "010"), ("-site:a*", "010"), ("status:4xx,>=500", "101"), ("status:200-403", "110"), ("(path:login OR path:php) site:a.example.com", "100"),
+                    ("NOT (status:403)", "011"), ("- -login", "000"), ('"login page"', "100"), ('path:"login page"', "100"), ("address:", "111"), ("https://x", "000"), ("status:<300 OR address:192.0.2.1", "110"), ("((login", "100"), ("x*php", "010"),
+                    ("100%_", "001"), ("%", "001"), ("' OR 1=1 --", "000"), ('path:"\'; DROP TABLE r"', "000"), ("address:192.0.2.0/99", "000"), ("status:abc", "000"), (")(" * 300, "111"), ("-" * 500 + "x", None), ("(" * 500, "111")):
+        tree = query.parse(q, f)
+        fits = query.predicate(tree, f)
+        rows = "".join(str(int(bool(fits(x, " ".join(map(str, x.values())))))) for x in l)
+        cond, a = query.sql(tree, f, ("ip", "site", "p"))
+        assert "".join(str(r[0]) for r in db.execute(f"SELECT COALESCE({cond},0) FROM r ORDER BY rowid", a)) == rows, q
+        assert want in (None, rows), (q, rows)
+    assert query.only(query.parse("x site:a.example.com", f), "site") == "a.example.com" and not query.only(query.parse("site:a.example.com OR x", f), "site") and not query.only(query.parse("-site:b", f), "site")
+    assert query.span({"from": "10", "to": "20"}) == (10, 20) and query.span({}) == (0, 0) and refuses(query.span, {"hours": "nan"})
+
+
+def test_log_window():
+    import tempfile
+    from sslproxyadmin import agent
+    with tempfile.TemporaryDirectory() as d:
+        p = d + "/a.log"
+        for name, l, t in (("a.log", range(3000, 3010), 3009), ("a.log.1", range(2000, 2010), 2009), ("a.log.2", range(1000, 1010), 1009)):
+            with open(d + "/" + name, "w") as f:
+                f.write("".join(f"{x}\n" for x in l))
+            os.utime(d + "/" + name, (t, t))
+        seen = []
+        want = lambda l: seen.append(l) or {"t": int(l)}
+        look = lambda **o: [x["t"] for x in agent.tail_log(p, want, 100, None, **o)]
+        assert look(since=2005) == [*range(3009, 2999, -1), *range(2009, 2004, -1)] and not any(x.startswith("1") for x in seen)
+        seen.clear()
+        assert look(since=3005) == [3009, 3008, 3007, 3006, 3005] and len(seen) == 6
+        seen.clear()
+        info = {}
+        look(until=1500, since=1, info=info)
+        assert not any(x.startswith("3") for x in seen) and not info                # the newest file cannot hold anything so old
+        agent.tail_log(p, want, 100, None, scan=60, info=info)
+        assert info == {"cut": True}
 
 
 if __name__ == "__main__":

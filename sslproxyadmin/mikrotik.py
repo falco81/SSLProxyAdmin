@@ -15,6 +15,8 @@ import ssl
 import threading
 import time
 
+from . import query
+
 
 class RouterError(Exception):
     pass
@@ -301,6 +303,8 @@ class NewCert(RouterError):
 SCHEMA = """CREATE TABLE IF NOT EXISTS ban(net TEXT PRIMARY KEY, ip TEXT, cc TEXT, module TEXT, why TEXT, site TEXT, hits INT, at INT, until INT, times INT, by TEXT, sent INT);
 CREATE INDEX IF NOT EXISTS ban_until ON ban(until);
 CREATE TABLE IF NOT EXISTS owned(name TEXT PRIMARY KEY);"""
+FIELDS = {"address": ("ip", "CASE WHEN ip<>'' THEN ip ELSE net END"), "country": ("is", "cc"), "site": ("is", "site"), "module": ("is", "module"), "why": ("text", "why"), "person": ("is", '"by"'), "times": ("num", "times"), "sent": ("is", "CASE WHEN sent THEN 'yes' ELSE 'no' END")}
+WORDS = ("net", "ip", "site", "why", "cc", "module")
 # addresses that never come from the internet
 INSIDE = [ipaddress.ip_network(x) for x in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3", "::/8", "fc00::/7", "fe80::/10", "ff00::/8")]
 
@@ -309,6 +313,7 @@ class Router:
     def __init__(self, path: str, config, country=lambda ip: "--", skip=lambda allowed: [], real=lambda ip, ua: False):
         """config() gives the saved settings, skip(allowed) networks that are never sent, real(ip, program) knows verified search engines."""
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=20)
+        query.prepare(self.db)
         os.chmod(path, 0o600)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
@@ -602,12 +607,9 @@ class Router:
     def show(self, a: dict) -> dict:
         c, now = settings(self.config()), int(time.time())
         w, p = ["until>?"], [now]
-        if a.get("module"):
-            w.append("module=?")
-            p.append(str(a["module"]))
-        if a.get("q"):
-            w.append("(net LIKE ? OR ip LIKE ? OR site LIKE ? OR why LIKE ? OR cc=?)")
-            p += [f"%{str(a['q'])[:80]}%"] * 4 + [str(a["q"]).upper()[:2]]
+        cond, more = query.sql(query.parse(str(a.get("q") or ""), FIELDS), FIELDS, WORDS)
+        w.append(cond)
+        p += more
         lim, off = min(500, max(1, int(a.get("limit") or 50))), max(0, int(a.get("offset") or 0))
         step, since = 43200, (now - 14 * 86400) // 43200 * 43200
         return {"settings": {**{k: v for k, v in c.items() if k != "password"}, "password": bool(c["password"])}, "state": self.state, "lists": self.lists, "synced": int(self.synced), "next": int(self.retry) if self.state["state"] == "error" else 0,
@@ -615,6 +617,12 @@ class Router:
                 "total": self.q(f"SELECT COUNT(*) n FROM ban WHERE {' AND '.join(w)}", *p)[0]["n"], "modules": self.q("SELECT module k, COUNT(*) n, MAX(at) last FROM ban WHERE until>? GROUP BY 1 ORDER BY n DESC", now),
                 "all": self.q("SELECT COUNT(*) n FROM ban WHERE until>?", now)[0]["n"], "waiting": self.q("SELECT COUNT(*) n FROM ban WHERE until>? AND sent=0", now + 20)[0]["n"], "day": self.q("SELECT COUNT(*) n FROM ban WHERE at>?", now - 86400)[0]["n"],
                 "since": since, "now": now, "step": step, "series": self.q(f"SELECT at/{step}*{step} t, COUNT(*) stop, 0 pass FROM ban WHERE at>=? GROUP BY 1", since)}
+
+    def values(self, field: str, part: str, q: str) -> list[dict]:
+        """What one field of the list holds, most frequent first."""
+        col = {"address": "REPLACE(REPLACE(net,'/32',''),'/128','')"}.get(field, FIELDS[field][1])
+        cond, p = query.sql(query.parse(q, FIELDS), FIELDS, WORDS)
+        return self.q(f"SELECT {col} k, COUNT(*) n{', MAX(cc) cc' if field == 'address' else ''} FROM ban WHERE until>? AND {cond} AND {col} LIKE ? ESCAPE '\\' AND {col}<>'' GROUP BY 1 ORDER BY n DESC LIMIT 40", int(time.time()), *p, query.like(part))
 
     def attempt(self, c: dict) -> dict:
         """Tries settings that are not saved yet. The password is not sent before the certificate is confirmed."""

@@ -27,6 +27,9 @@ let C = { zone: "Europe/Prague", h12: false };
 export const clock = () => C;
 export const setClock = c => { try { new Intl.DateTimeFormat("en", { timeZone: c.zone }); C = c; } catch { C = { ...C, h12: !!c?.h12 }; } };
 export const dt = (s, o) => new Date(s * 1000).toLocaleString(L, { timeZone: C.zone, hourCycle: C.h12 ? "h12" : "h23", ...(o || { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) });
+/** Time in the zone of the application for a field of a form, 2027-01-31T18:30, and back to seconds. */
+export const wall = s => { const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: C.zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(s * 1000).map(x => [x.type, x.value])); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+export const unwall = w => { const u = Date.parse(w + "Z") / 1000; if (!Number.isFinite(u)) return 0; let s = u; for (let i = 0; i < 2; i++) s += u - Date.parse(wall(s) + "Z") / 1000; return s; };
 export const hm = s => dt(s, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 /** "21:05" of the server in the chosen format. */
 export const hhmm = s => /^\d\d:\d\d$/.test(s || "") ? dt(Date.UTC(2024, 0, 1, +s.slice(0, 2), +s.slice(3)) / 1000, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) : s;

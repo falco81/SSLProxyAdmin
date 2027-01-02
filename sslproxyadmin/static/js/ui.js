@@ -1,7 +1,9 @@
 import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary } from "../vendor/preact-htm.js";
 import { ICONS } from "./icons.js";
+import { marks } from "./query.js";
 import { t, te, nf, dt, land, clock } from "./i18n.js";
 import { api, set, S } from "./state.js";
+export { Ptr } from "./names.js";
 export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary };
 export const Ico = ({ n, cls = "" }) => html`<svg class=${"ico " + cls} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[n] || "" }}></svg>`;
 export const Btn = ({ kind = "", icon, children, label, cls = "", type = "button", busy, ...p }) => html`<button type=${type} class=${`btn ${kind} ${cls} ${busy ? "spin" : ""}`} title=${label} aria-label=${label} disabled=${busy || p.disabled} ...${p}>${(icon || busy) && html`<${Ico} n=${busy ? "refresh-cw" : icon}/>`}${children}</button>`;
@@ -22,7 +24,7 @@ function lookup(ip) {
 }
 /** The flag and code of a country: given, or found by the address. */
 export function CC({ c, ip, state = "" }) {
-  const a = String(ip || "").split("/")[0], own = PRIV.test(a), [f, sf] = useState(known.get(a)); useEffect(() => { let on = true; if (!c && a && !own) lookup(a).then(x => on && sf(x)); return () => { on = false; }; }, [a, c]);
+  const a = String(ip || "").split("/")[0], own = PRIV.test(a), [f, sf] = useState(known.get(a)); useEffect(() => { let on = true; if (!c && /[.:]/.test(a) && !own) lookup(a).then(x => on && sf(x)); return () => { on = false; }; }, [a, c]);
   const k = c || f, ok = /^[A-Z]{2}$/.test(k || "");
   return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : "?"}</span>`;
 }
@@ -44,7 +46,6 @@ export const Switch = ({ v, set, label, hint, ...p }) => html`<label class="sw">
 export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role="group" aria-label=${label}>${opts.map(([k, l, c]) => html`<button type="button" class=${c || ""} aria-pressed=${String(v === k)} onClick=${() => set(k)} ...${p}>${l}</button>`)}</div>`;
 export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">${tabs.filter(Boolean).map(([k, l]) => html`<button type="button" role="tab" aria-selected=${String(v === k)} onClick=${() => set(k)}>${l}</button>`)}</div>`;
 export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
-export const Find = ({ v, set, ph }) => html`<div class="find"><${Ico} n="search"/><${In} v=${v} set=${set} placeholder=${ph} aria-label=${ph} type="search"/></div>`;
 /** A list: the filters above and the pages below stay in place, only the rows scroll. */
 export const List = ({ bar, foot, split, rail, children }) => html`<section class=${"list" + (split ? " duo" : rail ? " railed" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;
 const SIZES = [25, 50, 100, 200];
@@ -63,7 +64,7 @@ export function Pager({ s, total, more, rows = 0 }) {
 }
 /** Text with the searched words marked. */
 export function Mark({ s, q }) {
-  const w = (q || "").trim().split(/\s+/).filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")); s = String(s ?? ""); if (!w.length) return s;
+  const w = marks(q).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")); s = String(s ?? ""); if (!w.length) return s;
   return s.split(new RegExp(`(${w.join("|")})`, "gi")).map((x, i) => i % 2 ? html`<mark>${x}</mark>` : x);
 }
 export const Status = ({ s }) => html`<span class=${"st s" + (s === 444 ? "x" : String(s)[0])}>${s}</span>`;
@@ -145,13 +146,13 @@ export const pickFile = accept => new Promise(r => { const i = document.createEl
 export function useBusy() { const [b, sb] = useState(""); return [b, (k, f) => async () => { if (b) return; sb(k || "x"); try { await f(); } catch (e) { fail(e); } sb(""); }]; }
 
 /** Requests over time: passed below, refused above. */
-export function Chart({ d, height = 190 }) {
+export function Chart({ d, height = 190, zoom }) {
   const ref = useRef(), [w, sw] = useState(900), [at, sa] = useState(null);
   useLayoutEffect(() => { const o = new ResizeObserver(() => ref.current && sw(ref.current.clientWidth)); o.observe(ref.current); return () => o.disconnect(); }, []);
   const n = Math.max(2, Math.floor((d.now - d.since) / d.step) + 1), by = Object.fromEntries(d.series.map(x => [x.t, x])), pts = Array.from({ length: n }, (_, i) => { const x = by[d.since + i * d.step], stop = x ? x.geo + x.limited + x.waf + x.bots + x.other : 0; return { t: d.since + i * d.step, stop, pass: x ? x.total - stop : 0 }; });
   const max = Math.max(4, ...pts.map(p => p.pass + p.stop)), L = 46, B = 24, H = height, pw = w - L, bw = pw / n, y = v => (H - B) * (1 - v / max), ticks = [0, .5, 1].map(k => Math.round(max * k));
   const lab = s => d.step >= 86400 ? dt(s, { day: "numeric", month: "numeric" }) : d.now - d.since > 90000 ? dt(s, { weekday: "short", hour: "2-digit", minute: "2-digit" }) : dt(s, { hour: "2-digit", minute: "2-digit" }), every = Math.ceil(n / Math.max(2, Math.floor(pw / 110)));
-  return html`<div class="chart" ref=${ref} onMouseLeave=${() => sa(null)}><svg height=${H} viewBox=${`0 0 ${w} ${H}`} role="img" aria-label=${t("Requests over time")} onMouseMove=${e => { const r = ref.current.getBoundingClientRect(), i = Math.floor((e.clientX - r.left - L) / bw); sa(i >= 0 && i < n ? i : null); }}>
+  return html`<div class=${"chart" + (zoom ? " zoom" : "")} ref=${ref} onMouseLeave=${() => sa(null)} onClick=${() => zoom && at !== null && zoom(pts[at].t, pts[at].t + d.step)}><svg height=${H} viewBox=${`0 0 ${w} ${H}`} role="img" aria-label=${t("Requests over time")} onMouseMove=${e => { const r = ref.current.getBoundingClientRect(), i = Math.floor((e.clientX - r.left - L) / bw); sa(i >= 0 && i < n ? i : null); }}>
     ${ticks.map(v => html`<line class="gl" x1=${L} x2=${w} y1=${y(v)} y2=${y(v)}/><text x=${L - 8} y=${y(v) + 4} text-anchor="end">${nf(v, { notation: "compact" })}</text>`)}
     ${pts.map((p, i) => html`${p.pass > 0 && html`<rect class="a-pass" x=${L + i * bw + bw * .12} width=${Math.max(1, bw * .76)} y=${y(p.pass)} height=${Math.max(1, y(0) - y(p.pass))} rx=${Math.min(3, bw * .2)}/>`}${p.stop > 0 && html`<rect class="a-stop" x=${L + i * bw + bw * .12} width=${Math.max(1, bw * .76)} y=${y(p.pass + p.stop) - (p.pass ? 2 : 0)} height=${Math.max(1.5, y(p.pass) - y(p.pass + p.stop))} rx=${Math.min(3, bw * .2)}/>`}${i % every === 0 && html`<text x=${L + i * bw + bw / 2} y=${H - 5} text-anchor=${i ? "middle" : "start"}>${lab(p.t)}</text>`}`)}
     ${at !== null && html`<line class="hv" x1=${L + at * bw + bw / 2} x2=${L + at * bw + bw / 2} y1="0" y2=${H - B}/>`}</svg>

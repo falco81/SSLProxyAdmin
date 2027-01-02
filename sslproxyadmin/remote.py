@@ -239,7 +239,7 @@ def build(d: str, s: dict, step=lambda *_: None, logs: int | None = None, safe: 
     """Creates the locked file with its two companions in the folder `d`. `logs`: days of logs, 0 for all, None without them."""
     pw = password(s)
     step("collect")
-    found, counts = agent.call("backup_files", log=s["log"], system=True, **({} if logs is None else {"logs": logs})), counts_now()
+    found, counts = agent.call("backup_files", log=s["log"], system=True, **({} if logs is None else {"logs": logs, "all": not safe})), counts_now()
     space(2 * os.path.getsize(store.DB) + 3 * sum(f["size"] for f in found["files"]))
     now = datetime.now()
     base = f"sslproxyadmin-{name}{HOST}-{now:%Y%m%d-%H%M%S}"
@@ -329,6 +329,7 @@ def restore_md(m: dict, name: str) -> str:
     missing = "".join(f"\n- `{p}`" for p in m.get("skipped", []))
     links = "".join(f"ln -sfn {shlex.quote(to)} {shlex.quote(p)}\n" for p, to in m.get("links", []))
     links = f"The old server had these links in the configuration of nginx, create them again:\n\n```\n{links}```\n\n" if links else ""
+    logs = any(f.get("kind") == "log" or f["path"].startswith("/var/log/") for f in m.get("files", []))
     package = any(k.startswith("package/") for k in m.get("extra", {"package/": ""}))
     return f"""# How to put this backup back
 
@@ -338,9 +339,9 @@ def restore_md(m: dict, name: str) -> str:
 
 You need the **password of the backups**. It is not in this file and nobody can open the backup without it.
 
-**In it:** the whole configuration of nginx with the WAF, countries and blocked addresses, certificates with their keys, the database of SSLProxyAdmin (users, settings, places of backups), the history of changes, the key that opens stored passwords, the installation package, and the settings of the server (firewall, network, name resolution, cron, SSH service, kernel, system services) with the list of its packages.
+**In it:** the whole configuration of nginx with the WAF, countries and blocked addresses, certificates with their keys, the database of SSLProxyAdmin (users, settings, places of backups), the history of changes, the key that opens stored passwords, the installation package, and the settings of the server (firewall, network, name resolution, cron, SSH service, kernel, system services) with the list of its packages.{" Logs are in `files/var/log` and only for reading, also the rotated ones." if logs else ""}
 
-**Not in it:** programs of the system, nginx and ModSecurity, which are installed again, log files, the database of countries, which is downloaded again, private keys of the SSH service, and accounts of the system with their passwords.
+**Not in it:** programs of the system, nginx and ModSecurity, which are installed again, {"" if logs else "log files, "}the database of countries, which is downloaded again, private keys of the SSH service, and accounts of the system with their passwords.
 {f"{chr(10)}**These files could not be stored, copy them yourself:**{chr(10)}{missing}{chr(10)}" if missing else ""}
 ## 1. The server still works
 

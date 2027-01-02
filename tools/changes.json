@@ -1,4 +1,20 @@
 {
+  "1.20.0": {
+    "en": [
+      "Every log has a choice of the time window: from the last 15 minutes to everything stored, or your own From – to. A click on a column of a chart opens exactly its time.",
+      "Every search field suggests. The funnel in the field or Ctrl+Space shows the fields and then the values that really are there, with their counts. Conditions can be joined with AND, OR and parentheses and denied with a minus, networks, numbers and * work too.",
+      "Links from the overview and other pages open the log with the filter and the time already filled in.",
+      "Names from DNS (PTR) are shown next to IPv4 and IPv6 addresses. They are looked up in the background and remembered, no page waits for them.",
+      "An export holds everything: all files of /var/log with the rotated ones, the list sent to MikroTik, changes of checks of servers and the other settings of the system. Passwords of system accounts and private keys of SSH and other programs stay out."
+    ],
+    "cs": [
+      "Každý log má volbu časového okna: od posledních 15 minut po vše uložené, nebo vlastní Od – do. Klik na sloupec grafu otevře přesně jeho čas.",
+      "Každé hledání napovídá. Trychtýř v poli nebo Ctrl+mezerník ukáže pole a potom hodnoty, které tam opravdu jsou, i s počty. Podmínky jde spojovat pomocí AND, OR a závorek a popřít minusem, fungují i sítě, čísla a *.",
+      "Odkazy z přehledu a dalších stránek otevřou log s už vyplněným filtrem a časem.",
+      "U adres IPv4 a IPv6 se ukazují jména z DNS (PTR). Zjišťují se na pozadí a server si je pamatuje, žádná stránka na ně nečeká.",
+      "Export obsahuje vše: všechny soubory z /var/log včetně zarotovaných, seznam odeslaný na MikroTik, změny kontrol serverů a další nastavení systému. Hesla systémových účtů a soukromé klíče SSH a jiných programů v něm nejsou."
+    ]
+  },
   "1.19.1": {
     "en": [
       "Logs show also older requests and messages from files that the system puts aside at midnight. After midnight the pages were empty."

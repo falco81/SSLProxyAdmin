@@ -9,7 +9,9 @@ const { chromium } = require("playwright");
   let at = "sign-in", views = 0, bad = 0; const fail = m => { bad++; console.log(`FAILED  ${at}: ${m}`); };
   p.on("pageerror", e => fail(e.message)); p.on("console", m => m.type() === "error" && !/status of (401|4\d\d)/.test(m.text()) && fail(m.text())); p.on("response", r => r.status() >= 400 && r.status() !== 401 && fail(`${r.status()} ${r.url()}`));
   await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a"); await p.waitForTimeout(600);
-  const look = async () => { views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); };
+  // Every search field suggests: fields after Ctrl+Space, values after a name of a field.
+  const hints = async () => { const f = p.locator("main .find.rich input").first(); if (!await f.count()) return; await f.focus(); await p.keyboard.press("Control+Space"); const n = await p.locator(".hints [role=option]").count(); if (!n) return fail("no suggestions"); await p.keyboard.press("ArrowDown"); await p.keyboard.press("Enter"); await p.waitForTimeout(250); if (!/^\w+:$/.test(await f.inputValue())) fail("a suggestion was not used: " + await f.inputValue()); await p.keyboard.press("Escape"); await p.locator("main .find .fi button").first().click(); await p.waitForTimeout(400); };
+  const look = async () => { views++; if (process.env.SPA_VERBOSE) console.log(at); const e = await p.locator("main .empty h1").allTextContents(); if (e.length) fail(e.join()); if (!(await p.locator("main").innerText()).trim()) fail("the page is empty"); await hints(); };
   // Pinned parts have to touch each other: nothing may show through between the title and the tabs while the page scrolls.
   const pinned = async () => { const e = await p.evaluate(async () => {
     const h = document.querySelector(".page>.head"), t = document.querySelector(".page>.head+.tabs"); if (!h || !t) return ""; let r = "", t0;

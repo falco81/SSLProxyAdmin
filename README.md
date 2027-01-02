@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.19.1.tar.gz
-tar xzf sslproxyadmin-1.19.1.tar.gz
-bash sslproxyadmin-1.19.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.20.0.tar.gz
+tar xzf sslproxyadmin-1.20.0.tar.gz
+bash sslproxyadmin-1.20.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -151,9 +151,11 @@ Certificates that are links to files of another program, for example an ACME cli
 
 ## Export and import
 
-**Settings, Export and import** makes one file with everything: sites, ports, WAF, countries, certificates, accounts, settings, history and logs. It is locked with a password that you choose and that is not stored anywhere.
+**Settings, Export and import** makes one file with everything: sites, ports, WAF, countries, certificates, accounts, settings, history, the list sent to MikroTik, the other settings of the server and all logs of the system, also the rotated ones. It is locked with a password that you choose and that is not stored anywhere.
 
-An import first shows what is in the package and how it differs from this server. Choose everything or only some things, for example one site. Files that the chosen things need are added. nginx tries the result before it is used and the state before the import is saved. The network, the firewall and SSH are in the package only for reading.
+An import first shows what is in the package and how it differs from this server. Choose everything or only some things, for example one site. Files that the chosen things need are added. nginx tries the result before it is used and the state before the import is saved. The settings of the server and the logs are in the package only for reading.
+
+Never in the package: passwords of accounts of the system, private keys of the SSH service and private keys of other programs. Copy those yourself.
 
 With **For sending to somebody else** the package has no private keys and passwords. Names, addresses and logs stay in it. Whoever gets it can change it with a tool from this repository:
 
@@ -168,6 +170,24 @@ tools/package.py pack FOLDER NEW_FILE --notes CHANGES.md
 The import then offers exactly what was changed, shows the notes and warns when the server has changed in the meantime.
 
 **Settings, Access** shows from which networks the administration can be opened, who signed in and who was refused.
+
+## Filters and time in logs
+
+Every log has a choice of the time, from the last 15 minutes to everything stored, or your own **From – to**. A click on a column of a chart opens exactly its time. Links from overviews open the log with the filter already filled in.
+
+Every search field suggests. Open the suggestions with the funnel in the field or with **Ctrl+Space**: first names of fields, then values that really are in the log, the most frequent first.
+
+| Write | It finds |
+|---|---|
+| `status:404,5xx` | any of the values |
+| `-country:CZ` or `NOT country:CZ` | everything else |
+| `address:10.1.0.0/16` | a network, also `10.1.*` |
+| `time:>1000`, `status:400-499` | numbers |
+| `path:/api/* method:POST` | both together, the same as `AND` |
+| `(result:waf OR result:geo) -site:shop.example.com` | either, with parentheses |
+| `"any text"` | the text anywhere |
+
+Next to addresses are their names from DNS (PTR). They are looked up in the background by the name servers of this server and remembered for a week, so a page never waits for them.
 
 ## Time
 

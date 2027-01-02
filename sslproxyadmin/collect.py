@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import shield
+from . import query, shield
 
 LOGS = "/var/log/nginx"
 AUDIT = LOGS + "/modsec/audit.log"
@@ -174,6 +174,7 @@ class Collector:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=20)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+        query.prepare(self.db)
         self.lock = threading.Lock()
         self.filled = False
         self.classify = shield.classify(shield.read({}))        # replaced when the settings of robots change
@@ -409,70 +410,88 @@ class Collector:
             self.db.execute("INSERT OR REPLACE INTO sys VALUES(?,?,?,?,?)", (int(time.time()) // 60 * 60, o["cpu"], o["mem"], max(0, o["rx"]), max(0, o["tx"])))
 
     # ---- questions
-    def stats(self, hours: int, site: str | None = None) -> dict:
+    def stats(self, hours: float, site: str | None = None, since: int = 0, until: int = 0) -> dict:
         now = int(time.time())
-        tab, step = ("minute", 60 if hours <= 3 else 600 if hours <= 48 else 3600) if hours <= 168 else ("hour", 3600 if hours <= 168 else 86400)
-        since = (now - hours * 3600) // step * step
+        end = min(until or now, now)
+        if since or until:
+            hours = max(1 / 60, (end - since) / 3600)
+        old = now - end > 0 and now - (end - hours * 3600) > 8 * 86400
+        tab, step = ("minute", 60 if hours <= 3 else 600 if hours <= 48 else 3600) if hours <= 168 and not old else ("hour", 3600 if hours <= 168 else 86400)
+        since = int(end - hours * 3600) // step * step
         w, a = ("AND site=?", [site]) if site is not None else ("", [])
         sums = ", ".join(f"COALESCE(SUM({c}),0) {c}" for c in COLS)
-        series = self.q(f"SELECT t/{step}*{step} t, {sums} FROM {tab} WHERE t>=? {w} GROUP BY 1 ORDER BY 1", since, *a)
+        series = self.q(f"SELECT t/{step}*{step} t, {sums} FROM {tab} WHERE t>=? AND t<=? {w} GROUP BY 1 ORDER BY 1", since, end, *a)
         h = since // 3600 * 3600
-        top = lambda k, n: self.q(f"SELECT k, SUM(n) n, SUM(bad) bad FROM dim WHERE t>=? AND kind=? {w} GROUP BY k ORDER BY n DESC LIMIT {n}", h, k, *a)
-        return {"since": since, "step": step, "now": now, "series": series, "total": self.q(f"SELECT {sums} FROM {tab} WHERE t>=? {w}", since, *a)[0],
-                "sites": self.q(f"SELECT site, {sums} FROM {tab} WHERE t>=? GROUP BY site ORDER BY total DESC", since),
+        top = lambda k, n: self.q(f"SELECT k, SUM(n) n, SUM(bad) bad FROM dim WHERE t>=? AND t<=? AND kind=? {w} GROUP BY k ORDER BY n DESC LIMIT {n}", h, end, k, *a)
+        return {"since": since, "step": step, "now": end, "series": series, "total": self.q(f"SELECT {sums} FROM {tab} WHERE t>=? AND t<=? {w}", since, end, *a)[0],
+                "sites": self.q(f"SELECT site, {sums} FROM {tab} WHERE t>=? AND t<=? GROUP BY site ORDER BY total DESC", since, end),
                 "countries": top("cc", 250), "ips": top("ip", 15), "paths": top("path", 15), "status": top("status", 40)}
 
-    def events(self, hours=24, site="", ip="", rule="", q="", blocked=None, before=0, limit=60, offset=0) -> dict:
-        hours = int(hours)
-        w, a = ["t>=?"], [int(time.time()) - int(hours) * 3600]
+    def _when(self, table: str, span: tuple[int, int]) -> tuple[str, list, dict]:
+        """A condition for a time window, its parameters and the scale of its chart."""
+        now = int(time.time())
+        first = span[0] or self.q(f"SELECT MIN(t) t FROM {table}")[0]["t"] or now - 86400
+        end = min(span[1] or now, now)
+        step = query.step(end - first)
+        return "t BETWEEN ? AND ?", [first, span[1] or now + 60], {"now": end, "step": step, "since": first // step * step}
+
+    def events(self, span=(0, 0), q="", limit=60, offset=0) -> dict:
+        """Requests recorded by the WAF. `q` is in the language of query.py."""
         m = UID.fullmatch(q.strip().lower())
+        when, a, scale = self._when("waf", span)
         if m:                                                   # a number from a visitor: when it happened does not matter
-            w, a, q = ["uid=?"], ["-".join(m.groups())], ""
-        for c, v in (("site=?", site), ("ip=?", ip), ("rules LIKE ?", f'%"id": {int(rule)},%' if rule else ""), ("(uri LIKE ? OR rules LIKE ?)", f"%{q}%" if q else "")):
-            if v:
-                w.append(c)
-                a += [v] * c.count("?")
-        if blocked is not None:
-            w.append("blocked=?")
-            a.append(int(blocked))
-        cond = " AND ".join(w)
-        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head FROM waf WHERE {cond} {'AND id<' + str(int(before)) if before else ''} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
+            cond, a = "uid=?", ["-".join(m.groups())]
+        else:
+            c, p = query.sql(query.parse(q, WAF_FIELDS), WAF_FIELDS, ("uri", "rules", "ip", "site", "uid"))
+            cond, a = f"{when} AND {c}", a + p
+        rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head FROM waf WHERE {cond} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         for r in rows:
             r["rules"] = [x for x in json.loads(r["rules"])]
             m = re.search(r"(?im)^user-agent:\s*(.*)$", r.pop("head") or "")
             r["ua"] = m[1].strip()[:400] if m else ""
-        out = {"events": rows, "total": self.q(f"SELECT COUNT(*) n FROM waf WHERE {cond}", *a)[0]["n"]}
-        if not before:
-            cnt: dict = {}
-            for r in self.q(f"SELECT rules FROM waf WHERE {cond} ORDER BY id DESC LIMIT 5000", *a):
-                for x in {x["id"]: x for x in json.loads(r["rules"])}.values():
-                    if x["id"] not in (949110, 959100, 980170):
-                        c = cnt.setdefault(x["id"], {"id": x["id"], "msg": x["msg"], "pl": x["pl"], "n": 0})
-                        c["n"] += 1
-            out["rules"] = sorted(cnt.values(), key=lambda c: -c["n"])[:12]
-            out["ips"] = self.q(f"SELECT ip, cc, COUNT(*) n, MAX(t) last FROM waf WHERE {cond} GROUP BY ip ORDER BY n DESC LIMIT 12", *a)
-            now, step = int(time.time()), 60 if hours <= 1 else 1800 if hours <= 24 else 3 * 3600 if hours <= 168 else 86400
-            out.update(now=now, step=step, since=(now - hours * 3600) // step * step, series=self.q(f"SELECT t/{step}*{step} t, SUM(blocked) stop, SUM(1-blocked) pass FROM waf WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
-                       sites=self.q("SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE t>=? GROUP BY site ORDER BY n DESC LIMIT 40", now - hours * 3600))
-        return out
+        cnt: dict = {}
+        for r in self.q(f"SELECT rules FROM waf WHERE {cond} ORDER BY id DESC LIMIT 5000", *a):
+            for x in {x["id"]: x for x in json.loads(r["rules"])}.values():
+                if x["id"] not in (949110, 959100, 980170):
+                    c = cnt.setdefault(x["id"], {"id": x["id"], "msg": x["msg"], "pl": x["pl"], "n": 0})
+                    c["n"] += 1
+        step = scale["step"]
+        return {"events": rows, "total": self.q(f"SELECT COUNT(*) n FROM waf WHERE {cond}", *a)[0]["n"], "rules": sorted(cnt.values(), key=lambda c: -c["n"])[:12],
+                "ips": self.q(f"SELECT ip, cc, COUNT(*) n, MAX(t) last FROM waf WHERE {cond} GROUP BY ip ORDER BY n DESC LIMIT 12", *a), **scale,
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(blocked) stop, SUM(1-blocked) pass FROM waf WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
+                "sites": self.q(f"SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE {when} GROUP BY site ORDER BY n DESC LIMIT 40", *self._when("waf", span)[1])}
 
-    def robots(self, hours=24, site="", kind="", act="", ip="", name="", path="", q="", limit=50, offset=0) -> dict:
-        now = int(time.time())
-        w, a = ["t>=?"], [now - hours * 3600]
-        for c, v in (("site=?", site), ("kind=?", "" if kind == "none" else kind), ("ip=?", ip), ("name=?", name), ("path=?", path), ("act=?", act if act != "stop" else ""), ("(req LIKE ? OR path LIKE ?)", f"%{q}%" if q else "")):
-            if v or c == "kind=?" and kind == "none":
-                w.append(c)
-                a += [v] * c.count("?")
-        if act == "stop":
-            w.append("act<>'allow'")
-        cond = " AND ".join(w)
+    def robots(self, span=(0, 0), q="", limit=50, offset=0) -> dict:
+        when, a, scale = self._when("bot", span)
+        c, p = query.sql(query.parse(q, BOT_FIELDS), BOT_FIELDS, ("req", "path", "name"))
+        cond, w, a = f"{when} AND {c}", a, a + p
         top = lambda c, n, more="": self.q(f"SELECT {c} k, COUNT(*) n, SUM(act<>'allow') stop, MAX(t) last{more} FROM bot WHERE {cond} GROUP BY {c} ORDER BY n DESC LIMIT {n}", *a)
-        step = 60 if hours <= 1 else 1800 if hours <= 24 else 3 * 3600 if hours <= 168 else 86400
+        step = scale["step"]
         rows = self.q(f"SELECT id, kind, name, act, req FROM bot WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         return {"rows": [{**json.loads(r["req"]), "id": r["id"], "bot": r["kind"], "name": r["name"], "act": r["act"]} for r in rows], "total": self.q(f"SELECT COUNT(*) n FROM bot WHERE {cond}", *a)[0]["n"],
-                "kinds": top("kind", 20), "names": [x for x in top("name", 13, ", MAX(kind) kind") if x["k"]], "acts": top("act", 10), "ips": top("ip", 10, ", MAX(cc) cc"), "paths": top("path", 10),
-                "sites": self.q("SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE t>=? GROUP BY site ORDER BY n DESC LIMIT 40", now - hours * 3600),
-                "now": now, "step": step, "since": (now - hours * 3600) // step * step, "series": self.q(f"SELECT t/{step}*{step} t, SUM(act<>'allow') stop, SUM(act='allow') pass FROM bot WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
+                "kinds": top("kind", 20), "names": [x for x in top("name", 13, ", MAX(kind) kind") if x["k"]], "acts": top("act", 10), "ips": top("ip", 10, ", MAX(cc) cc"), "paths": top("path", 10), **scale,
+                "sites": self.q(f"SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE {when} GROUP BY site ORDER BY n DESC LIMIT 40", *w),
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act<>'allow') stop, SUM(act='allow') pass FROM bot WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
+
+    def values(self, kind: str, field: str, part: str, span, q: str) -> list[dict]:
+        """What one field holds in the chosen time, most frequent first."""
+        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("bot", BOT_FIELDS, ("req", "path", "name"))
+        when, a, _ = self._when(table, span)
+        c, p = query.sql(query.parse(q, fields), fields, words)
+        if kind == "waf" and field in ("rule", "message"):
+            cnt: dict = {}
+            for r in self.q(f"SELECT rules FROM waf WHERE {when} AND {c} ORDER BY id DESC LIMIT 5000", *a, *p):
+                for k, v in {(str(x["id"]), x["msg"]) for x in json.loads(r["rules"]) if x["id"] not in (949110, 959100, 980170)}:
+                    k, v = (k, v) if field == "rule" else (v, k)
+                    cnt.setdefault(k, {"k": k, "n": 0, "sub": v})["n"] += 1
+            return sorted((x for x in cnt.values() if part.lower() in (x["k"] + x["sub"]).lower()), key=lambda x: -x["n"])[:40]
+        col = {"number": "", "kind": "CASE kind WHEN '' THEN 'none' ELSE kind END"}.get(field, fields[field][1])
+        if not col:
+            return []
+        if callable(col):
+            col = "act"
+        cc = ", MAX(cc) cc" if field == "address" else ""
+        return self.q(f"SELECT {col} k, COUNT(*) n{cc} FROM {table} WHERE {when} AND {c} AND {col} LIKE ? ESCAPE '\\' AND {col}<>'' GROUP BY 1 ORDER BY n DESC LIMIT 40", *a, *p, query.like(part))
 
     def rule_hits(self, days: int = 30) -> dict:
         """Number of recorded requests for each rule."""
@@ -481,6 +500,29 @@ class Collector:
             for i in set(re.findall(r'\{"id": (\d+),', r["rules"])):
                 cnt[i] = cnt.get(i, 0) + 1
         return cnt
+
+
+def _rule(v: str, quoted: bool) -> tuple[str, list]:
+    """A rule by its number, 942* for a whole group."""
+    return ("rules LIKE ?", [f'%"id": {v},%' if v.isdigit() else f'%"id": {v[:-1]}%']) if re.fullmatch(r"\d{1,9}\*?", v) else ("0", [])
+
+
+def _act(v: str, quoted: bool) -> tuple[str, list]:
+    return ("act<>'allow'", []) if v == "stop" else ("act=?", [v])
+
+
+WAF_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "uri"), "method": ("is", "method"), "rule": ("is", _rule), "message": ("text", "rules"),
+              "result": ("is", "CASE blocked WHEN 1 THEN 'blocked' ELSE 'recorded' END"), "score": ("num", "score"), "status": ("num", "code"), "program": ("text", "ua(head)"), "number": ("is", "uid")}
+BOT_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "path"), "program": ("text", "name"), "kind": ("is", lambda v, quoted: ("kind=?", ["" if v == "none" else v])), "result": ("is", _act)}
+# requests, messages of nginx, ports and messages of the system: rows made by the parsers above
+LOG_FIELDS = {
+    "access": {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", lambda r: r["site"] or "access"), "path": ("text", lambda r: r["uri"].split("?")[0]), "query": ("text", lambda r: r["uri"].partition("?")[2]),
+               "status": ("num", "status"), "result": ("is", "kind"), "method": ("is", "method"), "program": ("text", "ua"), "time": ("num", "ms"), "wait": ("num", "back"), "size": ("num", "size"),
+               "backend": ("text", "up"), "from": ("text", "ref"), "user": ("is", "user"), "tls": ("text", "tls"), "number": ("is", "uid")},
+    "error": {"level": ("is", "level"), "text": ("text", "text")},
+    "stream": {"address": ("ip", "ip"), "country": ("is", "cc"), "port": ("num", "port"), "protocol": ("is", "proto"), "server": ("text", "up"), "result": ("is", lambda r: "refused" if r["refused"] else "passed" if r["status"] == 200 else "error"),
+               "time": ("num", "ms"), "size": ("num", lambda r: r["sent"] + r["got"])},
+    "journal": {"unit": ("is", "unit"), "program": ("is", "src"), "level": ("num", "level"), "text": ("text", "text")}}
 
 
 def meminfo() -> dict:

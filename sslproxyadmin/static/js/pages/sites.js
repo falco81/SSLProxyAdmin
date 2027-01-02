@@ -1,3 +1,4 @@
+import { logs } from "../filter.js";
 import { html, useState, useEffect, Ico, Btn, A, Note, Head, Panel, Field, In, Sel, Switch, Seg, Choice, Empty, Load, State, useApi, save, confirm, toast, fail, useBusy } from "../ui.js";
 import { Countries } from "./geoip.js";
 import { SiteTls, SiteCa } from "./certs.js";
@@ -32,7 +33,7 @@ function SiteForm({ id }) {
   const up = o => sf({ ...f, ...o }), loc = (i, o) => up({ locations: f.locations.map((l, k) => k === i ? { ...l, ...o } : l) }), ro = !can("operator");
   const store = run("save", async () => { const r = await save("/sites", { id: fresh ? null : id, site: { ...f, names: f.names.split(/[\s,]+/).filter(Boolean) } }); if (r) { leave.ask = null; if (fresh) go("/sites/" + r.site); else { s.reload(true); sd(saved + 1); } } });
   const del = run("del", async () => { const r = await save(`/sites/${id}/delete`, {}, { danger: true, title: t("Delete {n}?", { n: src.names[0] }), text: t("The site stops working. The logs stay and the change can be taken back from the history."), yes: t("Delete the site"), done: t("The site was deleted") }); if (r) { leave.ask = null; go("/sites"); } });
-  return html`<${Head} lay=${7} back=${["/sites", t("Websites")]} title=${fresh ? t("New site") : src.names[0]}>${!fresh && html`<${A} href=${"/secure?site=" + id} icon="shield-check">${t("Security")}</${A}><${A} href=${"/logs?site=" + src.names[0]} icon="scroll-text">${t("Log")}</${A}>${can("operator") && html`<${A} href=${"/nginx?tab=tree&f=" + src.file} icon="file-code">${t("Structure")}</${A}>`}`}</${Head}>
+  return html`<${Head} lay=${7} back=${["/sites", t("Websites")]} title=${fresh ? t("New site") : src.names[0]}>${!fresh && html`<${A} href=${"/secure?site=" + id} icon="shield-check">${t("Security")}</${A}><${A} href=${logs({ hours: 24 }, "site:" + src.names[0])} icon="scroll-text">${t("Log")}</${A}>${can("operator") && html`<${A} href=${"/nginx?tab=tree&f=" + src.file} icon="file-code">${t("Structure")}</${A}>`}`}</${Head}>
   ${ro && html`<${Note}>${t("Your account can only look.")}</${Note}>`}
   <fieldset disabled=${ro} style="border:0;padding:0;margin:0;display:grid;gap:1.6rem;min-width:0">
   <div class="cols"><${Panel} title=${t("Address")}><${Field} label=${t("Host names")} hint=${t("One on each line. The names must be in the certificate and in DNS.")}><textarea class="in mono" rows=${Math.max(2, f.names.split("\n").length)} value=${f.names} onInput=${e => up({ names: e.target.value })} placeholder="app.example.com" spellcheck="false"></textarea></${Field}></${Panel}>

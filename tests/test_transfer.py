@@ -176,6 +176,8 @@ for bad in ("/etc/passwd", "/etc/nginx/modules/x.so", "/var/log/nginx/access.log
     ok(f"never imported: {bad}", agent.backup_kind(bad) not in agent.RESTORED)
 for p, want in (("/var/log/nginx/modsec/audit.log", "log"), ("/var/log/nginx/shop.example.com.log-20260101.gz", "log"), ("/var/log/messages-20260101", "log"), ("/var/log/nginx/../../../etc/shadow", ""), ("/var/log/lastlog", "")):
     ok(f"log: {p}", agent.backup_kind(p) == want)
+for p, want in (("/etc/pam.d/sshd", "system"), ("/etc/shadow", ""), ("/etc/gshadow-", ""), ("/etc/ssh/ssh_host_rsa_key", ""), ("/etc/ssh/ssh_host_rsa_key.pub", "system"), ("/etc/x/../shadow", ""), ("/etc/pki/tls/private/a.key", ""), ("/root/x", "")):
+    ok(f"only in an export: {p}", agent.etc_kind(p) == want)
 shutil.rmtree(tmp)
 print("problems:", fails)
 sys.exit(bool(fails))

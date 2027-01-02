@@ -1,5 +1,6 @@
 // Shared state, the API and navigation.
 import { te } from "./i18n.js";
+import { learn } from "./names.js";
 export const S = { me: false, over: null, pending: null, palette: false, menu: false, side: false };
 const subs = new Set();
 export const subscribe = f => { subs.add(f); return () => subs.delete(f); };
@@ -13,7 +14,7 @@ export async function api(path, body, again) {
   try { r = await fetch("/api" + path, body === undefined ? {} : { method: "POST", headers: { "X-SPA": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch { throw Object.assign(new Error(te("the server does not answer, check the connection")), { offline: true }); }
   let d; try { d = await r.json(); } catch { d = { error: "the server is starting, try again in a few seconds" }; }
-  if (r.ok) return d;
+  if (r.ok) { if (d.ptr) learn(d.ptr); return d; }
   if (d.code === "login" && S.me) set({ me: null });
   if (d.code === "sudo" && !again && askPassword) { if (await askPassword()) return api(path, body, true); throw Object.assign(new Error(te("the password was not entered")), { quiet: true }); }
   throw Object.assign(new Error(te(d.error || "unknown error")), d, { status: r.status });

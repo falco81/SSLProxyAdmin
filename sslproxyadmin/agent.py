@@ -8,6 +8,7 @@ import collections
 import contextlib
 import difflib
 import fcntl
+import functools
 import glob
 import grp
 import gzip
@@ -34,7 +35,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, clientcert, collect, fw, mikrotik, model, monitor, plan, release, shield
+from . import __version__, backtest, balance, clientcert, collect, fw, mikrotik, model, monitor, plan, query, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -511,21 +512,52 @@ def op_cc(a):
     return {"cc": out}
 
 
+def window(a, default=0) -> tuple[int, int]:
+    """The chosen time window; 0 on either side is without a limit."""
+    try:
+        return query.span(a, default)
+    except ValueError as e:
+        raise AgentError(str(e)) from None
+
+
 def op_stats(a):
-    h = int(a.get("hours", 24))
-    need(1 <= h <= 9600, "wrong time")
-    return COL.stats(h, a.get("site"))
+    since, until = window(a, 24)
+    h = float(a.get("hours") or 24)
+    need(h <= 9600, "wrong time")
+    return COL.stats(h, a.get("site"), since if a.get("from") or a.get("to") else 0, until)
 
 
 def op_events(a):
-    r = str(a.get("rule") or "")
-    need(not r or r.isdigit(), "a rule is a number")
-    return COL.events(int(a.get("hours", 24)), str(a.get("site") or ""), str(a.get("ip") or ""), r, str(a.get("q") or "")[:200], a.get("blocked"), int(a.get("before") or 0), min(200, int(a.get("limit") or 60)), max(0, int(a.get("offset") or 0)))
+    return COL.events(window(a, 24), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 60)), max(0, int(a.get("offset") or 0)))
 
 
 def op_robots(a):
-    s = lambda k: str(a.get(k) or "")[:300]
-    return COL.robots(min(720, int(a.get("hours") or 24)), s("site"), s("kind"), s("act"), s("ip"), s("name"), s("path"), s("q"), min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
+    return COL.robots(window(a, 24), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
+
+
+hints: dict = {}
+
+
+def op_suggest(a):
+    """Values of one field of a log in the chosen time, most frequent first. `q` is the rest of the filter."""
+    kind, field, part, q = str(a.get("kind")), str(a.get("field")), str(a.get("part") or "")[:200], str(a.get("q") or "")[:query.MAX]
+    if kind in ("waf", "bots"):
+        need(field in (collect.WAF_FIELDS if kind == "waf" else collect.BOT_FIELDS), "unknown field")
+        return {"values": COL.values(kind, field, part, window(a, 24), q)}
+    need(field in collect.LOG_FIELDS.get(kind, {}), "unknown field")
+    key = (kind, q, a.get("hours"), a.get("from"), a.get("to"))
+    have = hints.get(key)
+    if not have or time.time() - have[0] > 15:
+        have = time.time(), op_log({"kind": kind, "q": q, "limit": 5001, **{k: a[k] for k in ("hours", "from", "to") if k in a}})["rows"]
+        hints.clear()                                            # only the last question is remembered
+        hints[key] = have
+    get, cnt = collect.LOG_FIELDS[kind][field][1], {}
+    for r in have[1]:
+        v = get(r) if callable(get) else r.get(get)
+        if v not in (None, "", "-"):
+            x = cnt.setdefault(v, {"k": str(v), "n": 0, **({"cc": r["cc"]} if field == "address" else {})})
+            x["n"] += 1
+    return {"values": sorted((x for x in cnt.values() if part.lower() in x["k"].lower()), key=lambda x: -x["n"])[:40]}
 
 
 def op_event(a):
@@ -554,7 +586,10 @@ def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
             rest = l[0] if pos else b""
             for x in reversed(l[1:] if pos else l):
                 if x:
-                    r = want(x.decode("utf-8", "replace"))
+                    try:
+                        r = want(x.decode("utf-8", "replace"))
+                    except StopIteration:                        # the rest is too old
+                        return out
                     if r is not None:
                         out.append(r)
                         if len(out) >= limit:
@@ -565,34 +600,55 @@ def tail_lines(path: str, want, limit: int, scan: int = 48 << 20):
 old_rows: dict = {}
 
 
-def tail_log(path: str, want, limit: int, key=None, scan: int = 48 << 20):
-    """Like tail_lines, and goes on in the older files that logrotate put aside. They do not change, so what was found in them is remembered under `key`."""
-    out = tail_lines(path, want, limit, scan)
-    try:
-        left = scan - os.path.getsize(path)
-    except OSError:
-        left = scan
-    old = []
-    for p in glob.glob(glob.escape(path) + "[.-]*"):
-        if re.fullmatch(r"[.-]\d+(?:\.gz)?", p[len(path):]):
+def tail_log(path: str, want, limit: int, key=None, scan: int = 48 << 20, since: int = 0, until: int = 0, info: dict | None = None):
+    """Like tail_lines, and goes on in the older files that logrotate put aside. They do not change, so what was found in them is remembered under `key`.
+
+    With `since` rows have a time `t` and older ones end the search. `info["cut"]` says that a part of the window was too long to be searched."""
+    done = False
+
+    def fresh(l):
+        nonlocal done
+        r = want(l)
+        if since and (r is OLD or r is not None and r["t"] < since):
+            done = True
+            raise StopIteration
+        return r
+    files = []
+    for p in [path, *glob.glob(glob.escape(path) + "[.-]*")]:
+        if p == path or re.fullmatch(r"[.-]\d+(?:\.gz)?", p[len(path):]):
             with contextlib.suppress(OSError):
                 st = os.stat(p)
-                old.append((st.st_mtime, st.st_size, p))
-    for mtime, size, p in sorted(old, reverse=True):
-        if len(out) >= limit or left <= 0:
+                files.append((p == path, st.st_mtime, st.st_size, p))
+    files.sort(reverse=True)
+    out, left = [], scan
+    for i, (now, mtime, size, p) in enumerate(files):
+        if len(out) >= limit or done or since and not now and mtime < since:
             break
-        k = (p, mtime, size, limit, key)
-        if key is not None and k in old_rows:
-            l, used = old_rows[k]
-        elif p.endswith(".gz"):
-            l, used = packed_tail(p, want, limit, left)
+        if until and i + 1 < len(files) and files[i + 1][1] > until + 60:      # everything in this file is newer
+            continue
+        if left <= 0:
+            if info is not None:
+                info["cut"] = True
+            break
+        if now:
+            used = min(size, left)
+            out += tail_lines(p, fresh, limit, left)
         else:
-            l, used = tail_lines(p, want, limit, left), size
-        if key is not None:
-            if len(old_rows) >= 60:
-                old_rows.pop(next(iter(old_rows)), None)
-            old_rows[k] = l, used
-        out += [dict(x) for x in l[:limit - len(out)]]
+            k = (p, mtime, size, limit, key)
+            if key is not None and k in old_rows:
+                l, used = old_rows[k]
+            elif p.endswith(".gz"):
+                l, used = packed_tail(p, want, limit, left)
+            else:
+                l, used = tail_lines(p, lambda x: None if (r := want(x)) is OLD else r, limit, left), size
+            if key is not None:
+                if len(old_rows) >= 60:
+                    old_rows.pop(next(iter(old_rows)), None)
+                old_rows[k] = l, used
+            new = [x for x in l if not since or x["t"] >= since]
+            out += [dict(x) for x in new[:limit - len(out)]]
+        if used > left and info is not None and len(out) < limit and not done:
+            info["cut"] = True
         left -= used
     return out
 
@@ -609,74 +665,89 @@ def packed_tail(p: str, want, limit: int, left: int) -> tuple[list, int]:
         with gzip.open(p, "rb") as f:
             for x in f:
                 r = want(x.decode("utf-8", "replace").rstrip("\n"))
-                if r is not None:
+                if r is not None and r is not OLD:
                     l.append(r)
     except (OSError, EOFError, ValueError):
         return [], 0
     return list(l)[::-1], size
 
 
+OLD = {"t": 0}                                                   # a row that does not fit and is older than the window
+
+
 def op_log(a):
-    """access: requests of sites. error: messages of nginx. journal: messages of the system."""
-    kind, q, limit = a.get("kind"), str(a.get("q") or "").lower()[:200], min(5001, int(a.get("limit") or 200))
+    """access: requests of sites. error: messages of nginx. stream: ports. journal: messages of the system. `q` is in the language of query.py."""
+    kind, q, limit = str(a.get("kind")), str(a.get("q") or "")[:query.MAX], min(5001, max(1, int(a.get("limit") or 200)))
+    need(kind in collect.LOG_FIELDS, "unknown log")
+    (since, until), fields, info = window(a), collect.LOG_FIELDS[kind], {}
+    if collect.UID.fullmatch(q.strip().lower()):                 # a number from a visitor: when it happened does not matter
+        q, since, until = "-".join(collect.UID.fullmatch(q.strip().lower()).groups()), 0, 0
+    tree = query.parse(q, fields)
+    fits = query.predicate(tree, fields)
+
+    def judge(r, line):
+        """The row when it belongs to the result. Old rows only end the search."""
+        if until and r["t"] > until:
+            return None
+        return r if fits(r, line) else OLD if since and r["t"] < since else None
+    o = {"since": since, "until": until, "info": info}
     if kind == "access":
-        site, st, after, pages = str(a.get("site") or ""), str(a.get("status") or ""), int(a.get("after") or 0), bool(a.get("pages"))
+        site, pages = query.only(tree, "site") or str(a.get("site") or ""), bool(a.get("pages"))
         paths = [p for p in glob.glob(collect.LOGS + "/*.log") if os.path.basename(p) not in ("error.log", "stream.log", "sslproxyadmin-refused.log", "client-certs.log")]
         names = sorted(os.path.basename(p)[:-4] for p in paths)
         if site:
-            need(site in names, "there is no such log")
-            paths = [f"{collect.LOGS}/{site}.log"]
+            paths = [f"{collect.LOGS}/{site}.log"] if site in names else []
         rows = []
         for p in paths:
             s = os.path.basename(p)[:-4]
 
             def want(l, s="" if s == "access" else s):
                 r = collect.parse_access(l)
-                if not r or q and q not in l.lower():
+                if not r:
                     return None
                 r["site"], r["kind"] = s, collect.kind(r, s)
-                if st and not (r["ms"] >= 1000 if st == "slow" else st == r["kind"] or str(r["status"]).startswith(st.rstrip("x"))):
-                    return None
                 if pages and collect.FILES.search(r["uri"].split("?")[0]):
-                    return None
-                return r
-            rows += tail_log(p, want, max(limit, 1000) if a.get("sum") else limit, (kind, q, st, pages))
+                    return OLD if since and r["t"] < since else None
+                return judge(r, l)
+            rows += tail_log(p, want, max(limit, 1000) if a.get("sum") else limit, (kind, q, until, pages), **o)
         rows.sort(key=lambda r: -r["ts"])
-        return {"rows": [r for r in rows[:limit] if r["t"] > after], "logs": names, **({"sum": collect.summary(rows[:1000])} if a.get("sum") else {})}
+        return {"rows": rows[:limit], "logs": names, **info, **({"sum": collect.summary(rows[:1000])} if a.get("sum") else {})}
     if kind == "error":
         def want(l):
             m = re.match(r"(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(\w+)\] \S+ (.*)", l)
-            if not m or q and q not in l.lower() or "ModSecurity: Access denied" in l or "libmodsecurity3 version" in l:
+            if not m or "ModSecurity: Access denied" in l or "libmodsecurity3 version" in l:
                 return None
-            return {"t": int(time.mktime(time.strptime(m.group(1), "%Y/%m/%d %H:%M:%S"))), "level": m.group(2), "text": m.group(3)[:2000]}
-        return {"rows": tail_log(collect.LOGS + "/error.log", want, limit, (kind, q))}
-    if kind == "journal":
-        unit, pr = str(a.get("unit") or ""), str(a.get("priority") or "")
-        need(not unit or re.fullmatch(r"[\w@.:-]{1,100}", unit), "wrong name of a service")
-        need(not pr or re.fullmatch(r"[0-7]", pr), "wrong priority")
-        cmd = ["journalctl", "-o", "json", "--no-pager", "-r", "-n", str(limit if not q else 5000)]
-        _, out = run(*cmd, *(["-u", unit] if unit else []), *(["-p", pr] if pr else []), timeout=60)
-        rows = []
-        for l in out.splitlines():
-            try:
-                d = json.loads(l)
-            except ValueError:
-                continue
-            m = d.get("MESSAGE")
-            m = m if isinstance(m, str) else bytes(m or []).decode("utf-8", "replace") if isinstance(m, list) else ""
-            src = d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or ""
-            if q and q not in (m + src).lower():
-                continue
-            rows.append({"t": int(d.get("__REALTIME_TIMESTAMP", 0)) // 1000000, "src": src, "level": int(d.get("PRIORITY", 6)), "text": m[:4000]})
-            if len(rows) >= limit:
-                break
-        return {"rows": rows}
+            return judge({"t": clock_of(m[1]), "level": m[2], "text": m[3][:2000]}, l)
+        return {"rows": tail_log(collect.LOGS + "/error.log", want, limit, (kind, q, until), **o), **info}
     if kind == "stream":
         def want(l):
             r = collect.parse_l4(l)
-            return r if r and (not q or q in l.lower()) else None
-        return {"rows": tail_log(collect.LOGS + "/stream.log", want, limit, (kind, q))}
-    raise AgentError("unknown log")
+            return judge(r, l) if r else None
+        return {"rows": tail_log(collect.LOGS + "/stream.log", want, limit, (kind, q, until), **o), **info}
+    unit, n = query.only(tree, "unit"), 20000 if tree else limit
+    cmd = ["journalctl", "-o", "json", "--no-pager", "-r", "-n", str(n), *(["--since", f"@{since}"] if since else []), *(["--until", f"@{until + 1}"] if until else []),
+           "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_COMM,PRIORITY,_SYSTEMD_UNIT,UNIT"]
+    _, out = run(*cmd, *(["-u", unit] if re.fullmatch(r"\w[\w@.:-]{0,99}", unit) else []), timeout=60)
+    rows, lines = [], out.splitlines()
+    for l in lines:
+        try:
+            d = json.loads(l)
+        except ValueError:
+            continue
+        m = d.get("MESSAGE")
+        m = m if isinstance(m, str) else bytes(m or []).decode("utf-8", "replace") if isinstance(m, list) else ""
+        src = str(d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "")
+        r = {"t": int(d.get("__REALTIME_TIMESTAMP", 0)) // 1000000, "src": src, "unit": str(d.get("UNIT") or d.get("_SYSTEMD_UNIT") or "").replace(".service", ""), "level": int(d.get("PRIORITY", 6)), "text": m[:4000]}
+        if fits(r, f"{src} {m}"):
+            rows.append(r)
+            if len(rows) >= limit:
+                break
+    return {"rows": rows, **({"cut": True} if tree and len(rows) < limit and len(lines) >= n else {})}
+
+
+@functools.lru_cache(maxsize=4096)
+def clock_of(s: str) -> int:
+    return int(time.mktime(time.strptime(s, "%Y/%m/%d %H:%M:%S")))
 
 
 def op_geo_lookup(a):
@@ -1749,6 +1820,11 @@ def op_mikrotik(a):
     return {**ROUTER.show(a), "ips": [x for x in dict.fromkeys(own_ips["l"]) if not ipaddress.ip_address(x).is_loopback and not ipaddress.ip_address(x).is_link_local][:4]}
 
 
+def op_mikrotik_suggest(a):
+    need(a.get("field") in mikrotik.FIELDS, "unknown field")
+    return {"values": ROUTER.values(str(a["field"]), str(a.get("part") or "")[:200], str(a.get("q") or "")[:query.MAX])}
+
+
 def op_mikrotik_set(a):
     old = mikrotik.settings(config().get("mikrotik"))
     new = asked(mikrotik.check, a, old)
@@ -1816,28 +1892,34 @@ def backup_kind(p: str) -> str:
         return "" if p.startswith(model.ETC + "/modules/") or re.search(r"\.so(\.|$)", p) else "nginx"
     if p in (STATS, CONFIG) or re.fullmatch(re.escape(HIST) + r"/[\d-]{10,40}\.json", p):
         return "app"
-    if p == JOURNAL or LOGS.fullmatch(p):
+    if p in (JOURNAL, SENT, CHECKS) or LOGS.fullmatch(p):
         return "log"
     return "system" if any(x.fullmatch(p) for x in SYSTEM) else ""
 
 
 # logs go only into exported packages, never back
-LOGS = re.compile(r"/var/log/(nginx/.+|(messages|secure|cron|firewalld|dnf(\.\w+)?\.log|hawkey\.log|audit/audit\.log|sslproxyadmin[\w-]*\.log)([-.][\w.-]+)?)")
-JOURNAL = STATE + "/journal.txt"
+LOGS = re.compile(r"/var/log/(?!journal/|lastlog$)[^\0]+")                    # the journal is stored as text
+JOURNAL, SENT, CHECKS = STATE + "/journal.txt", STATE + "/mikrotik.json", STATE + "/monitors.json"
+# An exported package also holds the rest of /etc as information for people. Passwords of the system, private keys and large generated files stay out.
+ETC_OUT = re.compile(r"/etc/(g?shadow-?|ld\.so\.cache|selinux/[^/]+/(policy|active|contexts)/.*|pki/ca-trust/extracted/.*|udev/hwdb\.bin|security/opasswd|ssh/ssh_host_[^/]*key|.*\.(key|p12|pfx|keytab|jks|so(\..*)?))")
+ETC_MAX = 2 << 20
+
+
+def etc_kind(p: str) -> str:
+    """system for a file of /etc that only an exported package holds."""
+    if not p.startswith("/etc/") or os.path.normpath(p) != p or "\0" in p or ETC_OUT.fullmatch(p) or p.startswith(model.ETC + "/") or any(p.startswith(x) for x in CERTS):
+        return ""
+    return "system"
 
 
 def log_files(days: int) -> set:
-    """Logs of nginx, the WAF and the system. With `days` only files written since then."""
-    out = set()
-    for top in ("/var/log", "/var/log/audit"):
-        with contextlib.suppress(OSError):
-            out |= {os.path.join(top, n) for n in os.listdir(top)}
-    for d, _, names in os.walk("/var/log/nginx"):
-        out |= {os.path.join(d, n) for n in names}
+    """Every log of the server with the rotated ones, the journal as text, the addresses sent to the router and the changes of checks. With `days` only files written since then."""
+    out = {os.path.join(d, n) for d, _, names in os.walk("/var/log") for n in names}
     out = {p for p in out if LOGS.fullmatch(p) and os.path.isfile(p) and not os.path.islink(p) and (not days or time.time() - os.path.getmtime(p) < days * 86400)}
     with os.fdopen(os.open(JOURNAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f, contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(["journalctl", "--no-pager", "-o", "short-iso", "-n", "300000", "--since", f"-{days or 90}d"], stdout=f, stderr=subprocess.DEVNULL, timeout=240, check=False)
-    return out | {JOURNAL}
+    write(SENT, json.dumps({"addresses": ROUTER.q("SELECT * FROM ban ORDER BY at")} if ROUTER else {}, ensure_ascii=False, indent=1), 0o600)
+    return out | {JOURNAL, SENT, *([CHECKS] if os.path.isfile(CHECKS) else [])}
 
 
 def is_program(p: str) -> bool:
@@ -1867,11 +1949,20 @@ def op_backup_files(a):
         paths.add(STATS)
     if "logs" in a:
         paths |= log_files(int(a["logs"]))
+    wide = {os.path.join(d, n) for d, _, names in os.walk("/etc") for n in names} - paths if a.get("all") else set()
+    paths |= wide
     out, skipped, links = [], [], []
     for p in sorted(paths):
         kind = backup_kind(p)
         if kind == "log" and "logs" not in a:
             continue
+        if p in wide and kind != "nginx":
+            kind = etc_kind(p)
+            if not kind or os.path.realpath(p) != p or not os.path.isfile(p) or os.path.getsize(p) > ETC_MAX:
+                continue
+            with open(p, "rb") as f:
+                if b"PRIVATE KEY-----" in f.read():
+                    continue
         try:
             if kind in ("nginx", "certs") and os.path.islink(p):     # the target is stored under its own name, or listed as missing
                 links.append([p, os.readlink(p)])
@@ -1901,7 +1992,8 @@ def system_info() -> str:
     out = []
     for title, cmd in (("System", ["cat", "/etc/os-release"]), ("Kernel", ["uname", "-a"]), ("Addresses", ["ip", "address"]), ("Routes", ["ip", "route"]), ("Routes IPv6", ["ip", "-6", "route"]), ("Disks", ["lsblk", "-f"]),
                        ("Mounted", ["findmnt", "--real"]), ("nginx", ["nginx", "-V"]), ("SELinux booleans", ["semanage", "boolean", "-l", "-C"]), ("SELinux ports", ["semanage", "port", "-l", "-C"]),
-                       ("Enabled services", ["systemctl", "list-unit-files", "--state=enabled", "--no-pager", "--no-legend"]), ("Packages", ["rpm", "-qa"])):
+                       ("Enabled services", ["systemctl", "list-unit-files", "--state=enabled", "--no-pager", "--no-legend"]), ("Packages", ["rpm", "-qa"]), ("Running services", ["systemctl", "list-units", "--type=service", "--no-pager", "--no-legend"]), ("Listening", ["ss", "-lntup"]), ("Last logins", ["last", "-n", "200"]), ("Failed logins", ["lastb", "-n", "200"]),
+                       ("Settings of the kernel", ["sysctl", "-a"])):
         code, text = run(*cmd)
         if code:
             continue
@@ -1914,6 +2006,10 @@ def system_info() -> str:
 def op_backup_read(a):
     p = str(a["path"])
     kind = backup_kind(p)
+    if not kind and etc_kind(p):
+        with open(p, "rb") as f:
+            need(b"PRIVATE KEY-----" not in f.read(ETC_MAX + 1), "this file does not belong to a backup")
+        kind = "log"                                             # the same strict check of links
     need(kind and os.path.realpath(p) == p if kind == "log" else kind and not (kind in ("nginx", "certs") and os.path.islink(p)), "this file does not belong to a backup")
     with open(COPY if p == STATS else p, "rb") as f:
         f.seek(int(a.get("pos", 0)))
