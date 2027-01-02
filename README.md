@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.24.1.tar.gz
-tar xzf sslproxyadmin-1.24.1.tar.gz
-bash sslproxyadmin-1.24.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.25.0.tar.gz
+tar xzf sslproxyadmin-1.25.0.tar.gz
+bash sslproxyadmin-1.25.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -215,6 +215,8 @@ Every search field suggests. Open the suggestions with the funnel in the field o
 Next to addresses are their names from DNS (PTR). They are looked up in the background by the name servers of this server and remembered for a week, so a page never waits for them.
 
 ## Time
+
+**Settings, Appearance** sets how the picture of requests moves in Overview, at ports, load balancing and blocked addresses: stream, particles (the default), metro, optical fibres, conveyor or pulse. It is the same for everybody. A server or a site that does not answer is red in all of them. Nothing moves for those who turned animations off in their system.
 
 **Settings, Time** sets how times are shown to everybody: 24 or 12 hours and the time zone, by default 24 hours and Europe/Prague. Summer and winter time change by themselves. Schedules run by the clock of the server.
 

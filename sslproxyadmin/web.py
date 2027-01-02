@@ -190,8 +190,16 @@ def clock() -> dict:
     return {"zone": setting("clock.zone") or "Europe/Prague", "h12": setting("clock.h12") == "1"}
 
 
+FLOWS = ("particles", "stream", "metro", "fibres", "conveyor", "pulse")      # looks of the moving picture of requests, the first is the default
+
+
+def flow_look() -> str:
+    v = setting("look.flow")
+    return v if v in FLOWS else FLOWS[0]
+
+
 def public(u):
-    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "clock": clock(), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else "", "backup": u["role"] == "admin" and remote.trouble()}
+    return {"name": u["name"], "role": u["role"], "prefs": json.loads(u["prefs"]), "clock": clock(), "flow": flow_look(), "two": bool(u.get("two", u.get("totp"))), "version": __version__, "update": new_version() if u["role"] == "admin" else "", "backup": u["role"] == "admin" and remote.trouble()}
 
 
 @route("POST", "/logout")
@@ -1184,6 +1192,16 @@ def app_update_set(r, d):
         setting("update.auto", "1" if d["auto"] else "0")
     r.audit("update.settings")
     return {"ok": True}
+
+
+@route("POST", "/app/look", "admin")
+def app_look(r, d):
+    """The look of the moving picture of requests, the same for everybody."""
+    if d.get("flow") not in FLOWS:
+        raise ApiError("unknown look")
+    setting("look.flow", d["flow"])
+    r.audit("look", d["flow"])
+    return {"ok": True, "flow": flow_look()}
 
 
 @route("POST", "/app/clock", "admin")

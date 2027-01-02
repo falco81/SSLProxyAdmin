@@ -6,6 +6,7 @@ gets `down` there and comes back when it works again. A group never loses its la
 from __future__ import annotations
 
 import collections
+import contextlib
 import http.client
 import json
 import re
@@ -227,6 +228,23 @@ def check(addr: str, m: dict) -> dict:
     return {**(good[0] if ok else next(r for r in rs if not r["ok"])), "ms": max(r["ms"] for r in rs), "checks": rs}
 
 
+def refused(where: tuple, m: dict, name: str) -> dict | None:
+    """Why a server closed an encrypted connection. Its message can be lost when our question crosses it, so now nothing is asked."""
+    end = time.monotonic() + min(2, m["timeout"])
+    with contextlib.suppress(Bad, ModelError, OSError):
+        with socket.create_connection(where[:2], _left(end)) as s:
+            if m.get("pp"):
+                s.sendall(b"PROXY UNKNOWN\r\n")
+            try:
+                with secure(s, {**m, "days": 0}, name, end) as c:
+                    c.settimeout(_left(end))
+                    c.recv(1)
+            except ssl.SSLError as e:
+                if backtest.ALERT.search(str(e)):
+                    return {"why": "need_cert", "got": str(e.reason or "").replace("_", " ").lower()[:80]}
+    return None
+
+
 def one(addr: str, m: dict) -> dict:
     """{ok, ms} and why it failed, code of the answer or the first words of a service."""
     t, end = time.monotonic(), time.monotonic() + m["timeout"]
@@ -280,6 +298,8 @@ def one(addr: str, m: dict) -> dict:
         out = {"ok": False, "why": "need_cert" if backtest.ALERT.search(str(e)) else "tls", "got": str(e.reason or "").replace("_", " ").lower()[:80]}
     except OSError as e:
         out = {"ok": False, "why": "timeout" if isinstance(e, socket.timeout) else "closed" if isinstance(e, (ConnectionResetError, BrokenPipeError)) else backtest._why(e)}
+        if out["why"] == "closed" and (m["type"] == "https" or m.get("tls")):
+            out.update(refused(where, m, m.get("host") or host) or {})
     return {**out, "ms": int((time.monotonic() - t) * 1000)}
 
 

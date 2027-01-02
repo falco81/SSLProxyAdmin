@@ -1,4 +1,5 @@
 // Address list of a MikroTik router: where it goes, what is sent there, what never is, and the addresses themselves.
+import { Wire } from "../flow.js";
 import { Find, FIELDS, fromLog, useText, get, put as setField } from "../filter.js";
 import { html, A, Ptr, useState, useMemo, useEffect, Ico, Btn, Note, Empty, Panel, Field, In, Num, Sel, Switch, Seg, List, Pager, usePages, Layer, State, useApi, useBusy, confirm, toast, copy, Ip, logTab } from "../ui.js";
 import { t, te, tn, nf, dt, ago } from "../i18n.js";
@@ -39,7 +40,7 @@ function Router({ q, setup, add, setAdd }) {
   const V = { "": Addresses, what: What, log: News, router: RouterForm }[view], P = { add, setAdd, d, f, up, put, q, pg, s, store, b, run };
   if (!setup && !d.settings.host) return html`<section class="panel hello"><span class="wi"><${Ico} n="router"/></span><h2>${t("Stop attackers on the router")}</h2><p class="dim">${t("The application fills its own address list on a MikroTik router. The router then drops attackers before they reach this server.")}</p><div><${A} kind="primary" icon="plug-zap" href=${HERE}>${t("Connect a router")}</${A}></div></section>`;
   return html`${setup ? html`<div class="mkbar"><p class="dim grow">${t("Addresses, reasons for sending and exceptions are in Blocked addresses.")}</p><${A} icon="ban" href="/blocked?tab=mikrotik">${t("Addresses on the router")}</${A}></div>` : html`<div class="mkbar"><${Seg} label=${t("Part of the settings")} v=${view} set=${v => go("/blocked" + qs({ tab: "mikrotik", view: v }), true)} opts=${VIEWS()}/><span class="grow"></span><${A} kind="quiet" icon="settings" href=${HERE}>${t("Connection")}</${A}><${Seg} label=${t("Sending")} v=${d.settings.mode} set=${m => m !== d.settings.mode && mode(m)()} disabled=${!!b} opts=${[["off", t("Off")], ["watch", t("Only record")], ["on", t("Send")]]}/></div>`}
-  <${Wire} d=${d} setup=${setup}/><${V} ...${P}/>
+  <${Way} d=${d} setup=${setup}/><${V} ...${P}/>
   ${dirty && (view || setup) && html`<div class="savebar row"><${Btn} kind="primary" icon="save" busy=${b === "s"} onClick=${run("s", () => store({}))}>${t("Save")}</${Btn}><${Btn} onClick=${() => sf(saved)}>${t("Discard")}</${Btn}><span class="dim">${t("Changes are not saved yet.")}</span></div>`}`;
 }
 
@@ -47,12 +48,12 @@ function Router({ q, setup, add, setAdd }) {
 const News = ({ d }) => html`<${Panel} title=${t("Log")}>${d.news.length ? html`<ul class="mknews">${d.news.map(x => html`<li key=${x.t + x.what}><span class="num dim">${dt(x.t)}</span><span class=${x.what === "error" ? "bad" : ""}>${{ connected: () => t("Connected to {n}", { n: x.n || d.settings.host }), synced: () => t("Synchronized: {a} added, {b} removed", { a: nf(x.plus), b: nf(x.minus) }), added: () => t("Added: {n}", { n: (x.nets || []).map(bare).join(", ") + (x.n > 20 ? " …" : "") }), cleared: () => t("Cleared, removed: {n}", { n: nf(x.n) }), changed: () => t("The connection has new settings"), error: () => te(x.text) }[x.what]?.()}</span></li>`)}</ul>` : html`<p class="dim">${t("Nothing yet.")}</p>`}</${Panel}>`;
 
 /** The way of an address: this server, the router, the list, the rule. */
-function Wire({ d, setup }) {
+function Way({ d, setup }) {
   const st = d.state, on = st.state === "on", L = Object.values(d.lists), mode = d.settings.mode, bad = st.state === "error", open = Object.entries(d.lists).filter(([, x]) => !x.blocks).map(([v]) => "IPv" + v);
   return html`<section class=${"panel wire " + (on ? "live" : bad ? "broken" : "idle")}><div class="wn"><span class="wi"><${Ico} n="shield-check"/></span><div><b class="num">${nf(d.all)}</b><span>${mode === "on" ? t("chosen addresses") : t("addresses would be sent")}</span></div></div>
-  <div class="wl" role="img" aria-label=${on ? t("connected") : t("not connected")}><i></i></div>
+  <${Wire} on=${on || (bad ? false : null)} label=${on ? t("connected") : t("not connected")}/>
   <div class="wn"><span class="wi"><${Ico} n="router"/></span><div><b>${st.name || d.settings.host || t("No router")}</b><${Ptr} ip=${d.settings.host}/><span>${on ? html`<span class="good">${t("connected")}</span>, RouterOS ${(st.version || "").split(" ")[0]}` : st.state === "connecting" ? t("connecting") : bad ? html`<span class="bad">${t("not connected")}</span>` : mode === "watch" ? t("nothing is sent, only recorded") : t("sending is off")}</span></div></div>
-  <div class="wl"><i></i></div>
+  <${Wire} on=${on || (bad ? false : null)}/>
   <div class="wn"><span class="wi"><${Ico} n="list"/></span><div><b class="cut">${[...new Set([d.settings.list4, d.settings.list6].filter(Boolean))].join(", ")}</b><span>${on ? html`IPv4 <b class="num">${nf(d.lists[4]?.own || 0)}</b>, IPv6 <b class="num">${nf(d.lists[6]?.own || 0)}</b>` : t("address list")}</span>${on && (open.length && !setup ? html`<a class="tag warn" href=${HERE} title=${t("How to make the rule")}>${t("no rule blocks it yet: {v}", { v: open.join(", ") })}</a>` : html`<span class=${"tag " + (open.length ? "warn" : "good")}>${open.length ? t("no rule blocks it yet: {v}", { v: open.join(", ") }) : t("blocked by a rule")}</span>`)}</div></div></section>
   ${bad && html`<${Note} kind="bad"><p>${te(st.error)}</p>${d.next > d.now && html`<p class="small">${t("Next attempt {a}.", { a: ago(d.next) })}</p>`}</${Note}>`}`;
 }

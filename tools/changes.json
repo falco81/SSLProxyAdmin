@@ -1,4 +1,20 @@
 {
+  "1.25.0": {
+    "en": [
+      "The picture of requests is animated anew and has six looks: stream, particles (the default), metro, optical fibres, conveyor and pulse. Choose one in Settings, Appearance; each shows itself there, also with a server that is down. It is used in Overview, at TCP/UDP ports, load balancing, in wizards and at blocked addresses.",
+      "What does not work is seen at once: the way to a server that does not answer stops in front of it and is red. Its share goes to the other servers or to the backups, also in the picture.",
+      "Overview shows sites whose servers do not answer in red, and in yellow when only some servers of the group work. Such a site is shown even when nobody visits it.",
+      "Long names of sites and long IPv6 addresses of servers are no longer cut in the picture.",
+      "A check of a server that wants another client certificate says so every time; sometimes it only said that the server closed the connection."
+    ],
+    "cs": [
+      "Obrázek požadavků má nové animace a šest vzhledů: proud, částice (výchozí), metro, optická vlákna, dopravník a tep. Vybereš je v Nastavení, Vzhled, kde se každý rovnou ukáže, i s nefunkčním serverem. Platí v přehledu, u portů TCP/UDP, rozložení zátěže, v průvodcích a u blokovaných adres.",
+      "Co nefunguje, je hned vidět: cesta k serveru, který neodpovídá, se před ním zastaví a je červená. Jeho podíl převezmou ostatní servery nebo zálohy, i na obrázku.",
+      "Přehled ukazuje červeně weby, jejichž servery neodpovídají, a žlutě ty, kde funguje jen část serverů skupiny. Takový web je vidět, i když na něj nikdo nechodí.",
+      "Dlouhé názvy webů a dlouhé adresy IPv6 serverů se už v obrázku nezkracují.",
+      "Kontrola serveru, který chce jiný klientský certifikát, to teď řekne pokaždé. Někdy hlásila jen to, že server zavřel spojení."
+    ]
+  },
   "1.24.1": {
     "en": [
       "Overview: a long IPv6 address in the latest attacks no longer lies over the address of the page. The same was corrected in signed-in devices, and all pages were checked at four widths of the window.",

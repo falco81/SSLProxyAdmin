@@ -227,7 +227,7 @@ def test_tls():
         for ver in (v2, v3):
             a = server(ver, ask=True)
             assert look(a, "client")["ok"]
-            assert look(a)["why"] in (("need_cert", "tls") if ver == v2 else ("need_cert", "closed")) and look(a, "stranger")["why"] == "need_cert", (ver, look(a), look(a, "stranger"))
+            assert look(a)["why"] in (("need_cert", "tls") if ver == v2 else ("need_cert",)) and look(a, "stranger")["why"] == "need_cert", (ver, look(a), look(a, "stranger"))
         assert look(old, "nobody")["why"] == "own_cert"
         was, monitor.expiry = monitor.expiry, lambda der: time.time() + 9 * 86400 - 60
         try:

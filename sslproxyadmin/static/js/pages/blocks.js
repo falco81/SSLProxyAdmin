@@ -3,6 +3,7 @@ import { Find, When, when, useText, older, fromList, fromLog, FIELDS } from "../
 import { matcher } from "../query.js";
 import { html, useState, useEffect, useMemo, Ico, Btn, Panel, Field, Num, Seg, Sel, Empty, State, useApi, toast, useBusy, List, Mark, Pager, usePages, Switch, Ip, logTab } from "../ui.js";
 import { t, te, nf, dt, ago } from "../i18n.js";
+import { Wire } from "../flow.js";
 import { api, can, go, qs, S } from "../state.js";
 import { Columns, Figure } from "./logs.js";
 import { AF, AllowBtn, Unblock } from "./geoip.js";
@@ -23,8 +24,8 @@ export function OnProxy({ q, s }) {
 /** The way of a blocked address: the list, this server, the sites. */
 function Way({ d }) {
   const n = d.blocked.length, auto = d.blocked.filter(x => x.by === "auto").length, on = RULES().filter(r => d.ban[r[0]]).length, run = S.over?.nginx !== "inactive" && S.over?.nginx !== "failed";
-  return html`<section class=${"panel wire " + (run ? "live" : "broken")}><div class="wn"><span class="wi"><${Ico} n="ban"/></span><div><b class="num">${nf(n)}</b><span>${t("blocked addresses")}</span></div></div><div class="wl" aria-hidden="true"><i></i></div>
-  <div class="wn"><span class="wi"><${Ico} n="shield-check"/></span><div><b>${S.over?.host || t("This proxy")}</b><span>${d.ban.on ? html`<span class="good">${t("blocks by itself")}</span>, ${t("reasons: {n}", { n: nf(on) })}` : t("only what people block")}</span></div></div><div class="wl" aria-hidden="true"><i></i></div>
+  return html`<section class=${"panel wire " + (run ? "live" : "broken")}><div class="wn"><span class="wi"><${Ico} n="ban"/></span><div><b class="num">${nf(n)}</b><span>${t("blocked addresses")}</span></div></div><${Wire} on=${run}/>
+  <div class="wn"><span class="wi"><${Ico} n="shield-check"/></span><div><b>${S.over?.host || t("This proxy")}</b><span>${d.ban.on ? html`<span class="good">${t("blocks by itself")}</span>, ${t("reasons: {n}", { n: nf(on) })}` : t("only what people block")}</span></div></div><${Wire} on=${run}/>
   <div class="wn"><span class="wi"><${Ico} n="list"/></span><div><b>${t("All websites and ports")}</b><span>${t("automatically")} <b class="num">${nf(auto)}</b>, ${t("by people")} <b class="num">${nf(n - auto)}</b></span><span class="tag good">${t("refused without an answer")}</span></div></div></section>`;
 }
 function Addresses({ s, d }) {
