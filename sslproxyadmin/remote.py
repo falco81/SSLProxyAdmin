@@ -222,7 +222,7 @@ HIDE = re.compile(r"(?im)^(\s*[\w.-]*(?:password|passwd|psk|secret|token|license
 
 def without_secrets(path: str, kind: str, data: bytes) -> bytes | None:
     """The content for a package that somebody else will see; None when the file has to stay here."""
-    if kind == "certs" and not path.endswith((".pem", ".crt", ".cer")) or PRIVATE.search(data) or re.search(r"htpasswd|\.(key|p12|pfx)$|^/etc/(acme-agent/|GeoIP\.conf)", path):
+    if kind == "certs" and not path.endswith((".pem", ".crt", ".cer", ".crl")) or PRIVATE.search(data) or re.search(r"htpasswd|\.(key|p12|pfx)$|^/etc/(acme-agent/|GeoIP\.conf)", path):
         return None
     if path == agent.CONFIG:
         c = json.loads(data)

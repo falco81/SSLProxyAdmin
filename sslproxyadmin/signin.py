@@ -32,6 +32,8 @@ COOKIE, FLOW = "__Host-spa_login", "__Host-spa_flow"
 FLOW_TIME, KEEP_DAYS, PAUSE = 600, 180, .9
 WELL_KNOWN = "/.well-known/acme-challenge/"
 
+LANG, LANGS = "__Host-spa_lang", {"en": "English", "cs": "Čeština"}      # what a visitor can choose on the page
+
 T = {
     "en": {"title": "Sign in", "site": "This website is only for people with an account.", "user": "User name", "password": "Password", "code": "One-time code", "go": "Sign in", "next": "Continue", "again": "Start again", "passed": "The code is right", "account": "Account for the password", "s_code": "Code", "s_password": "Password",
            "bad_password": "The name or the password is wrong.", "bad_code": "The name or the code is wrong.", "groups": "Your account may not open this website.", "disabled": "This account may not be used. Ask your administrator.", "pw_expired": "Your password has expired. Change it and sign in again.",
@@ -59,6 +61,7 @@ label{display:block;font-weight:600;font-size:.94rem;margin:0 0 1.1rem}input{dis
 [hidden]{display:none!important}input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--p);outline-offset:2px}small{display:block;font-weight:400;color:var(--d);margin-top:.35rem}
 button,.btn{display:block;width:100%;text-align:center;text-decoration:none;font:inherit;font-weight:650;font-size:1.05rem;border:0;border-radius:12px;padding:.8rem;background:var(--p);color:var(--pi);cursor:pointer}button:active{transform:translateY(1px)}
 .q{background:none;color:var(--d);font-weight:500;font-size:.95rem;padding:.7rem;margin-top:.5rem;text-decoration:underline;text-underline-offset:3px}.e{background:var(--bb);color:var(--b);border-radius:12px;padding:.7rem .9rem;margin:0 0 1.2rem;font-weight:550}.n{color:var(--d);margin:1.2rem 0 0;font-size:.92rem}
+.lg{display:flex;justify-content:flex-end;gap:.15rem;margin:-.9rem -.6rem .5rem;font-size:.88rem}.lg a{color:var(--d);text-decoration:none;padding:.35rem .6rem;border-radius:8px}.lg a:hover{color:var(--i);text-decoration:underline}.lg [aria-current]{color:var(--i);font-weight:650;background:var(--g)}
 .who{display:flex;align-items:center;gap:.7rem;background:var(--g);border-radius:12px;padding:.65rem .8rem;margin:0 0 1.1rem;overflow-wrap:anywhere}.who i{flex:none;width:2.1rem;height:2.1rem;border-radius:50%;background:var(--p);color:var(--pi);display:grid;place-items:center;font-style:normal;font-weight:700}.who small{margin:0}.who b{display:block;font-weight:650;line-height:1.3}
 @media(prefers-reduced-motion:reduce){.bg path{animation:none}}"""
 WAYS = '<svg class="bg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' + "".join(f'<path d="M-20 {y} C 300 {y}, 380 400, 600 400 S 900 {800 - y}, 1220 {800 - y}"/>' for y in (60, 150, 250, 340, 460, 560, 660, 750)) + "</svg>"
@@ -322,7 +325,7 @@ def finish(v: dict, p: dict, o: dict, how: str, fp: str = "") -> str:
         me = v["owner"]
         if not me:
             raise No("cert", "cert", 403)
-        if me["dn"].lower() != o["dn"].lower():
+        if me["dn"].lower() != (v["by"] if v.get("by") else o)["dn"].lower():     # with another account for the password it belongs to the one of the code
             raise No("cert_other", "cert_other", 403)
         fp = v["fp"]
     now, c = int(time.time()), secrets.token_urlsafe(32)
@@ -376,6 +379,11 @@ def code_name(x: dict, o: dict | None, typed: str) -> str:
     return o["upn"] if x["send"] == "upn" else o["sam"] + ("@" + x["suffix"] if x["send"] == "suffix" else "")
 
 
+def given(v: dict, p: dict, st: dict) -> dict | None:
+    """Who the visitor is without typing it: from the step before, or from the certificate unless the site lets people type it."""
+    return st.get("who") or (v["owner"] if p["cert"] in ("same", "password") and not p["typed"] else None)
+
+
 def may_switch(p: dict, st: dict) -> bool:
     """Another account for the password than the one for the code."""
     return p["switch"] and p["steps"] == "otp_dir" and st.get("step") == "password"
@@ -389,10 +397,11 @@ def by_code(v: dict) -> str:
 def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
     """One step. Returns ("in", cookie) or ("step", flow); everything else is an exception."""
     st, typed = flow(v, p), f.get("user", "").strip()
+    mine = v["owner"] if p["cert"] in ("same", "password") else None
     if f.get("step") in ("password", "challenge") and st.get("step") != f["step"]:
         if p["steps"] != "dir" or f["step"] == "challenge":
             raise No("late", "late")
-    o = st.get("who") or (v["owner"] if v["owner"] and p["cert"] == "password" else None)
+    o = given(v, p, st)
     if o:
         typed = o.get("typed") or o["sam"] or o["upn"]           # the name is given by the step before, never by the form
         other = f.get("user", "").strip()
@@ -418,6 +427,8 @@ def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
             if step == "password":
                 me = password(v, p, found, f.get("password", ""))
                 return "in", finish(v, p, me, "code+password" if p["steps"] == "otp_dir" else "password")
+            if mine and found and mine["dn"].lower() != found["dn"].lower():
+                raise No("cert_other", "cert_other", 403)        # a typed name has to be the one of the certificate
             x = conf["otps"][p["otp"]]
             code = re.sub(r"\s", "", f.get("code", ""))
             if not code:
@@ -466,7 +477,13 @@ def target(s: str) -> str:
 def page(v: dict, p: dict | None, body: str, title: str = "") -> str:
     t = v["t"]
     head = html.escape((p or {}).get("title") or title or t["title"])
-    return f"""<!doctype html><html lang="{v['lang']}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="same-origin"><title>{head}</title><style>{STYLE}</style></head><body>{WAYS}<main><h1>{head}</h1><p class="host"><b>{html.escape(v['host'])}</b></p>{body}{f'<p class="n">{html.escape(p["note"])}</p>' if p and p["note"] else ''}</main></body></html>"""
+    return f"""<!doctype html><html lang="{v['lang']}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="same-origin"><title>{head}</title><style>{STYLE}</style></head><body>{WAYS}<main>{langs(v)}<h1>{head}</h1><p class="host"><b>{html.escape(v['host'])}</b></p>{body}{f'<p class="n">{html.escape(p["note"])}</p>' if p and p["note"] else ''}</main></body></html>"""
+
+
+def langs(v: dict) -> str:
+    """The choice of a language. It goes to the same step, what was done so far is remembered."""
+    to = quote(v.get("to", "/"), safe="/")
+    return '<nav class="lg" aria-label="Language">' + "".join(f'<a lang="{k}" hreflang="{k}" href="{login.AT}/?to={html.escape(to)}&amp;lang={k}"{" aria-current=true" if k == v["lang"] else ""}>{n}</a>' for k, n in LANGS.items()) + "</nav>"
 
 
 def card(label: str, name: str, user: str) -> str:
@@ -478,7 +495,7 @@ def card(label: str, name: str, user: str) -> str:
 
 def form(v: dict, p: dict, st: dict, to: str, error: str = "", typed: str = "") -> str:
     t, e = v["t"], html.escape
-    o = st.get("who") or (v["owner"] if v["owner"] and p["cert"] == "password" else None)
+    o = given(v, p, st)
     step = st.get("step") or ("password" if p["steps"] == "dir" else "code")
     b = ""
     if p["steps"] == "otp_dir" and not (v["owner"] and p["cert"] == "password"):
@@ -488,7 +505,7 @@ def form(v: dict, p: dict, st: dict, to: str, error: str = "", typed: str = "") 
     b += f'<form method="post" action="{login.AT}/" autocomplete="on"><input type="hidden" name="csrf" value="{csrf(v)}"><input type="hidden" name="to" value="{e(to)}"><input type="hidden" name="step" value="{step}">'
     if o:
         n = o.get("typed") or o["sam"] or o["upn"]
-        sure = step == "password" or o is v["owner"]             # the name from the directory only after the first step has passed
+        sure = step == "password" or v["owner"] and v["owner"]["dn"] == o["dn"]            # the name from the directory only after the first step has passed
         b += card(t["passed"] if may_switch(p, st) else t["user"], o["name"] if sure else "", n)
         if may_switch(p, st):
             b += f'<label>{t["account"]}<input name="user" value="{e(typed or n)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required></label>'
@@ -534,12 +551,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def visitor(self) -> dict:
         g = lambda k: self.headers.get(k) or ""
-        lang = next((x for x in re.findall(r"[a-z]{2}", re.sub(r"-[a-z]+", "", g("Accept-Language")[:200].lower())) if x in T), "en")
+        p, q = policy(g("X-Login-Site")), parse_qs(urlsplit(self.path).query).get("lang", [""])[0]
+        lang = (p or {}).get("lang", "en")
+        if lang == "auto":
+            lang = next((x for x in re.findall(r"[a-z]{2}", re.sub(r"-[a-z]+", "", g("Accept-Language")[:200].lower())) if x in T), "en")
         jar: dict = {}
         for c in g("Cookie").split(";"):
             k, _, x = c.strip().partition("=")
+            if k == LANG and x in LANGS:
+                lang = x
             if k in (COOKIE, FLOW) and re.fullmatch(r"[\w-]{43}", x):
                 jar.setdefault(k, []).append(x)
+        lang = q if q in LANGS else lang
         return {"site": g("X-Login-Site"), "ip": g("X-Real-IP"), "uri": g("X-Login-Uri"), "host": g("Host").split(":")[0], "ua": g("User-Agent"), "lang": lang, "t": T[lang], "cookies": {k: x[:4] for k, x in jar.items()}, "owner": None,
                 "cert_ok": g("X-Login-Cert-Ok") == "SUCCESS:1", "fp": g("X-Login-Fp"), "cert": unquote(g("X-Login-Cert"))[:20000], "flow": (jar.get(FLOW) or [""])[0]}
 
@@ -608,7 +631,11 @@ class Handler(BaseHTTPRequestHandler):
         if not v["flow"]:
             v["flow"] = secrets.token_urlsafe(32)
             new = [("Set-Cookie", f"{FLOW}={v['flow']}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600")]
+        q = parse_qs(u.query)
+        if self.command != "POST" and q.get("lang", [""])[0] in LANGS:
+            new = [*new, ("Set-Cookie", f"{LANG}={v['lang']}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000")]
         more = [("Content-Security-Policy", CSP), ("X-Robots-Tag", "noindex"), *new]
+        v["to"] = target((q.get("to") or ["/"])[0])
         show = lambda code, b: self.out(code, b, more)
         if not p or p["dir"] and p["dir"] not in conf["dirs"] or p["otp"] and p["otp"] not in conf["otps"]:
             return show(503, page(v, None, f'<p class="e" role="alert">{t["setup"]}</p>'))
@@ -616,7 +643,7 @@ class Handler(BaseHTTPRequestHandler):
             return show(404, page(v, p, f'<a class="btn" href="/">{t["back"]}</a>'))
         link = lambda to, x="back": f'<a class="btn" href="{html.escape(to)}">{t[x]}</a>'
         if self.command != "POST":
-            to = target((parse_qs(u.query).get("to") or ["/"])[0])
+            to = v["to"]
             s = current(v, p)
             if s:
                 return show(200, page(v, p, f'{card(t["as"], s["name"], s["user"])}{link(to)}<form method="post" action="{login.AT}/out"><input type="hidden" name="csrf" value="{csrf(v)}"><button class="q">{t["out"]}</button></form>', t["in"]))
@@ -645,9 +672,11 @@ class Handler(BaseHTTPRequestHandler):
             f = {k: x[0] for k, x in parse_qs(self.raw[:16384].decode("utf-8", "replace"), keep_blank_values=True, max_num_fields=12).items()}
         except ValueError:
             f = {}
+        fresh = not v["cookies"].get(FLOW)
         to, org = target(f.get("to", "/")), self.headers.get("Origin") or ""
         foreign = self.headers.get("Sec-Fetch-Site") not in (None, "same-origin") or org not in ("", "null") and urlsplit(org).netloc.lower() != (self.headers.get("Host") or "").lower()
-        if new or foreign or not hmac.compare_digest(f.get("csrf", "").encode(), csrf(v).encode()):
+        v["to"] = to
+        if fresh or foreign or not hmac.compare_digest(f.get("csrf", "").encode(), csrf(v).encode()):
             return show(403, form(v, p, {}, to, t["late"]) if p["cert"] != "same" else page(v, p, f'<p class="e" role="alert">{t["late"]}</p>{link(to)}'))
         if sub == "/out":
             for c in v["cookies"].get(COOKIE, []):

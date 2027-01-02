@@ -11,7 +11,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import clientcert, delivery, login
+from . import clientcert, delivery, login, revoked
 from .ngx import ModelError, Node, NgxError, dump, need, parse, quote
 
 ETC = "/etc/nginx"
@@ -559,6 +559,7 @@ def ca_snippet(files: dict, ca: str) -> str:
     need(CA_FILE.fullmatch(ca), "choose an authority from the list")
     t = files.get(SNIP + "/mtls.conf", "")
     need(len(CA_LINE.findall(t)) == 1, "snippets/mtls.conf was changed by hand in a way this application does not know")
+    t = revoked.OURS.sub("", t)
     t = re.sub(r"(?m)^(\s*ssl_verify_depth\s+)1;", r"\g<1>2;", CA_LINE.sub(lambda m: f"{m[1]}{ca};", t))
     return "# Written by SSLProxyAdmin from mtls.conf, with another authority\n" + re.sub(r"\A(?:#[^\n]*\n)+", "", t)
 

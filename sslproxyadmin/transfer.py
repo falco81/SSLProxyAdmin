@@ -155,7 +155,7 @@ def needs(chosen: set, ed: dict, here: dict, paths: set) -> set:
         add = set()
         for p in chosen | more:
             t = ed.get(p, "")
-            for m in re.findall(r"(?:include|Include|modsecurity_rules_file|ssl_certificate|ssl_certificate_key|ssl_client_certificate|ssl_dhparam)\s+([^\s;]+)", t):
+            for m in re.findall(r"(?:include|Include|modsecurity_rules_file|ssl_certificate|ssl_certificate_key|ssl_client_certificate|ssl_crl|ssl_dhparam)\s+([^\s;]+)", t):
                 add.add(m if m.startswith("/") else f"{model.ETC}/{m}")
             for m in re.findall(r"proxy_pass\s+\w+://([\w.-]+)", t):
                 if m in groups and not any(re.search(rf"\bupstream\s+{re.escape(m)}\b", h) for h in here.values()):

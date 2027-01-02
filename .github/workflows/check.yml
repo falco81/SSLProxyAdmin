@@ -26,6 +26,7 @@ jobs:
       - run: python tests/test_vip.py
       - run: python tests/test_login.py
       - run: python tests/test_certfile.py
+      - run: python tests/test_revoked.py
       - run: python tests/test_traffic.py
       - run: python tests/test_routes.py
       - run: node tests/net.mjs

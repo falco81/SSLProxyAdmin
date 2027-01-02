@@ -139,5 +139,17 @@ ok("another account can be allowed", 'name="user" value="novak"' in t and "Jan &
 ok("before the code is right the real name is not told", "Jan" not in signin.form(V, login.clean(ONE), {**ST, "step": "challenge"}, "/"))
 ok("another account only for the password after a code", not login.clean({**ONE, "steps": "dir", "switch": True})["switch"] and not signin.may_switch({**ONE, "switch": True}, {"step": "challenge"}) and not signin.may_switch(ONE, ST))
 ok("settings from before the update keep people signed in", "switch" not in login.needs_again(ONE) and login.needs_again(ONE) != login.needs_again({**ONE, "switch": True}))
+ok("settings from before the update mean the same", "typed" not in login.needs_again(ONE) and login.needs_again(ONE) == login.needs_again({**ONE, "lang": "cs"}))
+ME = {"dn": "cn=y", "sam": "falco", "upn": "falco@example.com", "name": "Falco Tester"}
+W, CRT = {**V, "owner": ME}, {**ONE, "cert": "same"}
+t = signin.form(W, login.clean(CRT), {}, "/")
+ok("the name comes from the certificate", 'name="user"' not in t and "Falco Tester" in t and "falco</small>" in t and 'name="code"' in t)
+ok("it can be typed when the site says so", 'name="user"' in signin.form(W, login.clean({**CRT, "typed": True}), {}, "/") and login.clean({**CRT, "typed": True})["typed"])
+ok("typing makes sense only with a certificate and a form", not login.clean({**ONE, "typed": True})["typed"] and not login.clean({**CRT, "steps": "dir", "cert": "password", "typed": True})["typed"])
+ok("the person of the code is not replaced by the certificate", signin.given(W, CRT, ST)["sam"] == "novak")
+t = signin.langs({"lang": "en", "to": "/a?b=1&c=<x>"})
+ok("choice of a language", t.count("<a ") == 2 and "lang=cs" in t and "<x>" not in t and "b%3D1%26c" in t and refused(login.clean, {**ONE, "lang": "de"}) is not None)
+ok("every language has every text", all(set(x) == set(signin.T["en"]) for x in signin.T.values()) and set(signin.LANGS) <= set(signin.T))
+ok("own rules of the page", len({r[0] for r in login.RULES}) == 9 and all(f"id:{r[0]}," in login.WAFRULE for r in login.RULES) and not any("password" in r[3] or "ARGS:code" in r[3] for r in login.RULES if r[0] != 10195))
 print("problems:", BAD)
 sys.exit(bool(BAD))

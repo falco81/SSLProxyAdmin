@@ -21,8 +21,9 @@ STEPS = ("dir", "otp_dir", "otp")
 LIMIT = "    limit_req zone=req_login burst=40 nodelay;\n"
 CERT = ("", "same", "password", "all")
 MAPS = ("upn", "mail", "name")
+LANGS = ("en", "cs", "auto")                                     # auto: what the browser asks for
 PASS = {"user": "X-Remote-User", "name": "X-Remote-Name", "mail": "X-Remote-Email", "groups": "X-Remote-Groups"}
-DEFAULT = {"on": False, "steps": "dir", "dir": "", "otp": "", "groups": [], "cert": "", "map": "upn", "strong": False, "switch": False, "free": [], "nets": [], "idle": 60, "max": 12, "bind": False, "pass": [], "title": "", "note": ""}
+DEFAULT = {"on": False, "steps": "dir", "dir": "", "otp": "", "groups": [], "cert": "", "map": "upn", "strong": False, "switch": False, "typed": False, "lang": "en", "free": [], "nets": [], "idle": 60, "max": 12, "bind": False, "pass": [], "title": "", "note": ""}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -55,8 +56,8 @@ def net(x: str) -> str:
 def clean(d: dict) -> dict:
     need(isinstance(d, dict), "wrong settings of the sign-in")
     d = {**DEFAULT, **{k: v for k, v in d.items() if k in DEFAULT and v is not None}}
-    o = {**d, **{k: bool(d[k]) for k in ("on", "strong", "switch", "bind")}}
-    need(o["steps"] in STEPS and o["cert"] in CERT and o["map"] in MAPS, "wrong settings of the sign-in")
+    o = {**d, **{k: bool(d[k]) for k in ("on", "strong", "switch", "typed", "bind")}}
+    need(o["steps"] in STEPS and o["cert"] in CERT and o["map"] in MAPS and o["lang"] in LANGS, "wrong settings of the sign-in")
     for k in ("dir", "otp"):
         need(o[k] == "" or ID.fullmatch(str(o[k])), "unknown connector")
     o["groups"], o["nets"] = texts(o["groups"], 50, 500), list(dict.fromkeys(net(x) for x in texts(o["nets"], 200, 60)))
@@ -70,6 +71,7 @@ def clean(d: dict) -> dict:
     if o["steps"] == "dir":
         o["otp"] = ""
     o["switch"] = o["switch"] and o["steps"] == "otp_dir"
+    o["typed"] = o["typed"] and (o["cert"] == "same" or o["cert"] == "password" and o["steps"] != "dir")
     if o["on"]:
         need(o["steps"] == "otp" or o["dir"], "choose a directory")
         need(o["steps"] == "dir" or o["otp"], "choose a server of one-time codes")
@@ -96,7 +98,7 @@ def of_site(files: dict, s: Node, slug: str) -> dict:
 
 def needs_again(o: dict) -> str:
     """A change of any of these means that people sign in again."""
-    return json.dumps([o[k] for k in ("steps", "dir", "otp", "groups", "cert", "map", "strong")] + (["switch"] if o["switch"] else []))
+    return json.dumps([o[k] for k in ("steps", "dir", "otp", "groups", "cert", "map", "strong")] + [k for k in ("switch", "typed") if o[k]])
 
 
 def _ask(slug: str, part: str, cert: bool, ok: str) -> str:
@@ -111,8 +113,24 @@ def _ask(slug: str, part: str, cert: bool, ok: str) -> str:
 
 
 # The WAF and the IPS watch the page too. A password may hold anything, so the general rules do not read it, and the way back was checked in the request before.
+# The page also has rules of its own: it knows exactly what its form sends, so everything else is an attack. A message holds what was read, so none of them that writes one reads a password or a code.
+FIELDS = ("csrf", "to", "step", "user", "name", "password", "code", "lang")
+RULES = [                                                        # (number, message, phase, what is read, what is wrong, transformations)
+    (10191, "AAA: method that the sign-in page does not have", 1, "REQUEST_METHOD", "!@rx ^(?:GET|HEAD|POST)$", ""),
+    (10192, "AAA: unknown address of the sign-in page", 1, "REQUEST_FILENAME", f"!@rx ^{AT}/(?:out|again)?$", ""),
+    (10193, "AAA: form of the sign-in page in another format", 1, "REQUEST_HEADERS:Content-Type", "!@rx ^application/x-www-form-urlencoded(?:;|$)", "t:lowercase,"),
+    (10194, "AAA: field that the sign-in form does not have", 2, "ARGS_NAMES", f"!@rx ^(?:{'|'.join(FIELDS)})$", ""),
+    (10195, "AAA: field of the sign-in form sent more than once", 2, "|".join("&ARGS:" + x for x in FIELDS), "@gt 1", ""),
+    (10196, "AAA: wrong step or token of the sign-in form", 2, "ARGS:step|ARGS:csrf|ARGS:lang", "!@rx ^(?:password|code|challenge|en|cs|[0-9a-f]{40})$", ""),
+    (10197, "AAA: characters of an attack in the name of a user", 2, "ARGS:user|ARGS:name", "@rx [[:cntrl:]<>|*;=]|[)][ ]*[(]|^.{257}", ""),
+    (10198, "AAA: password or code longer than allowed", 2, "TX:aaa_long", "@eq 1", ""),
+    (10199, "AAA: sign-in page used to lead visitors elsewhere", 2, "ARGS:to", "@rx ^[^/]|^/[/]|[[:cntrl:]]", ""),
+]
+OWNRULES = "\n".join(f"""        SecRule {v} "{op}" "id:{i},phase:{ph},t:none,{tr}deny,status:403,log,msg:\\'{msg}\\',tag:\\'sslproxyadmin/aaa\\',severity:\\'CRITICAL\\'" """.rstrip() for i, msg, ph, v, op, tr in RULES)
 WAFRULE = f"""    modsecurity_rules '
         SecRule REQUEST_FILENAME "@beginsWith {AT}/" "id:10190,phase:1,pass,nolog,t:none,{','.join('ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:' + x for x in ('password', 'code', 'to'))}"
+        SecRule ARGS:password|ARGS:code "@gt 1024" "id:10189,phase:2,pass,nolog,t:none,t:length,setvar:tx.aaa_long=1"
+{OWNRULES}
     ';"""
 
 

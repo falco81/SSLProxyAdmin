@@ -5,7 +5,7 @@ import ipaddress
 import json
 import re
 
-from . import delivery, login, model, monitor, vip
+from . import delivery, login, model, monitor, revoked, vip
 from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
 from .ngx import Node, dump, parse
 
@@ -472,7 +472,7 @@ def ports(files: dict) -> list[dict]:
         j = re.match(r"#@ (\{.*\})\n", files[p]) if m else None
         if j:
             d = json.loads(j.group(1))
-            d.update(id=m.group(1), file=p, enabled=not m.group(2), edited=_port_text(d, c) != files[p])
+            d.update(id=m.group(1), file=p, enabled=not m.group(2), edited=revoked.plain(_port_text(d, c)) != revoked.plain(files[p]))
             out.append(d)
     return out
 
@@ -616,7 +616,7 @@ def _port_text(d: dict, c: dict) -> str:
             s.add("ssl_client_certificate", o["ca"])
             s.add("ssl_verify_client", "on")
             s.add("ssl_verify_depth", 3)
-        s.add("ssl_session_cache", f"shared:{i}:1m" if (d.get("tls") or {}).get("ca") else "shared:L4TLS:5m")
+        s.add("ssl_session_cache", f"shared:{'tls' + i if d.get('servers') and not d.get('group') else i}:1m" if (d.get("tls") or {}).get("ca") else "shared:L4TLS:5m")
     if d["kind"] == "sni":
         s.add("ssl_preread", "on")
     if d.get("conn"):

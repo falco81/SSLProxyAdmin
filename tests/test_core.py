@@ -3,6 +3,7 @@
 import glob
 import io
 import os
+import re
 import sys
 import tarfile
 import tempfile
@@ -894,6 +895,9 @@ def test_port_options():
     for x in ("listen 993 ssl proxy_protocol;", "set_real_ip_from 192.0.2.0/24;", "ssl_certificate /etc/nginx/cert/a.pem;", "ssl_verify_client on;", "proxy_next_upstream off;", "proxy_ssl_verify on;", "proxy_half_close on;", "proxy_upload_rate 1m;", "1 lb_blue;"):
         assert x in t, x
     assert not balance.ports(g)[0]["edited"] and balance.pools(g)[0]["ports"] and refused(balance.pool_delete, g, "blue")
+    one = balance.port_save(f, None, {**{k: v for k, v in o.items() if k not in ("group", "rules")}, "servers": [{"addr": "192.0.2.7:993"}]}, True)["/etc/nginx/stream.d/20-imaps.conf"]
+    zones = re.findall(r"zone (\w+)|shared:(\w+):", one)
+    assert len(zones) == len({x or y for x, y in zones}) > 1, zones              # nginx refuses one name for the servers and the sessions
     assert refused(balance.port_save, f, None, {**p, "rules": [{"by": "header", "name": "A", "value": "1", "group": "blue"}]}, True)
     assert refused(balance.port_save, f, None, {**p, "tls": {"cert": "/etc/passwd", "key": "/etc/passwd"}}, True)
 

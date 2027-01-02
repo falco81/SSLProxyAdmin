@@ -37,7 +37,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, apps, backtest, certfile, balance, clientcert, collect, delivery, fw, login, mikrotik, model, monitor, people, plan, query, radius, release, shield, traffic, vip, vipnet
+from . import __version__, apps, backtest, certfile, balance, clientcert, collect, delivery, fw, ldap, login, mikrotik, model, monitor, people, plan, query, radius, release, revoked, shield, traffic, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -369,6 +369,7 @@ def op_apply(a):
                 raise AgentError(f"conflict: {p} was changed in the meantime, load the page again")
         if any("$pass_net" in (t or "") for p, t in ch.items() if p != model.BLOCK) and "$pass_net" not in (ch.get(model.BLOCK) or now.get(model.BLOCK, "")):
             ch = {**ch, model.BLOCK: model.passing({**now, **ch})[model.BLOCK]}      # the list is from an older version
+        ch = {**ch, **revoked.apply({**now, **ch})}              # lists of revoked certificates belong everywhere where their authority is
         ch = {p: t for p, t in ch.items() if now.get(p) != t}
         out = {"changed": [{"path": p, "diff": diff(now.get(p), t, p), "state": "new" if p not in now else "deleted" if t is None else "changed"} for p, t in sorted(ch.items())]}
         if not ch:
@@ -1154,7 +1155,7 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
     d, cas = ca_path(), []
     for p in dict.fromkeys([*([d] if d else []), *sorted(glob.glob(model.ETC + "/client-ca/*"))]):
         if p == d or model.CA_FILE.fullmatch(p):
-            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "title": certfile.title(read(p)), "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p] + [x["name"] for x in balance.ports(files) if (x.get("tls") or {}).get("ca") == p]})
+            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "title": certfile.title(read(p)), "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "crl": crl_state(files, p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p] + [x["name"] for x in balance.ports(files) if (x.get("tls") or {}).get("ca") == p]})
     return certs, cas
 
 
@@ -1190,7 +1191,7 @@ def op_cert_delete(a):
         x = next((x for x in l if x["id"] == a.get("id")), None)
         need(x, "the certificate is not here any more")
         need(not x["default"] and not x["used"] and not x.get("other") and not x.get("out"), "the certificate is in use")
-        for p in (x["path"], x.get("key_path")):
+        for p in (x["path"], x.get("key_path"), *((revoked.conf(x["id"]), revoked.store(x["id"])) if a.get("kind") == "ca" else ())):
             if p:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(p)
@@ -1261,6 +1262,10 @@ def op_cert_put(a):
                 fresh = [c for c in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S) if (cert_info(c) or [{"sha256": ""}])[0]["sha256"] not in have]
                 pem = "\n".join([read(p).strip(), *fresh]).strip() + "\n"
             new = {p: (certfile.titled(pem, x["title"] if x else ca_title(a.get("title"), cas, None) if name else certfile.title(read(p))), 0o644)}
+            i = os.path.basename(p).rsplit(".", 1)[0]
+            if revoked.settings(nginx_files(), i)["on"]:
+                l = revoked.parts(pem)
+                need(len(revoked.stored(read(revoked.store(i)), l)) == len(l), "revoked certificates of this authority are checked and the new one has no list of them, switch the check off first")
         else:
             c, k = (x["path"], x["key_path"]) if x else (f"{model.ETC}/cert/{name}.pem", f"{model.ETC}/cert/{name}.key") if name else cert_paths()
             need(x or not name or not os.path.lexists(c) and not os.path.lexists(k), "this name is already used")
@@ -1290,6 +1295,223 @@ def op_cert_put(a):
                 nginx_reload()
             raise
     return {"ok": True}
+
+
+# ---------------------------------------- lists of revoked client certificates
+
+crl_seen: dict = {}
+
+
+def crl_have(path: str) -> tuple[list[dict], dict]:
+    """Certificates of an authority and its stored lists. Remembered until a file changes, large lists take a while."""
+    s = revoked.store(os.path.basename(path).rsplit(".", 1)[0])
+    k = tuple((st.st_mtime_ns, st.st_size) if (st := os.stat(p) if os.path.exists(p) else None) else None for p in (path, s))
+    if crl_seen.get(path, (None,))[0] != k:
+        ca = revoked.parts(read(path))
+        l = revoked.stored(read(s), ca)
+        crl_seen[path] = (k, ca, {h: (d, revoked.parse(d)) for h, d in l.items()})
+    return crl_seen[path][1:]
+
+
+def crl_good(path: str) -> bool:
+    ca, l = crl_have(path)
+    return bool(ca) and all(x["sha"] in l and l[x["sha"]][1]["to"] > time.time() for x in ca)
+
+
+def crl_state(files: dict, path: str) -> dict:
+    i = os.path.basename(path).rsplit(".", 1)[0]
+    s, ran_ = revoked.settings(files, i), config().get("crl", {}).get(i, {})
+    try:
+        ca, l = crl_have(path)
+    except revoked.CrlError:
+        return {**s, "src": {}, "active": False, "lists": []}
+    return {"on": s["on"], "stale": s["stale"], "active": revoked.active(files, i), "lists": [
+        {"sha": x["sha"], "subject": c["subject"] if c else "", "suggest": x["suggest"], "url": s["src"].get(x["sha"], {}).get("url", ""), "via": s["src"].get(x["sha"], {}).get("via", ""),
+         "have": {k: l[x["sha"]][1][k] for k in ("from", "to", "n", "fresh")} if x["sha"] in l else None, **{k: ran_.get(x["sha"], {}).get(k) or d for k, d in (("at", 0), ("error", ""))}}
+        for x in ca for c in [(cert_info(x["pem"]) or [None])[0]]]}
+
+
+def crl_get(s: dict) -> bytes:
+    """Downloads one list. Anything may come back, revoked.choose decides."""
+    u = revoked.address(s["url"])
+    need(u, "unknown address")
+    try:
+        if not u.startswith("ldap:"):
+            return fetch(u, revoked.MOST, 20)
+        d = next((x for x in login_conf().get("dirs") or [] if x["id"] == s.get("via")), None)
+        need(d, "the directory of this list is not among the connectors any more")
+        c = people.connect(d)
+        try:
+            e = c.search(revoked.dn(u), ldap.has("objectClass"), ["certificateRevocationList;binary", "certificateRevocationList"], 0)
+        finally:
+            c.close()
+        b = next((v[0] for k, v in (e[0] if e else {}).items() if k.startswith("certificaterevocationlist") and v), b"")
+        need(b, "there is no list at this place of the directory")
+        return b
+    except ldap.LdapError as e:
+        raise AgentError(f"the directory did not give the list: {str(e)[:200]}") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise AgentError(f"the download failed: {str(getattr(e, 'reason', '') or e)[:200]}") from None
+
+
+def crl_collect(path: str, src: dict, files: dict | None = None) -> tuple[dict, dict]:
+    """Lists from files, from their addresses, or those that are here already: ({sha: list}, {sha: what is wrong})."""
+    ca, have = crl_have(path)
+    have = {h: d for h, (d, _) in have.items()}
+    def one(x):
+        old = have.get(x["sha"])
+        try:
+            if (files or {}).get(x["sha"]):
+                return revoked.choose(base64.b64decode(files[x["sha"]], validate=True), x, have=old), ""
+            if x["sha"] in src:
+                return revoked.choose(crl_get(src[x["sha"]]), x, have=old), ""
+            return old, "" if old and revoked.parse(old)["to"] > time.time() else "the list is outdated" if old else "the list is missing, enter its address or choose its file"
+        except (AgentError, revoked.CrlError, ValueError) as e:
+            return old, str(e)
+    with ThreadPoolExecutor(4) as pool:
+        r = list(pool.map(one, ca))
+    return {x["sha"]: d for x, (d, _) in zip(ca, r) if d}, {x["sha"]: e for x, (_, e) in zip(ca, r)}
+
+
+def crl_use(path: str, s: dict, l: dict, user: str, note: str) -> dict:
+    """Stores lists and settings of one authority and loads them, or leaves everything as it was."""
+    i = os.path.basename(path).rsplit(".", 1)[0]
+    p = revoked.store(i)
+    with apply_lock:
+        old, now = read(p, None), nginx_files()
+        ca, had = crl_have(path)
+        parsed = {h: revoked.parse(d) for h, d in l.items()}
+        t = "".join(revoked.pem(l[x["sha"]]) for x in ca if x["sha"] in l)
+        good = all(x["sha"] in l and parsed[x["sha"]]["to"] > time.time() for x in ca)
+        ch = {revoked.conf(i): revoked.text(i, s, good)}
+        begins = s["on"] and "\nssl_crl " in ch[revoked.conf(i)] and not revoked.active(now, i)
+        if begins or s["on"] and {h: o["digest"] for h, o in parsed.items()} != {h: o["digest"] for h, (_, o) in had.items()}:
+            ch.update(revoked.forget(now))
+        if t != (old or ""):
+            write(p, t, 0o644)
+        try:
+            r = op_apply({"changes": ch, "user": user, "note": note})
+            if r["ok"] and not r["changed"] and t != (old or "") and s["on"]:
+                code, out = run("nginx", "-t")
+                need(not code, out.strip()[-800:])
+                nginx_reload()
+            need(r["ok"], r.get("error") or "nginx refused the change")
+        except AgentError:
+            if old is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(p)
+            else:
+                write(p, old, 0o644)
+            with contextlib.suppress(AgentError):
+                nginx_reload()
+            raise
+    return r
+
+
+def crl_note(i: str, src: dict, files: dict, errors: dict) -> None:
+    c = dict(config().get("crl", {}))
+    c[i] = {h: {"at": int(time.time()), "error": e[:300]} for h, e in errors.items() if h in src or h in files}
+    config(crl=c)
+
+
+def crl_ca(a) -> dict:
+    x = next((x for x in library(nginx_files())[1] if x["id"] == str(a.get("id"))), None)
+    need(x and x["chain"] and revoked.CA.fullmatch(x["path"]), "the certificate is not here any more")
+    return x
+
+
+def op_crl_set(a):
+    """Checking of revoked certificates of one authority. test: only tries where the lists come from. It is switched on only when all of them are here and valid."""
+    x = crl_ca(a)
+    files = {str(k): str(v) for k, v in (a.get("files") or {}).items() if v}
+    need(len(files) <= 20 and all(len(v) < revoked.MOST * 1.4 for v in files.values()), "the file is too large")
+    s = revoked.clean(a, crl_have(x["path"])[0], [d["id"] for d in login_conf().get("dirs") or []])
+    on = s["on"] or a.get("test")
+    l, bad = crl_collect(x["path"], s["src"], files) if on else ({h: d for h, (d, _) in crl_have(x["path"])[1].items()}, {})
+    parsed = {h: revoked.parse(d) for h, d in l.items()}
+    out = {"lists": {h: {"error": e, "have": {k: parsed[h][k] for k in ("from", "to", "n", "fresh")} if h in parsed else None} for h, e in bad.items()}}
+    if a.get("test"):
+        return {**out, "ok": not any(bad.values())}
+    if on and any(bad.values()):
+        return {**out, "ok": False}
+    crl_use(x["path"], s, l, str(a.get("user", "")), "revoked client certificates")
+    if on:
+        crl_note(x["id"], s["src"], files, bad)
+    advisor["at"] = 0
+    return {**out, "ok": True}
+
+
+def op_crl_look(a):
+    """Reads a certificate of a person: which addresses of lists it mentions, and whether it is revoked according to the stored lists."""
+    x = crl_ca(a)
+    try:
+        c = certfile.read(base64.b64decode(str(a.get("file") or ""), validate=True))[0]
+    except ValueError:
+        c = []
+    need(c, "the certificate is not in the PEM format")
+    ca, l = crl_have(x["path"])
+    got = revoked.parts("\n".join(c))
+    who = next((g for g in got if not any(y["issuer"] == g["subject"] for y in got if y is not g)), got[0])
+    urls = {y["sha"]: list(dict.fromkeys(u for g in got if g["issuer"] == y["subject"] for u in g["urls"])) for y in ca}
+    state = revoked.check(who["pem"], read(x["path"]), read(revoked.store(x["id"]))) if len(l) == len(ca) else "nolist"
+    return {"urls": urls, "state": state, "subject": (cert_info(who["pem"]) or [{"subject": ""}])[0]["subject"]}
+
+
+def crl_all(f: dict) -> list[tuple[str, str, dict]]:
+    """(name, path, settings) of authorities that are checked."""
+    out = []
+    for p in sorted(glob.glob(model.ETC + "/client-ca/*")):
+        m = revoked.CA.fullmatch(p)
+        if m and (s := revoked.settings(f, m[1]))["on"]:
+            out.append((m[1], p, s))
+    return out
+
+
+def crl_update(f: dict) -> str:
+    """Downloads lists that have an address. Errors leave the previous lists in use."""
+    wrong = []
+    for i, p, s in crl_all(f):
+        if not s["src"]:
+            continue
+        try:
+            l, bad = crl_collect(p, s["src"])
+            had = {h: d for h, (d, _) in crl_have(p)[1].items()}
+            crl_note(i, s["src"], {}, bad)
+            wrong += [f"{certfile.title(read(p)) or i}: {e}" for h, e in bad.items() if e and h in s["src"]]
+            if l != had:
+                crl_use(p, s, l, "auto", "new lists of revoked certificates")
+        except (AgentError, revoked.CrlError) as e:
+            wrong.append(f"{i}: {e}")
+    return "; ".join(dict.fromkeys(wrong))
+
+
+def crl_watch(f: dict) -> None:
+    """A list that became outdated, and files edited by hand or brought from elsewhere."""
+    ch = {}
+    for i, p, s in crl_all(f):
+        t = revoked.text(i, s, crl_good(p))
+        if f.get(revoked.conf(i)) != t:
+            ch[revoked.conf(i)] = t
+    if ch or revoked.apply(f):
+        fresh = nginx_files()
+        r = op_apply({"changes": {**ch, **(revoked.forget(fresh) if any("\nssl_crl " in t for t in ch.values()) else {})}, "user": "auto", "note": "revoked client certificates"})
+        need(r["ok"], r.get("error") or "")
+
+
+def crl_worries(f: dict) -> list[dict]:
+    """Lists that ended or end soon without a new one."""
+    out, now = [], time.time()
+    for i, p, s in crl_all(f):
+        ca, l = crl_have(p)
+        err = config().get("crl", {}).get(i, {})
+        for x in ca:
+            o = l[x["sha"]][1] if x["sha"] in l else {"from": 0, "to": 0}
+            left = o["to"] - now
+            auto = x["sha"] in s["src"]
+            if left < (min(3 * 86400, (o["to"] - o["from"]) / 4) if auto else 14 * 86400) and (left <= 0 or not auto or err.get(x["sha"], {}).get("error")):
+                who = (cert_info(x["pem"]) or [{"subject": i}])[0]["subject"]
+                out.append({"name": certfile.title(read(p)) or i, "who": (re.search(r"CN=([^,]+)", who) or ["", who])[1], "to": o["to"], "over": left <= 0, "skip": s["stale"] == "skip", "auto": auto, "error": err.get(x["sha"], {}).get("error", "")})
+    return out
 
 
 # ------------------------------------------------------------- the machine
@@ -1880,6 +2102,9 @@ def _plan_state(k: str) -> dict:
     elif k == "geo":
         err = "" if geo_at() > last else err                     # downloaded by hand since then
         last = max(last, geo_at())
+    elif k == "crl":
+        x = [i for i, _, s in crl_all(nginx_files()) if s["src"]]
+        o.update(used=bool(x), n=len(x))
     elif k == "check":
         u = jload(STATE + "/updates.json", {})
         last = max(last, u.get("at", 0))
@@ -1923,9 +2148,11 @@ def op_plan_set(a):
 def op_plan_run(a):
     """Runs one update now and waits for it."""
     k = a["kind"]
-    need(k in ("et", "lists", "check"), "unknown schedule")
+    need(k in ("et", "lists", "check", "crl"), "unknown schedule")
     if k == "check":
         look_for_updates()
+    elif k == "crl":
+        ran("crl", crl_update(nginx_files()))
     else:
         op_feeds_update({"only": k})
     return plan_state(k)
@@ -1933,7 +2160,7 @@ def op_plan_run(a):
 
 def run_plans(f: dict) -> None:
     """Called all the time by the background loop; starts what is due."""
-    for k in ("check", "et", "lists", "geo", "crs", "stack"):
+    for k in ("check", "crl", "et", "lists", "geo", "crs", "stack"):
         s = _plan_state(k)
         new = k == "lists" and set(shield.read(f)["feeds"]) - set(config().get("feeds", {}))
         if k == "geo" and own_geo():                             # a schedule chosen before the key was stored
@@ -1950,6 +2177,8 @@ def run_plans(f: dict) -> None:
                 ran(k)
         elif k == "check":
             look_for_updates()
+        elif k == "crl":
+            ran("crl", crl_update(f))
         elif k == "geo":
             code, out = run("bash", STACK + "/stack.sh", "geo", timeout=300)
             ran("geo", "" if not code else out.strip()[-300:] or "download failed")
@@ -1997,7 +2226,7 @@ def op_rules(_):
         if _rules.get("et_at") != m:
             with gzip.open(ET_LIST, "rt", encoding="utf-8") as x:
                 _rules.update(et_at=m, et=json.load(x))
-    return {"rules": _rules["list"], "own": [[x[0], x[1], k] for k, l in shield.SIGNATURES.items() for x in l], "et": _rules.get("et", []) if shield.ips_read(nginx_files())["et"] != "off" else [], "hits": COL.rule_hits()}
+    return {"rules": _rules["list"], "aaa": [[x[0], x[1]] for x in login.RULES], "aaa_on": any(s["enabled"] and s["signin"]["on"] and s["waf"] != "off" for s in model.sites(nginx_files())), "own": [[x[0], x[1], k] for k, l in shield.SIGNATURES.items() for x in l], "et": _rules.get("et", []) if shield.ips_read(nginx_files())["et"] != "off" else [], "hits": COL.rule_hits()}
 
 
 def op_waf_try(a):
@@ -2337,7 +2566,7 @@ def op_login_test(a):
             out.append({"step": "server", "ok": True, "server": s, "tls": e.version})
     try:
         for s in x["servers"]:
-            with contextlib.suppress(people.LdapError):
+            with contextlib.suppress(ldap.LdapError):
                 people.connect({**x, "servers": [s]}, step=seen).close()
         with people.connect(x) as c:
             b = people.base(c, x)
@@ -2357,9 +2586,9 @@ def op_login_test(a):
                     try:
                         people.connect(x, o["dn"], pw).close()
                         out.append({"step": "password", "ok": True})
-                    except people.LdapError as e2:
+                    except ldap.LdapError as e2:
                         out.append({"step": "password", "ok": False, "code": e2.code, "say": e2.say})
-    except people.LdapError as e:
+    except ldap.LdapError as e:
         if not any(not o["ok"] for o in out):
             out.append({"step": "account", "ok": False, "code": e.code, "say": e.say})
     return {"steps": out}
@@ -2372,7 +2601,7 @@ def op_login_groups(a):
     try:
         with people.connect(x) as c:
             return {"groups": people.seek_groups(c, x, str(a.get("part") or "").strip()[:100])}
-    except people.LdapError as e:
+    except ldap.LdapError as e:
         return {"groups": [], "error": e.code, "say": e.say}
 
 
@@ -2936,9 +3165,9 @@ def op_shield_info(_):
             "guard": run("systemctl", "is-active", "sslproxyadmin-guard")[1].strip() == "active"}
 
 
-def fetch(url: str, limit=40 << 20) -> bytes:
+def fetch(url: str, limit=40 << 20, timeout=60) -> bytes:
     import urllib.request
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"SSLProxyAdmin/{__version__}"}), timeout=60) as r:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"SSLProxyAdmin/{__version__}"}), timeout=timeout) as r:
         b = r.read(limit + 1)
     need(len(b) <= limit, "the file is too large")
     return b
@@ -3289,6 +3518,8 @@ def op_advice(a):
         add("workers", 2, have=o["worker_processes"], want=cpus, set={"worker_processes": "auto"})
     if o["gzip"] != "on":
         add("gzip", 1, set={"gzip": "on", "gzip_types": "text/css application/javascript text/javascript application/json image/svg+xml", "gzip_min_length": "1024", "gzip_proxied": "any", "gzip_vary": "on"})
+    for x in crl_worries(f):
+        add("crl", 3 if x["over"] else 2, **x)
     for x in failing(now):
         add("errors", 2, **x)
     day = COL.stats(24)["total"]
@@ -3388,6 +3619,7 @@ def watch_server():
             now = int(time.time())
             if any(0 < x["until"] < now for x in model.block_read(f)):
                 blocklist(lambda l: [x for x in l if not 0 < x["until"] < now], "auto", "expired blocks")
+            crl_watch(f)
             run_plans(f)
             run_apps(f)
             op_advice({})
@@ -3413,7 +3645,7 @@ class Handler(socketserver.StreamRequestHandler):
             op = OPS.get(q.pop("op", ""))
             need(op, "unknown operation")
             r = {"ok": True, "result": op(q)}
-        except (AgentError, model.ModelError, model.NgxError, fw.FwError, release.ReleaseError, plan.PlanError) as e:
+        except (AgentError, model.ModelError, model.NgxError, fw.FwError, release.ReleaseError, plan.PlanError, revoked.CrlError) as e:
             r = {"ok": False, "error": str(e)}
         except (KeyError, TypeError, ValueError) as e:
             import traceback

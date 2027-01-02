@@ -14,6 +14,7 @@ const WHAT = () => ({
   install: [t("Installation of SSLProxyAdmin"), t("Installs the newest signed version with its own IPS signatures. When it does not work, the previous one comes back.")],
   crs: [t("WAF rules OWASP CRS"), t("Downloaded, tried in nginx and used without a restart.")],
   et: [t("IPS signatures Emerging Threats"), t("Downloaded, tried in nginx and used."), "/waf?tab=ips"],
+  crl: [t("Lists of revoked client certificates"), t("Downloaded and used. A failed download is tried again after an hour."), "/tls?tab=ca"],
   lists: [t("Lists of attackers"), t("Downloaded and used."), "/bots?tab=lists"],
   geo: [t("Database of countries"), t("Downloaded and used."), "/geoip?tab=db"],
   stack: [t("nginx, ModSecurity and their modules"), t("When something newer exists, it is built here, which takes several minutes, and nginx restarts. When it does not start, the previous state comes back.")],

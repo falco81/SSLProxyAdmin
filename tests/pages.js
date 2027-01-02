@@ -44,6 +44,10 @@ const { chromium } = require("playwright");
       await p.goto(B + u); await p.waitForTimeout(500); const D = "[data-layer] ", N = p.getByRole("button", { name: /^(New directory|New server of codes|Connect a|Nový adresář|Nový server kódů|Připojit )/ });
       for (let k = 0; k < await N.count(); k++) { at = `${u} > new ${k + 1}`; await N.nth(k).click(); await p.waitForTimeout(250); await p.locator(D + ".fold").click(); const c = p.locator(D + ".choice button"); for (let i = 0; i < await c.count(); i++) { await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await look(); await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
     }
+    if (u.startsWith("/tls")) {                                  // the check of revoked certificates of every authority, nothing is saved
+      const D = "[data-layer] "; await p.goto(B + "/tls?tab=ca"); await p.waitForTimeout(700); const c = p.locator(".crl button");
+      for (let k = 0; k < await c.count(); k++) { at = `/tls > revoked certificates ${k + 1}`; await c.nth(k).click(); await p.waitForTimeout(300); await look(); await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
+    }
     if (u === "/blocked") for (const v of ["what", "log"]) { at = `${u}?view=${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
     if (u === "/vips" && await p.locator("main .head button").count()) {      // both forms of a new address and the one of an existing address, nothing is saved
       const D = "[data-layer] "; for (let k = 0; k < 2; k++) { await p.locator("main .head button").nth(k).click(); await p.waitForTimeout(250); const c = p.locator(D + ".choice button, " + D + ".seg button"); for (let i = 0; i < await c.count(); i++) { at = `${u} > new ${k + 1}, choice ${i + 1}`; await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
@@ -55,7 +59,7 @@ const { chromium } = require("playwright");
     }
     if (u === "/waf") {                                          // drawers of an application and of a rule of every source, nothing is saved
       const D = "[data-layer] "; await p.goto(B + u); await p.waitForTimeout(900); if (await p.locator(".webrun button").count()) { at = u + " > application"; await p.locator(".webrun button").first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); }
-      for (const x of ["crs", "own", "et"]) { at = `${u} > rules ${x}`; await p.goto(`${B}/waf?tab=rules&src=${x}`); await p.waitForTimeout(900); await look(); const r = p.locator("main tbody tr td.mono"); if (await r.count()) { await r.first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); } }
+      for (const x of ["crs", "own", "et", "aaa"]) { at = `${u} > rules ${x}`; await p.goto(`${B}/waf?tab=rules&src=${x}`); await p.waitForTimeout(900); await look(); const r = p.locator("main tbody tr td.mono"); if (await r.count()) { await r.first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); } }
     }
     if (u === "/sites" || u === "/ports") {                      // monitors of one server, every kind of check, nothing is saved
       const D = "[data-layer] "; await p.locator(".head button").first().click(); await p.waitForTimeout(400); const m = p.locator(D + "label.sw", { hasText: /Active monitor|Aktivní monitor/ }); if (!await m.count()) fail("there is no active monitor");

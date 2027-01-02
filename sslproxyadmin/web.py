@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import __version__, agent, apps, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
+from .login import RULES as LOGIN_RULES
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -993,7 +994,7 @@ def waf_summary(r, d):
     f = files()["files"]
     s, x = shield.read(f), agent.call("waf_summary")
     return {**{k: v for k, v in x.items() if k != "count"}, "ips": shield.ips_read(f), "own": {k: len(l) for k, l in shield.SIGNATURES.items()}, "robots": {"bots": s["bots"], "traps": len(s["traps"] or []), "feeds": len(s["feeds"])}, "products": {k: [*v[:2], x["count"].get(k, 0)] for k, v in apps.PRODUCTS.items()},
-            "list": [{"id": x["id"], "name": x["names"][0], "waf": x["waf"], "pl": x["pl"]} for x in model.sites(f) if x["enabled"] and not x["admin"]], "pl": model.waf_global(f)["pl"], "custom": len(re.findall(r"(?m)^\s*Sec(?:Rule|Action)\b", model.waf_custom(f)))}
+            "list": [{"id": x["id"], "name": x["names"][0], "waf": x["waf"], "pl": x["pl"], "aaa": x["signin"]["on"]} for x in model.sites(f) if x["enabled"] and not x["admin"]], "aaa": len(LOGIN_RULES), "pl": model.waf_global(f)["pl"], "custom": len(re.findall(r"(?m)^\s*Sec(?:Rule|Action)\b", model.waf_custom(f)))}
 
 
 @route("GET", "/waf/rules")
@@ -1025,13 +1026,13 @@ def proxy(method, path, op, role="viewer", sudo=False, keys=(), note=None):
         src = r.q if method == "GET" else d
         a = {k: src[k] for k in keys if k in src}
         res = agent.call(op, **a, **({"user": r.name} if method == "POST" and op in USERS else {}), **({"client": r.ip} if op == "fw_apply" else {}))
-        if note and not d.get("dry"):
+        if note and not d.get("dry") and not d.get("test"):
             said = {**a, **({"item": a["item"].get("name", "")} if isinstance(a.get("item"), dict) else {})}       # a connector carries passwords
-            r.audit(note, ", ".join(f"{k}={v}" for k, v in said.items() if k not in ("password", "key", "data", "cert", "v4", "v6", "sha", "sysctl", "add"))[:300])
+            r.audit(note, ", ".join(f"{k}={v}" for k, v in said.items() if k not in ("password", "key", "data", "cert", "v4", "v6", "sha", "sysctl", "add", "src", "files"))[:300])
         return res
 
 
-USERS = {"mikrotik_ban", "fw_apply", "history_back", "job_start", "machine", "ssh_set"}
+USERS = {"mikrotik_ban", "fw_apply", "crl_set", "history_back", "job_start", "machine", "ssh_set"}
 proxy("GET", "/advice", "advice", keys=("now",))
 proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note="feeds")
 proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
@@ -1118,6 +1119,8 @@ def _(r, d):
 proxy("GET", "/certs", "certs", "operator")
 proxy("POST", "/certs", "cert_put", "admin", True, ("kind", "cert", "key", "id", "new", "add", "title"), "certificate")
 proxy("POST", "/certs/name", "cert_name", "admin", keys=("id", "title"), note="certificate")
+proxy("POST", "/certs/crl", "crl_set", "admin", True, ("id", "on", "stale", "src", "files", "test"), "certificate")
+proxy("POST", "/certs/crl/look", "crl_look", "admin", keys=("id", "file"))
 proxy("POST", "/certs/read", "cert_files", "admin", keys=("files", "have"))
 proxy("POST", "/certs/delete", "cert_delete", "admin", True, ("kind", "id"), "certificate")
 proxy("GET", "/history", "history", "operator", keys=("limit",))

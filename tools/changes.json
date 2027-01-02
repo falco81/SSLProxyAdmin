@@ -1,4 +1,20 @@
 {
+  "1.31.0": {
+    "en": [
+      "Revoked client certificates can be refused. The check is off until you turn it on at an authority. The proxy downloads the lists of revoked certificates (CRL) from the web or from Active Directory, or you upload a file, and nginx applies them to websites and ports. Connections remembered from before the revocation are refused too.",
+      "Sign-in of visitors: when the certificate of a person is used, the name is taken from it and nobody types it. The page shows the real name and the account at once. Typing the name can be allowed in the settings of the website.",
+      "The sign-in page is in English and Czech, with a switch on the page. English is the default, the website can choose Czech or the language of the browser.",
+      "The sign-in page has its own rules in the WAF. They are seen in the overview of WAF and IPS, in the list of rules and in the log.",
+      "Fixed: a port that ends encryption, has its own authority of client certificates and its servers entered directly could not be saved."
+    ],
+    "cs": [
+      "Odvolané klientské certifikáty lze odmítat. Kontrola je vypnutá, dokud ji u autority nezapneš. Proxy stahuje seznamy odvolaných certifikátů (CRL) z webu nebo z Active Directory, případně nahraješ soubor, a nginx je použije na weby i porty. Odmítnou se i spojení zapamatovaná z doby před odvoláním.",
+      "Přihlášení návštěvníků: když se používá certifikát člověka, jméno se převezme z něj a nikdo ho nezadává. Stránka rovnou ukáže skutečné jméno a účet. Zadávání jména lze povolit v nastavení webu.",
+      "Přihlašovací stránka je anglicky a česky a jazyk jde na ní přepnout. Výchozí je angličtina, web si může zvolit češtinu nebo jazyk prohlížeče.",
+      "Přihlašovací stránka má ve WAF vlastní pravidla. Jsou vidět v přehledu WAF a IPS, v seznamu pravidel i v logu.",
+      "Opraveno: nešlo uložit port, který ukončuje šifrování, má vlastní autoritu klientských certifikátů a servery zadané napřímo."
+    ]
+  },
   "1.30.3": {
     "en": [
       "The authority of client certificates can be chosen right where the certificate is used: in the sign-in of visitors, in the rules for client certificates and in the form of a new website."

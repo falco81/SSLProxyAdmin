@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.3.tar.gz
-tar xzf sslproxyadmin-1.30.3.tar.gz
-bash sslproxyadmin-1.30.3/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.31.0.tar.gz
+tar xzf sslproxyadmin-1.31.0.tar.gz
+bash sslproxyadmin-1.31.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -214,10 +214,14 @@ The test of a connector shows every step: the server, encryption, the account, t
 | Only a code | name and code |
 
 **Certificates of people** from the authority of your domain can replace the password (the code is still asked for when it is on), replace everything,
-or be needed in addition. The person is found in the directory by the sign-in name in the certificate; a certificate with the SID of another account is
+or be needed in addition. In both cases the name is taken from the certificate: the person sees their name from the directory and is not asked for it.
+*Name at the first step* in the settings of the website lets people type it instead; it has to be the person whose certificate it is. The person is found in the directory by the sign-in name in the certificate; a certificate with the SID of another account is
 refused. Client certificates that have nothing to do with a directory work as before, with sign-in or without it.
 
-**Protection of the page.** The WAF and the IPS of the website watch it too, and it has the stricter limit of requests for sign-ins. Wrong attempts are
+**Language.** The page is in English or in Czech. The website has its default (English, Czech or the language of the browser) and visitors can change it on the page.
+
+**Protection of the page.** It has its own rules in the WAF (*Sign-in (AAA)*): only the fields, steps and methods of its form are accepted. They work on
+every website with the sign-in and with the WAF on. The general WAF and the IPS of the website watch it too, and it has the stricter limit of requests for sign-ins. Wrong attempts are
 counted for the account and for the address. Who goes on guessing is blocked as an address: *Failed sign-ins before websites* is one of the reasons of
 automatic blocking, and one of the modules for the address list of a MikroTik router. Keep the number of attempts lower than in the directory, so that
 a stranger cannot lock accounts there.
@@ -249,6 +253,8 @@ Certificates that come are listed with what the rules do with them, also before 
 All sites use one common certificate until you choose another one for a site. **Certificates** keeps all of them: add a certificate with its key, replace it when it is renewed, see which sites use it and choose the common one. A site only refers to it, in **Certificate and encryption** of its settings. There it can also have its own versions of TLS, ciphers and Diffie-Hellman parameters.
 
 **Client authorities** work the same way. Each site that requires a client certificate can trust another authority, and one authority can have more certificates. When your certificates are issued by a subordinate authority, add it together with the root: choose both files at once (PEM, CER, DER or P7B), they are put in order and a missing one is named.
+
+**Revoked certificates** are not checked until you turn it on at the authority. The proxy then downloads its lists (CRL) on a schedule, verifies who signed them, and nginx refuses everybody who is in them, on websites and on ports; a connection remembered from before the revocation is refused too. Every certificate of the authority, the root as well, needs its own list: an `http://` or `https://` address, an `ldap:///` address read through a connected directory, or a file that you upload. The check is turned on only when all of them are valid. Choose what happens when a list is outdated and no new one comes: everybody is refused (default), or the check stops until there is one. A warning appears before that. Delta lists are not supported by nginx, so a revocation applies from the next full list.
 
 Certificates that are links to files of another program, for example an ACME client, are only shown here.
 
