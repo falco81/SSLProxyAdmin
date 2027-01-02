@@ -5,7 +5,7 @@ import ipaddress
 import json
 import re
 
-from . import delivery, model, monitor, vip
+from . import delivery, login, model, monitor, vip
 from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
 from .ngx import Node, dump, parse
 
@@ -330,7 +330,7 @@ def _elsewhere(more) -> set:
 def pools(files: dict) -> list[dict]:
     out, ps = [], ports(files)
     for p in sorted(files):
-        if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p] or delivery.routes_slug(p):
+        if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p] or delivery.routes_slug(p) or p == login.UPSTREAM:
             continue
         for n in parse(files[p]).block:
             if n.name == "upstream":
@@ -1185,7 +1185,7 @@ def advice(files: dict, sid: str, shield: dict, profile: str) -> list[dict]:
     want = 2 if profile in ("login", "admin", "api") else 1
     add("level", 1, (s["pl"] or w["pl"]) >= want, {"site": {"pl": want}}, on=False)
     add("geo", 2, s["geo"]["mode"] != "off", {"site": {"geo": {"mode": "inherit", "countries": []}}})
-    add("mtls", 2 if profile == "admin" else 0, s["mtls"] and s["cert"]["scope"] not in ("ask", "only"), {"site": {"mtls": True}}, on=False)
+    add("mtls", 2 if profile == "admin" else 0, s["signin"]["on"] or s["mtls"] and s["cert"]["scope"] not in ("ask", "only"), {"site": {"mtls": True}}, on=False)
     add("login", 2, profile in ("static", "api") or any(x["login"] for x in s["locations"]), None)
     add("hsts", 2, t["hsts"] and t["hsts_days"] >= 180, {"tls": {"hsts": True, "hsts_days": 365}})
     add("tls", 2, "TLSv1" not in t["protocols"] and "TLSv1.1" not in t["protocols"], {"tls": {"modern": False}})

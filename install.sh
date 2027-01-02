@@ -142,11 +142,13 @@ if ! rpm -q samba-client >/dev/null 2>&1; then timeout 240 dnf -y install samba-
 
 say "2/6 Application"
 id sslproxyadmin >/dev/null 2>&1 || useradd -r -M -d $STATE -s /sbin/nologin sslproxyadmin
+id sslproxyadmin-login >/dev/null 2>&1 || useradd -r -M -d /var/lib/sslproxyadmin-login -s /sbin/nologin sslproxyadmin-login
+install -d -m 755 /etc/sslproxyadmin
 install -d -m 755 $APP; install -d -o sslproxyadmin -g sslproxyadmin -m 750 $STATE; install -d -o root -g root -m 700 $STATE/root
 rm -rf $APP/app.new; mkdir $APP/app.new; cp -r "$SRC/sslproxyadmin" "$SRC/stack" $APP/app.new/
 find $APP/app.new -name __pycache__ -prune -exec rm -rf {} +
 chown -R root:root $APP/app.new; chmod -R u=rwX,go=rX $APP/app.new
-PYTHONPATH=$APP/app.new PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sslproxyadmin.agent, sslproxyadmin.web, sslproxyadmin.cli, sslproxyadmin.guard'
+PYTHONPATH=$APP/app.new PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sslproxyadmin.agent, sslproxyadmin.web, sslproxyadmin.cli, sslproxyadmin.guard, sslproxyadmin.signin'
 rm -rf $APP/app.old; if [ -d $APP/app ]; then mv $APP/app $APP/app.old; fi; mv $APP/app.new $APP/app; rm -rf $APP/app.old
 # the whole package stays on the server, so that it can be installed again without a download
 rm -rf $APP/package.new; mkdir $APP/package.new
@@ -189,8 +191,9 @@ if [ -f /etc/systemd/system/sslproxy-addresses.service ]; then # made by uninsta
 fi
 if command -v restorecon >/dev/null; then restorecon -RF $APP $STATE /usr/local/sbin/sslproxyadmin /etc/systemd/system/sslproxyadmin-*.service || true; fi
 systemctl daemon-reload
-systemctl enable sslproxyadmin-agent sslproxyadmin-web sslproxyadmin-guard >> "$LOG" 2>&1
+systemctl enable sslproxyadmin-agent sslproxyadmin-web sslproxyadmin-guard sslproxyadmin-login >> "$LOG" 2>&1
 systemctl restart sslproxyadmin-agent sslproxyadmin-web sslproxyadmin-guard
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -s /etc/sslproxyadmin/login.json ] && break; sleep 1; done; systemctl restart sslproxyadmin-login || echo "the service that signs visitors in did not start: journalctl -u sslproxyadmin-login"
 code() { curl -s --noproxy "127.0.0.1,$HOST" -o /dev/null -w '%{http_code}' "$@" || true; }
 for _ in $(seq 20); do [ "$(code http://127.0.0.1:8447/api/me)" = 401 ] && break; sleep 1; done
 [ "$(code http://127.0.0.1:8447/api/me)" = 401 ] || { journalctl -u sslproxyadmin-web -u sslproxyadmin-agent -n 40 --no-pager || true; die "the application did not start"; }

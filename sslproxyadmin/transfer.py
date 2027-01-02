@@ -16,8 +16,8 @@ from .remote import RemoteError
 from .store import connect, one, rows
 
 OWN = ("rbackup_state", "update.at", "update.new", "update.error", "install.at")      # the state of one server, never imported
-APP = ("users", "settings", "plans", "ban", "mikrotik", "places", "history", "stats")
-CONFIG_KEYS = {"plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "settings": ("keep_days",)}
+APP = ("users", "settings", "plans", "ban", "mikrotik", "login", "places", "history", "stats")
+CONFIG_KEYS = {"plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "login": ("login",), "settings": ("keep_days",)}
 
 
 def check_password(pw: str) -> str:
@@ -67,7 +67,7 @@ def group_of(p: str, sites: dict, files: dict) -> str:
     m = re.fullmatch(re.escape(model.WAF) + r"/(?:before|after|site)-(.+)\.conf", p)
     if m and m[1] in sites.values():
         return "site:" + m[1]
-    m = re.fullmatch(r"/etc/nginx/(?:snippets/mtls-site|conf\.d/04-cert)-(.+)\.conf", p)
+    m = re.fullmatch(r"/etc/nginx/(?:snippets/(?:mtls-site|login)|conf\.d/04-cert)-(.+)\.conf", p)
     if m and m[1] in sites.values():
         return "site:" + m[1]
     if p.startswith((balance.STREAM + "/", balance.FAILS)) or p in (balance.POOLS, balance.KEYS):
@@ -131,7 +131,7 @@ def contents(sid: str) -> dict:
     ready = not man.get("safe") and any(u["role"] == "admin" and u["active"] for u in users)
     own = {k: v for k, v in st.items() if not k.startswith("rbackup") and k not in OWN}
     for k, ok, same in (("users", ready, False), ("settings", bool(own) or "keep_days" in c, all(have.get(a) == b for a, b in own.items())), ("plans", bool(c.get("plans")), False), ("ban", bool(c.get("ban")), False),
-                        ("mikrotik", bool((c.get("mikrotik") or {}).get("host")), False), ("places", bool(json.loads(st.get("rbackup_targets") or '{"l":[]}')["l"]) or "rbackup" in st, False)):
+                        ("mikrotik", bool((c.get("mikrotik") or {}).get("host")), False), ("login", bool((c.get("login") or {}).get("dirs") or (c.get("login") or {}).get("otps")), False), ("places", bool(json.loads(st.get("rbackup_targets") or '{"l":[]}')["l"]) or "rbackup" in st, False)):
         if ok:
             out.append({"id": k, "files": [], "n": len(users) if k == "users" else 1, "same": same, "edited": False, "moved": False, **({"users": users} if k == "users" else {})})
     notes = text_of(x + "/CHANGES.md") if "CHANGES.md" in man.get("extra", {}) else ""

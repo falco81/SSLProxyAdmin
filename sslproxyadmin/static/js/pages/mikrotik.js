@@ -18,7 +18,8 @@ const MODS = () => ({
   missing: ["file-text", t("Missing pages"), t("Looks for pages that do not exist. A broken site can cause it too."), n => t("{n}× a missing page", { n })],
   limit: ["gauge", t("Over a limit"), t("Sends more requests than limits allow."), n => t("{n}× over a limit", { n })],
   country: ["globe", t("Refused country or address"), t("Keeps knocking from where it is refused."), n => t("{n}× from a refused country or address", { n })],
-  auth: ["key-round", t("Failed sign-ins"), t("Answers 401 of sites. Some programs cause them in normal work, choose a high number."), n => t("{n}× a failed sign-in", { n })],
+  login: ["key-round", t("Failed sign-ins before websites"), t("Guesses names, passwords or codes on the sign-in page of this proxy."), n => t("{n}× a failed sign-in", { n })],
+  auth: ["lock", t("Failed sign-ins"), t("Answers 401 of sites. Some programs cause them in normal work, choose a high number."), n => t("{n}× a failed sign-in", { n })],
   hand: ["user", t("Added by hand"), "", null] });
 const why = (x, M) => x.module === "hand" ? x.why === "added by hand" ? t("Added by hand") : x.why : M[x.module]?.[3]?.(nf(x.hits)) || x.why;
 const bare = n => n.replace(/\/(32|128)$/, ""), same = (a, b) => JSON.stringify(a) === JSON.stringify(b), tidy = f => ({ ...f });

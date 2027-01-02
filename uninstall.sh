@@ -29,10 +29,11 @@ print("\n[Install]\nWantedBy=multi-user.target")
 P
   ADDRESSES=1
 fi
-systemctl disable --now sslproxyadmin-web sslproxyadmin-agent sslproxyadmin-guard 2>/dev/null || true
-rm -f /etc/systemd/system/sslproxyadmin-{agent,web,guard,update}.service /usr/local/sbin/sslproxyadmin
+systemctl disable --now sslproxyadmin-web sslproxyadmin-agent sslproxyadmin-guard sslproxyadmin-login 2>/dev/null || true
+rm -f /etc/systemd/system/sslproxyadmin-{agent,web,guard,login,update}.service /usr/local/sbin/sslproxyadmin
 systemctl daemon-reload
 if [ -n "${ADDRESSES:-}" ]; then systemctl enable --now sslproxy-addresses 2>/dev/null && echo "The virtual addresses stay, sslproxy-addresses.service adds them."; fi
-rm -rf /opt/sslproxyadmin
-if [ -n "$PURGE" ]; then rm -rf /var/lib/sslproxyadmin; userdel sslproxyadmin 2>/dev/null || true; fi
+rm -rf /opt/sslproxyadmin /etc/sslproxyadmin
+grep -lq "@spa_login" /etc/nginx/snippets/login-*.conf 2>/dev/null && echo "Websites that ask visitors to sign in stay closed without this application. Remove the line include snippets/login-*.conf from their files to open them."
+if [ -n "$PURGE" ]; then rm -rf /var/lib/sslproxyadmin /var/lib/sslproxyadmin-login; userdel sslproxyadmin 2>/dev/null; userdel sslproxyadmin-login 2>/dev/null || true; fi
 echo "SSLProxyAdmin was removed."

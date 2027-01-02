@@ -11,7 +11,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import clientcert, delivery
+from . import clientcert, delivery, login
 from .ngx import ModelError, Node, NgxError, dump, need, parse, quote
 
 ETC = "/etc/nginx"
@@ -445,7 +445,7 @@ def sites(files: dict) -> list[dict]:
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
             out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
-                        "locations": [_path(files, slug, s, n, k) for k, n in enumerate(s.all("location")) if not delivery.is_mirror(n)], "deliver": delivery.site_read(files, s), "mtls": bool(_asks(s)), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
+                        "locations": [_path(files, slug, s, n, k) for k, n in enumerate(s.all("location")) if not delivery.is_mirror(n)], "deliver": delivery.site_read(files, s), "mtls": bool(_asks(s)), "signin": login.of_site(files, s, slug), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
                         "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0],
@@ -528,6 +528,7 @@ if ($request_uri ~* "^[^?]*(?:/\.{1,2}(?:[/?]|$)|//|%2e|%2f|%5c|%00|\\\\)") { se
 if ($http_authorization !~ "^(?:(?:undefined)?$|Basic cHVibGljO[g-v])") { set $without_cert ""; }
 if ($args ~* "(?:^|&)(?:oc-credential|oc-signature|access_token)=") { set $without_cert ""; }
 if ($ssl_client_verify = SUCCESS) { set $without_cert 1; }
+if ($uri = /.spa-login/check) { set $without_cert 1; }
 if ($without_cert = "") { return 403; }
 """
 
@@ -542,6 +543,11 @@ CA_LINE = re.compile(r"(?m)^(\s*ssl_client_certificate\s+)([^\s;]+);")
 def ca_of(t: str) -> str:
     m = CA_LINE.search(t)
     return m[2] if m else ""
+
+
+def _rules(s: Node) -> bool:
+    """Own rules for client certificates, which say the result in $cert_ok."""
+    return any(MTLS.fullmatch(n.args[0])[3] for n in _asks(s))
 
 
 def _asks(s: Node) -> list[Node]:
@@ -599,6 +605,13 @@ def again(files: dict) -> dict:
             with contextlib.suppress(ModelError):                # mtls.conf edited by hand stays as it was
                 ca = ca_of(t) if m[2] else ""
                 out[p] = links_snippet(files, ca) if m[1] else ca_snippet(files, ca)
+    for p, t in files.items():                                   # the sign-in before sites
+        for s in parse(t).all("server") if p.startswith(CONF + "/") and "snippets/login-" in t else []:
+            m = next((m for n in s.all("include") if n.args and (m := login.INC.fullmatch(n.args[0]))), None)
+            o = login.settings(files.get(login.path(m[1]), "")) if m else None
+            if o and o["on"]:
+                with contextlib.suppress(ModelError):
+                    out.update({login.path(m[1]): login.snippet(o, m[1], bool(_asks(s)), _rules(s)), **login.companions({**files, **out})})
     for p, t in files.items():
         if not p.startswith(CONF + "/") or "sub_filter" not in t:
             continue
@@ -777,6 +790,7 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
         for n in inc:
             s.drop(n)
         s.remove("ssl_session_cache", lambda n: "shared:TLS_" in " ".join(n.args))
+    who = login.clean(d["signin"]) if d.get("signin") is not None else login.of_site(files, s, slug)
     body, tmo = str(d.get("body") or "16m").strip(), str(d.get("timeout") or "120s").strip()
     need(SIZE.fullmatch(body), "the size is a number with k, m or g, for example 100m")
     need(TIME.fullmatch(tmo), "the time is a number with s, m or h, for example 120s")
@@ -824,6 +838,7 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     for x, use in ((p, on), (p + ".off", not on)):
         if use and routes or x in files:
             out[x] = delivery.routes_text(slug, routes, groups) if use else None
+    out.update(login.site_write({**files, **{k: v for k, v in out.items() if v}}, s, slug, who, bool(_asks(s)), _rules(s)))
     # WAF of the site
     mode = d.get("waf", "on")
     need(mode in ("on", "detect", "off"), "unknown mode of the WAF")
@@ -873,7 +888,7 @@ def site_delete(files: dict, sid: str) -> dict:
     out: dict = {}
     if len(sv) == 1:
         out[s["file"]] = None
-        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf", clientcert.snippet_path(sid), clientcert.outer_path(sid), delivery.routes_file(sid), delivery.routes_file(sid) + ".off", f"{SNIP}/proxy-{sid}.conf"):
+        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf", clientcert.snippet_path(sid), login.path(sid), clientcert.outer_path(sid), delivery.routes_file(sid), delivery.routes_file(sid) + ".off", f"{SNIP}/proxy-{sid}.conf"):
             if p in files:
                 out[p] = None
     else:

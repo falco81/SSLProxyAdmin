@@ -218,7 +218,7 @@ def stage(version: str, data: bytes, sig: bytes) -> None:
         raise ReleaseError("the update service did not start: " + r.stderr.strip()[:500])
 
 
-KEEP = [APP + "/app", APP + "/package", *(f"/etc/systemd/system/sslproxyadmin-{x}.service" for x in ("agent", "web", "guard", "update")), "/usr/local/sbin/sslproxyadmin"]
+KEEP = [APP + "/app", APP + "/package", *(f"/etc/systemd/system/sslproxyadmin-{x}.service" for x in ("agent", "web", "guard", "login", "update")), "/usr/local/sbin/sslproxyadmin"]
 PREVIOUS = APP + "/previous"
 
 
@@ -243,7 +243,7 @@ def _restore_previous() -> None:
             _remove(p)
             subprocess.run(["cp", "-a", f"{PREVIOUS}/{i}", p], check=True)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "restart", "sslproxyadmin-agent", "sslproxyadmin-web", "sslproxyadmin-guard"], check=True)
+    subprocess.run(["systemctl", "restart", "sslproxyadmin-agent", "sslproxyadmin-web", "sslproxyadmin-guard", "sslproxyadmin-login"], check=True)
 
 
 def install() -> int:

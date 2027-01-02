@@ -32,9 +32,9 @@ WINDOW = 100                                          # sentences sent before an
 # what can send an address to the router: times, in minutes, for hours
 MODULES = {
     "waf": (True, 5, 10, 24), "ips": (True, 2, 10, 72), "trap": (True, 1, 10, 168), "fake": (True, 1, 10, 72), "noname": (True, 3, 60, 24),
-    "bot": (False, 30, 10, 24), "missing": (False, 40, 10, 24), "limit": (False, 100, 10, 6), "country": (False, 20, 60, 24), "auth": (False, 30, 10, 12)}
+    "bot": (False, 30, 10, 24), "missing": (False, 40, 10, 24), "limit": (False, 100, 10, 6), "country": (False, 20, 60, 24), "auth": (False, 30, 10, 12), "login": (True, 15, 10, 24)}
 WHY = {"waf": "attacks refused by the WAF", "ips": "known attacks", "trap": "opened a trap", "fake": "pretends to be a search engine", "noname": "requests without a known name",
-       "bot": "refused requests of a robot", "missing": "missing pages", "limit": "times over a limit", "country": "requests from a refused country or address", "auth": "failed sign-ins", "hand": "added by hand"}
+       "bot": "refused requests of a robot", "missing": "missing pages", "limit": "times over a limit", "country": "requests from a refused country or address", "auth": "failed sign-ins", "login": "failed sign-ins before websites", "hand": "added by hand"}
 BASE = {"mode": "off", "host": "", "port": 8729, "tls": True, "pin": "", "user": "sslproxyadmin", "password": "", "list4": "SSLProxyAdmin", "list6": "SSLProxyAdmin", "v6": 64, "again": 2, "max": 5000, "every": 30, "skip": []}
 
 

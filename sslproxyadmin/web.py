@@ -424,10 +424,20 @@ def cert_use(r, d):
     return change(r, f, model.ca_default(f["files"], x["path"]) if ca else model.tls_default(f["files"], x["path"], x["key_path"]), "certificate for all sites", d)
 
 
+def known_ways(s: dict) -> None:
+    """A site can ask for signing in only through connectors that exist."""
+    who = s.get("signin")
+    if isinstance(who, dict) and who.get("on"):
+        ways = agent.call("login")
+        for k, l in (("dir", "dirs"), ("otp", "otps")):
+            model.need(not who.get(k) or any(x["id"] == who[k] for x in ways[l]), "this connector does not exist any more")
+
+
 @route("POST", "/sites", "operator")
 def site_save(r, d):
     f = files()
     own_cert(d["site"])
+    known_ways(d["site"])
     ch, sid = model.site_save(f["files"], d.get("id"), d["site"])
     return {**change(r, f, ch, f"site {d['site']['names'][0]}", d), "site": sid, "walls": web_walls(d)}
 
@@ -840,6 +850,7 @@ def publish(r, d):
     f = files()
     cur, ch, s = dict(f["files"]), {}, dict(d["site"])
     own_cert(s)
+    known_ways(s)
 
     def put(x):
         ch.update(x)
@@ -1015,7 +1026,8 @@ def proxy(method, path, op, role="viewer", sudo=False, keys=(), note=None):
         a = {k: src[k] for k in keys if k in src}
         res = agent.call(op, **a, **({"user": r.name} if method == "POST" and op in USERS else {}), **({"client": r.ip} if op == "fw_apply" else {}))
         if note and not d.get("dry"):
-            r.audit(note, ", ".join(f"{k}={v}" for k, v in a.items() if k not in ("password", "key", "data", "cert", "v4", "v6", "sha", "sysctl", "add"))[:300])
+            said = {**a, **({"item": a["item"].get("name", "")} if isinstance(a.get("item"), dict) else {})}       # a connector carries passwords
+            r.audit(note, ", ".join(f"{k}={v}" for k, v in said.items() if k not in ("password", "key", "data", "cert", "v4", "v6", "sha", "sysctl", "add"))[:300])
         return res
 
 
@@ -1034,12 +1046,28 @@ proxy("GET", "/log/sum", "log_sum", keys=(*TIME, "kind", "q"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/checks", "checks", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/signins", "signins", keys=(*TIME, "q", "limit", "offset"))
+
+
+@route("GET", "/login-ways")
+def login_ways(r, d):
+    """Connectors. Those who may not change them see only names."""
+    c = agent.call("login")
+    return c if r.user["role"] == "admin" else {**c, **{k: [{x: y[x] for x in ("id", "name", "kind", "groups", "sites") if x in y} for y in c[k]] for k in ("dirs", "otps")}}
+
+
+proxy("POST", "/login-ways", "login_set", "admin", keys=("kind", "id", "item"), note="login.set")
+proxy("POST", "/login-ways/delete", "login_delete", "admin", keys=("kind", "id"), note="login.delete")
+proxy("POST", "/login-ways/test", "login_test", "admin", keys=("kind", "id", "item", "user", "password", "groups"))
+proxy("POST", "/login-ways/groups", "login_groups", "operator", keys=("id", "part", "item"))
+proxy("GET", "/login-people", "login_sessions")
+proxy("POST", "/login-people/end", "login_end", "operator", keys=("ids", "site"), note="login.end")
 proxy("GET", "/apps", "apps")
 proxy("POST", "/apps", "apps", "operator", keys=("look",))
 proxy("GET", "/cache", "cache")
 proxy("POST", "/cache/clear", "cache_clear", "operator", note="cache cleared")
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
-NAMED = {"/log", "/log/sum", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks", "/checks"}      # answers with names of their addresses
+NAMED = {"/log", "/log/sum", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks", "/checks", "/signins", "/login-people"}      # answers with names of their addresses
 
 
 @route("GET", "/names")

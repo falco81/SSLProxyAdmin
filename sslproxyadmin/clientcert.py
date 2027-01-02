@@ -196,6 +196,7 @@ def snippet(c: dict, slug: str, tls: str, links: str = "", log: bool = True) -> 
         if c["nets"]:
             a(f"if ($cert_net_{v}) {{ set $without_cert 1; }}")
         a("if ($cert_ok) { set $without_cert 1; }")
+        a("if ($uri = /.spa-login/check) { set $without_cert 1; }          # a question of nginx itself, the request was let in already")
         a('if ($without_cert = "") { return ' + (c["deny"] if c["deny"] in ("403", "444") else "302 " + q(c["deny"])) + "; }")
     if c["pass"]:
         a("\n# what the backend learns; headers with these names from visitors are always replaced")

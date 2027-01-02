@@ -39,6 +39,11 @@ const { chromium } = require("playwright");
     const tabs = p.locator(".tabs button, .tabs a"), k = await tabs.count();
     for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); await pinned(); }
     if (u === "/blocked") for (const v of ["", "&view=what"]) { at = `${u}?tab=mikrotik${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
+    if (u === "/logs") { at = u + " > sign-ins"; await p.goto(B + "/logs?kind=sign"); await p.waitForTimeout(700); await look(); }
+    if (u === "/signin" && await p.locator("main > * button .ico").count()) {      // forms of both kinds of connectors with everything unfolded, nothing is saved
+      await p.goto(B + u); await p.waitForTimeout(500); const D = "[data-layer] ", N = p.getByRole("button", { name: /^(New directory|New server of codes|Connect a|Nový adresář|Nový server kódů|Připojit )/ });
+      for (let k = 0; k < await N.count(); k++) { at = `${u} > new ${k + 1}`; await N.nth(k).click(); await p.waitForTimeout(250); await p.locator(D + ".fold").click(); const c = p.locator(D + ".choice button"); for (let i = 0; i < await c.count(); i++) { await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await look(); await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
+    }
     if (u === "/blocked") for (const v of ["what", "log"]) { at = `${u}?view=${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
     if (u === "/vips" && await p.locator("main .head button").count()) {      // both forms of a new address and the one of an existing address, nothing is saved
       const D = "[data-layer] "; for (let k = 0; k < 2; k++) { await p.locator("main .head button").nth(k).click(); await p.waitForTimeout(250); const c = p.locator(D + ".choice button, " + D + ".seg button"); for (let i = 0; i < await c.count(); i++) { at = `${u} > new ${k + 1}, choice ${i + 1}`; await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }

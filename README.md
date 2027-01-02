@@ -20,6 +20,7 @@
 - **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript, self-hosted applications and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
 - **Knows what you publish.** It recognizes applications behind the websites and can use only the signatures that they need. While one website is not recognized, nothing is left out.
 - **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
+- **Signs people in before a website**: with an account from Active Directory or LDAP, one-time codes over RADIUS, a certificate, or their combination, and only members of chosen groups.
 - **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
 - **Log of robots and traps**: which programs read the sites, what they opened and how it ended, with charts for a day, a week or a month.
 - **Attackers to a MikroTik router**: fills its own IPv4 and IPv6 address list over the RouterOS API, so the router can drop them before they reach this server. Addresses and reasons are in Blocked addresses, the connection is in Settings. Addresses that are always allowed are one list for this server and the router.
@@ -77,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.29.0.tar.gz
-tar xzf sslproxyadmin-1.29.0.tar.gz
-bash sslproxyadmin-1.29.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.0.tar.gz
+tar xzf sslproxyadmin-1.30.0.tar.gz
+bash sslproxyadmin-1.30.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -188,6 +189,45 @@ A path of a website with an `https://` target and a TCP port with an encrypted c
 Checks of groups can sign in with a client certificate too, and can require a version of TLS, one of chosen ciphers, and a certificate of the server that stays valid for some days. TCP checks can be encrypted, for example for IMAPS.
 
 The certificates are chosen from **Certificates**. They are files in `/etc/nginx/cert`, `NAME.pem` with `NAME.key`, so acme-agent or another program can renew them. nginx takes a new file after a reload, checks with the next check. The same name must be allowed in the policy of acme-agent.
+
+## Sign-in of visitors
+
+A website can ask people to sign in before it opens. The proxy shows its own page; until then nothing of the website is reachable. It is turned on
+for each website, in its settings or in the wizard of a new one.
+
+**Connectors** are in *Sign-in of visitors*:
+
+- **Directories**: Active Directory or another LDAP directory, as many as you need. LDAPS and StartTLS with verification of the certificate, more
+  servers, an ordinary account for looking people up, and groups whose members may enter, also through a group inside a group.
+- **Servers of one-time codes** over RADIUS. The application makes no codes itself. Add the proxy on your server as a RADIUS client, in the mode
+  where the code is sent alone without a password, because the proxy asks the directory for the password.
+
+The test of a connector shows every step: the server, encryption, the account, the person, groups and the password.
+
+| Steps | What happens |
+| --- | --- |
+| Password | name and password from the directory |
+| Code, then password | name and code first; the page for the password appears only after a right code, with the same name |
+| Only a code | name and code |
+
+**Certificates of people** from the authority of your domain can replace the password (the code is still asked for when it is on), replace everything,
+or be needed in addition. The person is found in the directory by the sign-in name in the certificate; a certificate with the SID of another account is
+refused. Client certificates that have nothing to do with a directory work as before, with sign-in or without it.
+
+**Protection of the page.** The WAF and the IPS of the website watch it too, and it has the stricter limit of requests for sign-ins. Wrong attempts are
+counted for the account and for the address. Who goes on guessing is blocked as an address: *Failed sign-ins before websites* is one of the reasons of
+automatic blocking, and one of the modules for the address list of a MikroTik router. Keep the number of attempts lower than in the directory, so that
+a stranger cannot lock accounts there.
+
+People who are signed in can be seen and signed out. Their account is looked at again every ten minutes; when it is disabled or leaves the group, the
+session ends. Everything is in *Logs, Sign-ins (AAA)*: who, where, how, why not, and for how long.
+
+Good to know:
+
+- When the service `sslproxyadmin-login` does not run, websites with sign-in stay closed.
+- Programs that cannot show a page, for example synchronization of files, need an open path or a network that does not sign in.
+- Redirects and fixed answers of nginx are given also without signing in.
+- The website can get the name, the address and the groups of the person in headers. It must accept them only from this proxy.
 
 ## Rules for client certificates
 
@@ -300,6 +340,7 @@ sslproxyadmin passwd admin
 |---|---|
 | `/opt/sslproxyadmin` | the application |
 | `/var/lib/sslproxyadmin` | accounts, statistics, history, the key that opens stored passwords |
+| `/etc/sslproxyadmin`, `/var/lib/sslproxyadmin-login` | connectors for the sign-in service, and who is signed in |
 | `/var/lib/sslproxyadmin/before-restore` | the state before the last three restores |
 | `/var/backups/sslproxyadmin` | nightly backups of versions before 1.2.0, they are not locked and no new ones are made |
 | `/etc/nginx` | the configuration, the only source of truth |

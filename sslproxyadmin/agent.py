@@ -13,6 +13,7 @@ import glob
 import grp
 import gzip
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -36,7 +37,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, apps, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, traffic, vip, vipnet
+from . import __version__, apps, backtest, balance, clientcert, collect, delivery, fw, login, mikrotik, model, monitor, people, plan, query, radius, release, shield, traffic, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -178,6 +179,8 @@ def prepare(changes: dict, now: dict | None = None) -> None:
             write(p, "" if p != shield.ET else "# nothing has been downloaded yet\n", 0o644)
     if changes.get(shield.SHIELD):
         arrange(shield.read(changes)["feeds"], shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
+    if login.KEY in t:
+        login_ready()
     selinux_ports({**(now or {}), **changes})
     if changes.get(vip.FILE) or vip.FILE in (now or {}):
         vipnet.nonlocal_bind()                                   # nginx opens the addresses already when it tries the configuration
@@ -704,8 +707,8 @@ hints: dict = {}
 def op_suggest(a):
     """Values of one field of a log in the chosen time, most frequent first. `q` is the rest of the filter."""
     kind, field, part, q = str(a.get("kind")), str(a.get("field")), str(a.get("part") or "")[:200], str(a.get("q") or "")[:query.MAX]
-    if kind in ("waf", "bots", "blocks", "monitor"):
-        need(field in {"waf": collect.WAF_FIELDS, "bots": collect.BOT_FIELDS, "blocks": collect.BLOCK_FIELDS, "monitor": collect.MON_FIELDS}[kind], "unknown field")
+    if kind in ("waf", "bots", "blocks", "monitor", "sign"):
+        need(field in {"waf": collect.WAF_FIELDS, "bots": collect.BOT_FIELDS, "blocks": collect.BLOCK_FIELDS, "monitor": collect.MON_FIELDS, "sign": collect.SIGN_FIELDS}[kind], "unknown field")
         return {"values": COL.values(kind, field, part, window(a, 24), q)}
     need(field in collect.LOG_FIELDS.get(kind, {}), "unknown field")
     key = (kind, q, a.get("hours"), a.get("from"), a.get("to"))
@@ -1975,10 +1978,10 @@ def op_waf_try(a):
 
 def op_ban_config(a):
     if "on" in a:
-        o = {"on": bool(a["on"]), "traps": bool(a.get("traps")), "fake": bool(a.get("fake")), **{k: int(a.get(k) or 0) for k in ("hits", "minutes", "hours", "missing", "limit", "bot")}}
-        need((o["hits"] == 0 or 2 <= o["hits"] <= 1000) and 1 <= o["minutes"] <= 1440 and 1 <= o["hours"] <= 8760 and all(o[k] == 0 or 5 <= o[k] <= 100000 for k in ("missing", "limit", "bot")), "a number is out of range")
+        o = {"on": bool(a["on"]), "traps": bool(a.get("traps")), "fake": bool(a.get("fake")), **{k: int(a.get(k) or 0) for k in ("hits", "minutes", "hours", "missing", "limit", "bot")}, "login": int(a.get("login", 20) or 0)}
+        need((o["hits"] == 0 or 2 <= o["hits"] <= 1000) and 1 <= o["minutes"] <= 1440 and 1 <= o["hours"] <= 8760 and all(o[k] == 0 or 5 <= o[k] <= 100000 for k in ("missing", "limit", "bot", "login")), "a number is out of range")
         config(ban=o)
-    return {"on": False, "hits": 10, "minutes": 10, "hours": 24, "traps": True, "fake": False, "missing": 0, "limit": 0, "bot": 0, **(config().get("ban") or {})}
+    return {"on": False, "hits": 10, "minutes": 10, "hours": 24, "traps": True, "fake": False, "missing": 0, "limit": 0, "bot": 0, "login": 20, **(config().get("ban") or {})}
 
 
 acts: dict = {}                                                  # {(ip, what): [times]} of the last minutes
@@ -2017,8 +2020,8 @@ def behaviour(b: dict, now: int) -> list:
         del acts[k]
     for (ip, what), v in acts.items():
         v[:] = [t for t in v if t >= now - b["minutes"] * 60][-100000:]
-        if what in ("missing", "limit", "bot") and b[what] and len(v) >= b[what]:
-            out.setdefault(ip, {"missing": f"{len(v)} missing pages", "limit": f"{len(v)} times over a limit", "bot": f"{len(v)} refused requests of a robot"}[what])
+        if what in ("missing", "limit", "bot", "login") and b[what] and len(v) >= b[what]:
+            out.setdefault(ip, {"missing": f"{len(v)} missing pages", "limit": f"{len(v)} times over a limit", "bot": f"{len(v)} refused requests of a robot", "login": f"{len(v)} failed sign-ins before websites"}[what])
     return list(out.items())
 
 
@@ -2147,6 +2150,207 @@ def op_mikrotik_ban(a):
     if a.get("net"):
         asked(ROUTER.hand, str(a["net"]), int(a.get("hours") or 24), str(a.get("note") or ""), str(a.get("user") or "admin"))
     return {"ok": True}
+
+
+# ------------------------------------------------- sign-in before websites
+
+LOGIN, LOGIN_USER = "/etc/sslproxyadmin/login.json", "sslproxyadmin-login"      # what the service reads; only root can change it
+
+
+def login_conf() -> dict:
+    return config().get("login") or {}
+
+
+def login_ready() -> None:
+    """The secret shared by nginx and the service, and the file for the service. Nothing happens when all is there."""
+    c = login_conf()
+    if not re.fullmatch(r"[0-9a-f]{64}", str(c.get("key"))):
+        c = {**c, "key": os.urandom(32).hex()}
+        config(login=c)
+    t = f'proxy_set_header X-Login-Key "{login_key("nginx")}";\n'
+    if read(login.KEY) != t and os.path.isdir(model.ETC):
+        write(login.KEY, t, 0o600)
+    t = json.dumps(c)
+    if read(LOGIN) != t:
+        gid = pwd.getpwnam(LOGIN_USER).pw_gid
+        os.makedirs(os.path.dirname(LOGIN), mode=0o755, exist_ok=True)
+        os.chmod(os.path.dirname(LOGIN), 0o755)
+        tmp = LOGIN + ".new"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(t)
+        os.chown(tmp, 0, gid)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, LOGIN)
+        code, out = run("systemctl", "restart", "sslproxyadmin-login")      # people stay signed in, it keeps them in its database
+        if code:
+            print("sign-in service:", out.strip()[-300:], flush=True)
+
+
+def login_key(name: str) -> str:
+    return hmac.new(str(login_conf().get("key", "")).encode(), name.encode(), "sha256").hexdigest()
+
+
+def login_ask(path: str, **a):
+    c = http.client.HTTPConnection("127.0.0.1", login.PORT, timeout=8)
+    try:
+        c.request("POST", "/admin/" + path, json.dumps(a), {"X-Login-Admin": login_key("admin"), "Content-Type": "application/json"})
+        r = c.getresponse()
+        b = r.read(32 << 20)
+        need(r.status == 200, "the sign-in service refused the question")
+        return json.loads(b)
+    except (OSError, ValueError, http.client.HTTPException):
+        raise AgentError("the sign-in service does not answer") from None
+    finally:
+        c.close()
+
+
+def login_use() -> dict:
+    """{kind: {connector: [sites]}}"""
+    out: dict = {"dirs": {}, "otps": {}}
+    for s in model.sites(nginx_files()):
+        for k, f in (("dirs", "dir"), ("otps", "otp")):
+            if s["signin"][f]:
+                out[k].setdefault(s["signin"][f], []).append({"id": s["id"], "name": s["names"][0], "on": s["signin"]["on"]})
+    return out
+
+
+def op_login(_):
+    c, use = login.shown(login_conf()), login_use()
+    for k in login.SECRET:
+        for x in c[k]:
+            x["sites"] = use[k].get(x["id"], [])
+    return {**c, "up": run("systemctl", "is-active", "sslproxyadmin-login")[1].strip() == "active"}
+
+
+def op_login_set(a):
+    c, kind = login_conf(), a.get("kind")
+    if kind == "guard":
+        config(login={**c, "guard": login.guard(a.get("item") or {})})
+        login_ready()
+        return {"ok": True}
+    need(kind in login.SECRET, "unknown connector")
+    l = list(c.get(kind) or [])
+    old = next((x for x in l if x["id"] == a.get("id")), None)
+    need(old or not a.get("id"), "this connector does not exist any more")
+    new = login.connector(kind, a.get("item") or {}, old, {x["id"] for x in l})
+    need(len(l) < 50, "the list is too long")
+    config(login={**c, kind: [new if x is old else x for x in l] if old else [*l, new]})
+    login_ready()
+    return {"ok": True, "id": new["id"]}
+
+
+def op_login_delete(a):
+    c, kind, i = login_conf(), a.get("kind"), a.get("id")
+    need(kind in login.SECRET, "unknown connector")
+    used = login_use()[kind].get(i)
+    need(not used, "a website uses this connector: " + ", ".join(x["name"] for x in used or []))
+    config(login={**c, kind: [x for x in c.get(kind) or [] if x["id"] != i]})
+    login_ready()
+    return {"ok": True}
+
+
+def login_item(a, kind: str) -> dict:
+    """A connector from a form that may not be saved yet; the stored password is used only for the same servers."""
+    old = next((x for x in login_conf().get(kind) or [] if x["id"] == a.get("id")), None)
+    return login.connector(kind, {"name": "test", **{k: v for k, v in (a.get("item") or {}).items() if v not in ("",) or k != "name"}}, old, set())
+
+
+def op_login_test(a):
+    """Steps of a check of a connector: [{step, ok, ...}]. Passwords and codes are never stored or returned."""
+    kind, out = a.get("kind"), []
+    need(kind in login.SECRET, "unknown connector")
+    x, user, pw = login_item(a, kind), str(a.get("user") or "").strip(), str(a.get("password") or "")
+    if kind == "otps":
+        need(user and pw, "enter a name and a code")
+        for s in x["servers"]:                                   # every server alone; a code can be used only once, so the first answer ends it
+            try:
+                r = radius.ask({**x, "servers": [s]}, user, pw)
+                out.append({"step": "radius", "ok": r["answer"] != "reject", "server": s, "answer": r["answer"], "say": r["message"], "ms": r["ms"]})
+                break
+            except radius.RadiusError as e:
+                out.append({"step": "radius", "ok": False, "server": s, "code": e.code, "say": e.say})
+        return {"steps": out}
+
+    def seen(what, s, e):
+        if what == "failed":
+            last = next((o for o in out if o["server"] == s), None)
+            o = {"step": "bind" if last else "server", "ok": False, "server": s, "code": e.code, "say": e.say}
+            out.append(o)
+        else:
+            out.append({"step": "server", "ok": True, "server": s, "tls": e.version})
+    try:
+        for s in x["servers"]:
+            with contextlib.suppress(people.LdapError):
+                people.connect({**x, "servers": [s]}, step=seen).close()
+        with people.connect(x) as c:
+            b = people.base(c, x)
+            out.append({"step": "account", "ok": True, "base": b})
+            for g in x["groups"]:
+                out.append({"step": "group", "ok": bool(people.group(c, x, g)), "name": g})
+            if user:
+                e = people.find(c, x, user)
+                if not e:
+                    out.append({"step": "person", "ok": False})
+                    return {"steps": out}
+                o, bad = people.person(e, x), people.state(e, x)
+                out.append({"step": "person", "ok": not bad, "state": bad, **{k: o[k] for k in ("dn", "sam", "upn", "name", "mail")}})
+                for g in dict.fromkeys(x["groups"] + [str(g) for g in a.get("groups") or []][:50]):
+                    out.append({"step": "member", "ok": people.member(c, x, e, g), "name": g})
+                if pw:
+                    try:
+                        people.connect(x, o["dn"], pw).close()
+                        out.append({"step": "password", "ok": True})
+                    except people.LdapError as e2:
+                        out.append({"step": "password", "ok": False, "code": e2.code, "say": e2.say})
+    except people.LdapError as e:
+        if not any(not o["ok"] for o in out):
+            out.append({"step": "account", "ok": False, "code": e.code, "say": e.say})
+    return {"steps": out}
+
+
+def op_login_groups(a):
+    """Groups of a directory for the choice in the web."""
+    x = login_item(a, "dirs") if a.get("item") else next((x for x in login_conf().get("dirs") or [] if x["id"] == a.get("id")), None)
+    need(x, "this connector does not exist any more")
+    try:
+        with people.connect(x) as c:
+            return {"groups": people.seek_groups(c, x, str(a.get("part") or "").strip()[:100])}
+    except people.LdapError as e:
+        return {"groups": [], "error": e.code, "say": e.say}
+
+
+def op_login_sessions(_):
+    l = login_ask("sessions")
+    names = {s["id"]: s["names"][0] for s in model.sites(nginx_files())}
+    return {"l": [{**x, "host": names.get(x["site"], x["site"])} for x in l]}
+
+
+def op_login_end(a):
+    return login_ask("end", ids=[str(x) for x in a.get("ids") or []], site=str(a.get("site") or ""))
+
+
+LOGIN_LOG = threading.Lock()
+GUESS = ("password", "code", "unknown", "many", "cert_other")    # failures that guessing makes
+login_fails: list = []                                           # (ip, "login", program, site) for automatic blocking and the router
+
+
+def login_log() -> None:
+    """New rows of the sign-in service go to the same database as the other logs."""
+    with contextlib.suppress(AgentError), LOGIN_LOG:
+        last = COL.q("SELECT src, t FROM sign ORDER BY id DESC LIMIT 1") or [{"src": 0, "t": 0}]
+        rows = login_ask("log", after=last[0]["src"], since=last[0]["t"] + 1)
+        if rows:
+            names = {s["id"]: s["names"][0] for s in model.sites(nginx_files())}
+            COL.signed([{**r, "host": names.get(r["site"], r["site"]), "cc": country(r["ip"])} for r in rows])
+            login_fails.extend((r["ip"], "login", r["ua"], names.get(r["site"], r["site"])) for r in rows if r["act"] == "fail" and r["why"] in GUESS and r["t"] > time.time() - 900)
+
+
+def op_signins(a):
+    """Log of sign-ins before websites."""
+    login_log()
+    return COL.signs(window(a, 168), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
 
 
 # ------------------------------------------------- whole backups and restores
@@ -2458,6 +2662,8 @@ def _restore(a) -> dict:
                         m = mikrotik.settings(d["mikrotik"])
                         op_mikrotik_set({**m, "mode": m["mode"] if m["password"] or m["mode"] != "on" else "off"})
                         join_allowed(str(a.get("user", ""))[:80])
+                if isinstance(d.get("login"), dict):
+                    login_restore(d["login"])
             elif p == STATS:
                 COL.load(staged(p))
             elif backup_kind(p) == "app":
@@ -2467,6 +2673,25 @@ def _restore(a) -> dict:
             s = lambda b: None if b is None else b.decode("utf-8", "replace")
             remember({p: s(before[p]) for p in hist}, {p: s(todo[p]) for p in hist}, str(a.get("user", ""))[:80], "imported from a package" if a.get("partial") else "restored from a backup")
         return {"changed": sorted([*todo, *[p for p in files if backup_kind(p) == "app"]])}
+
+
+def login_restore(d: dict) -> None:
+    """Connectors of a backup, with the same checks as from the web. Those without a password are left out unless they are here already."""
+    c = login_conf()
+    for kind, sec in login.SECRET.items():
+        l = list(c.get(kind) or [])
+        for x in d.get(kind) or []:
+            with contextlib.suppress(model.ModelError, TypeError, ValueError, AttributeError):
+                old = next((y for y in l if y["id"] == x.get("id")), None)
+                if not login.ID.fullmatch(str(x.get("id"))) or not x.get(sec) and not old:
+                    continue
+                new = {**login.connector(kind, x, old, {y["id"] for y in l}), "id": x["id"]}
+                l = [new if y is old else y for y in l] if old else [*l, new]
+        c = {**c, kind: l}
+    with contextlib.suppress(model.ModelError):
+        c["guard"] = login.guard({**login.GUARD, **(d.get("guard") or {})})
+    config(login=c)
+    login_ready()
 
 
 def op_client_certs(a):
@@ -3026,6 +3251,8 @@ def op_advice(a):
         add("less", 0, cpu=max(2, need_cpu), ram=-(-int(ram) // gb) * gb)
     if sh["installed"] and any(x.get("all") for x in sh["sites"].values()) and run("systemctl", "is-active", "sslproxyadmin-guard")[1].strip() != "active":
         add("guard", 3)
+    if any(s["signin"]["on"] for s in model.sites(f)) and run("systemctl", "is-active", "sslproxyadmin-login")[1].strip() != "active":
+        add("login", 3)
     advisor.update(at=now, list=sorted(L, key=lambda x: -x["level"]), facts={"cpu": round(cpu), "mem": round(mem), "cpus": cpus, "ram": m["MemTotal"], "want_ram": int(ram), "want_cpu": need_cpu, "workers": workers, "worker_rss": each, "waf_sites": waf_sites, "hours": round(hours),
                    "requests": s["total"], "conn": conn, "et": config().get("et", {}).get("n", 0) if ips["et"] != "off" else 0, "nets": sum(x.get("n", 0) for k, x in config().get("feeds", {}).items() if k in sh["feeds"])})
     return advisor
@@ -3048,6 +3275,11 @@ def watch_logs():
                 robots_at = m
                 COL.classify = shield.classify(shield.read({shield.SHIELD: read(shield.SHIELD)}) if m else shield.read({}))
             ev = COL.step()
+            if n % 2 == 0 and login.in_use(config()):
+                login_log()
+            fails = [login_fails.pop(0) for _ in range(len(login_fails))]
+            COL.acts += [x[:3] for x in fails]
+            COL.reqs += fails
             if ev or COL.acts or acts:
                 auto_ban(ev)
             if ROUTER and (ev or COL.reqs):
@@ -3170,6 +3402,7 @@ def main():
         os.makedirs(d, mode=0o700, exist_ok=True)
     lock = open(STATE + "/lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    login_ready()
     COL = collect.Collector(STATE + "/stats.db", country)
     with contextlib.suppress(OSError, ValueError, sqlite3.Error):
         if not COL.q("SELECT 1 FROM block LIMIT 1"):             # the log is newer than the list

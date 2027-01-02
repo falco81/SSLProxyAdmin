@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import query, shield
+from . import login, query, shield
 
 LOGS = "/var/log/nginx"
 AUDIT = LOGS + "/modsec/audit.log"
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS block(id INTEGER PRIMARY KEY, t INTEGER, ip TEXT, cc 
 CREATE INDEX IF NOT EXISTS block_t ON block(t);
 CREATE TABLE IF NOT EXISTS mon(id INTEGER PRIMARY KEY, t INTEGER, kind TEXT, service TEXT, addr TEXT, act TEXT, why TEXT, code INTEGER, got TEXT, ms INTEGER, days INTEGER, lasted INTEGER);
 CREATE INDEX IF NOT EXISTS mon_t ON mon(t);
+CREATE TABLE IF NOT EXISTS sign(id INTEGER PRIMARY KEY, src INTEGER, t INTEGER, site TEXT, act TEXT, why TEXT, user TEXT, ip TEXT, cc TEXT, how TEXT, dir TEXT, otp TEXT, ua TEXT, more TEXT, lasted INTEGER);
+CREATE INDEX IF NOT EXISTS sign_t ON sign(t);
 CREATE INDEX IF NOT EXISTS mon_s ON mon(kind, service, addr, id);
 CREATE TABLE IF NOT EXISTS flow(tab TEXT, t INTEGER, k TEXT, down INTEGER, up INTEGER, most INTEGER, PRIMARY KEY(tab, k, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sys(t INTEGER PRIMARY KEY, cpu REAL, mem REAL, rx INTEGER, tx INTEGER);
@@ -231,7 +233,7 @@ class Collector:
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
-                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "mon", "sys", "flow"):
+                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "mon", "sign", "sys", "flow"):
                         if t in have:
                             cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
                             there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
@@ -340,7 +342,7 @@ class Collector:
                     w = "trap" if r["sh"] == "trap" else "bot" if k == "bots" and r["sh"] == "bot" else "limit" if k == "limited" else "missing" if r["status"] == 404 and site else "fake" if SEARCH.search(r["ua"]) and r["status"] != 444 else ""
                     if w:
                         self.acts.append((r["ip"], w, r["ua"]))
-                    w = w if w and w != "missing" else "noname" if k == "other" else "country" if k == "geo" else "auth" if r["status"] == 401 and site else w
+                    w = w if w and w != "missing" else "noname" if k == "other" else "country" if k == "geo" else "auth" if r["status"] == 401 and site and f"127.0.0.1:{login.PORT}" not in r["up"] else w
                     if w:
                         self.reqs.append((r["ip"], w, r["ua"], site))
                 d = mins.setdefault((r["t"] // 60 * 60, site), dict.fromkeys(COLS, 0))
@@ -413,6 +415,7 @@ class Collector:
             self.db.execute("DELETE FROM waf WHERE t<? OR id<(SELECT MAX(id) FROM waf)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM bot WHERE t<? OR id<(SELECT MAX(id) FROM bot)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM block WHERE t<?", (now - max(days, 30) * 86400,))
+            self.db.execute("DELETE FROM sign WHERE t<? OR id<(SELECT MAX(id) FROM sign)-500000", (now - max(days, 90) * 86400,))
             self.db.execute("DELETE FROM mon WHERE t<? OR id<(SELECT MAX(id) FROM mon)-200000", (now - max(days, 30) * 86400,))
             self.db.execute("DELETE FROM flow WHERE t<?", (now - 400 * 86400,))
             self.db.execute("DELETE FROM flow WHERE tab='minute' AND t<?", (now - 8 * 86400,))
@@ -565,6 +568,21 @@ class Collector:
                 "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='add') stop, SUM(act<>'add') pass FROM block WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
 
     # ---- active monitors
+    def signed(self, rows: list[dict]) -> None:
+        """Rows of the sign-in service."""
+        with self.lock, self.db:
+            self.db.executemany("INSERT INTO sign(src,t,site,act,why,user,ip,cc,how,dir,otp,ua,more,lasted) VALUES(:id,:t,:host,:act,:why,:user,:ip,:cc,:how,:dir,:otp,:ua,:more,:lasted)", rows)
+
+    def signs(self, span, q: str = "", limit: int = 50, offset: int = 0) -> dict:
+        when, a, scale = self._when("sign", span)
+        c, p = query.sql(query.parse(q, SIGN_FIELDS), SIGN_FIELDS, SIGN_WORDS)
+        cond, a2, step = f"{when} AND {c}", [*a, *p], scale["step"]
+        top = lambda col, more="", n=12: self.q(f"SELECT {col} k, COUNT(*) n, SUM(act='fail') bad FROM sign WHERE {when} AND {col}<>'' {more} GROUP BY 1 ORDER BY n DESC LIMIT {n}", *a)
+        return {"rows": self.q(f"SELECT * FROM sign WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a2), **scale,
+                **self.q(f"SELECT COUNT(*) total, COALESCE(SUM(act='in'),0) ok, COALESCE(SUM(act='fail'),0) fail, COALESCE(SUM(act='error'),0) error, COUNT(DISTINCT CASE WHEN act='in' THEN lower(user) END) people FROM sign WHERE {cond}", *a2)[0],
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act IN ('fail','error')) stop, SUM(act='in') pass FROM sign WHERE {cond} GROUP BY 1 ORDER BY 1", *a2),
+                "sites": top("site", n=100), "acts": top("act"), "why": top("why", "AND act IN ('fail','error')"), "users": top("user"), "ips": self.q(f"SELECT ip k, MAX(cc) cc, COUNT(*) n, SUM(act='fail') bad FROM sign WHERE {when} GROUP BY 1 ORDER BY n DESC LIMIT 12", *a)}
+
     def checked(self, name: str, addr: str, act: str, r: dict, t: int = 0) -> None:
         """Writes down what a monitor found: down, up, ready (waits for a person) or fail (one failed check, not enough yet).
 
@@ -602,7 +620,7 @@ class Collector:
 
     def values(self, kind: str, field: str, part: str, span, q: str) -> list[dict]:
         """What one field holds in the chosen time, most frequent first."""
-        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("block", BLOCK_FIELDS, ("ip", "note", "by")) if kind == "blocks" else ("mon", MON_FIELDS, MON_WORDS) if kind == "monitor" else ("bot", BOT_FIELDS, ("req", "path", "name"))
+        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("block", BLOCK_FIELDS, ("ip", "note", "by")) if kind == "blocks" else ("mon", MON_FIELDS, MON_WORDS) if kind == "monitor" else ("sign", SIGN_FIELDS, SIGN_WORDS) if kind == "sign" else ("bot", BOT_FIELDS, ("req", "path", "name"))
         when, a, _ = self._when(table, span)
         c, p = query.sql(query.parse(q, fields), fields, words)
         if kind == "waf" and field in ("rule", "message"):
@@ -658,6 +676,8 @@ WAF_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "
 BOT_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "path"), "program": ("text", "name"), "kind": ("is", lambda v, quoted: ("kind=?", ["" if v == "none" else v])), "result": ("is", _act)}
 BLOCK_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "action": ("is", "act"), "why": ("text", "note"), "person": ("is", "by")}
 MON_FIELDS = {"service": ("is", "service"), "kind": ("is", "kind"), "server": ("text", "addr"), "result": ("is", "act"), "why": ("is", "why"), "answer": ("text", "got"), "status": ("num", "code"), "length": ("num", "lasted")}
+SIGN_FIELDS = {"site": ("is", "site"), "person": ("text", "user"), "address": ("ip", "ip"), "country": ("is", "cc"), "result": ("is", "act"), "why": ("is", "why"), "how": ("is", "how"), "connector": ("is", "dir"), "program": ("text", "ua"), "length": ("num", "lasted")}
+SIGN_WORDS = ("user", "site", "ip", "why", "more")
 MON_WORDS = ("service", "addr", "why", "got")
 # requests, messages of nginx, ports and messages of the system: rows made by the parsers above
 LOG_FIELDS = {

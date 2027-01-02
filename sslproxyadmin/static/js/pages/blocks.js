@@ -11,7 +11,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), bare = n => n.re
 const VIEWS = () => [["", t("Addresses")], ["what", t("What to block")], logTab()];
 /** What blocks an address by itself: name of the setting, icon, title, explanation, number for the first switch. */
 const RULES = () => [["hits", "shield-alert", t("Attacks refused by the WAF"), t("Requests stopped by the OWASP rules."), 10], ["traps", "flame", t("Traps"), t("Paths that only scanners open.")], ["fake", "fingerprint", t("False search engines"), t("Call themselves Google or Bing, DNS says otherwise.")],
-  ["bot", "cpu", t("Refused robots"), t("Robots that keep coming although they are refused."), 30], ["missing", "file-text", t("Missing pages"), t("Looks for pages that do not exist. A broken site can cause it too."), 50], ["limit", "gauge", t("Over a limit"), t("Sends more requests than limits allow."), 50]];
+  ["login", "key-round", t("Failed sign-ins before websites"), t("Guesses names, passwords or codes on the sign-in page of this proxy."), 20], ["bot", "cpu", t("Refused robots"), t("Robots that keep coming although they are refused."), 30], ["missing", "file-text", t("Missing pages"), t("Looks for pages that do not exist. A broken site can cause it too."), 50], ["limit", "gauge", t("Over a limit"), t("Sends more requests than limits allow."), 50]];
 
 export function OnProxy({ q, s }) {
   const view = ["what", "log"].includes(q.view) ? q.view : "", d = s.data, [f, sf] = useState(null), [b, run] = useBusy(), ro = !can("operator"); useEffect(() => { d && sf(d.ban); }, [JSON.stringify(d?.ban)]);

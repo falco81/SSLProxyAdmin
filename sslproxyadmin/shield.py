@@ -154,6 +154,7 @@ if ($shield = ask) {{ return 418; }}
 limit_req zone=bots burst=10 nodelay;
 error_page 418 =403 @spa_guard;
 location @spa_guard {{
+    auth_request off;
     modsecurity off;
     proxy_pass http://127.0.0.1:{GUARD};
     proxy_set_header Host $host;
@@ -163,6 +164,7 @@ location @spa_guard {{
     proxy_set_header Content-Length "";
 }}
 location = /.spa-guard {{
+    auth_request off;
     modsecurity off;
     client_max_body_size 2k;
     add_header Cache-Control no-store always;

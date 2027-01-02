@@ -26,7 +26,7 @@ def used():
 def messages():
     """Errors of the server that a person can see; changing parts are written as {}."""
     out = {}
-    for f in ("web.py", "agent.py", "model.py", "fw.py", "release.py", "ngx.py", "balance.py", "delivery.py", "monitor.py", "clientcert.py", "shield.py", "remote.py", "targets.py", "plan.py", "mikrotik.py"):
+    for f in ("web.py", "agent.py", "login.py", "model.py", "fw.py", "release.py", "ngx.py", "balance.py", "delivery.py", "monitor.py", "clientcert.py", "shield.py", "remote.py", "targets.py", "plan.py", "mikrotik.py"):
         s = text(f"{ROOT}/{f}")
         for m in re.finditer(r'(?:ApiError|AgentError|ModelError|FwError|ReleaseError|PlanError|RemoteError|TargetError|RouterError)\(\s*(f?)"((?:\\.|[^"\\])*)"|\bneed\(.*?,\s*(f?)"((?:\\.|[^"\\])*)"\)\s*$', s, re.M):
             fs, t = (m.group(1), m.group(2)) if m.group(2) is not None else (m.group(3), m.group(4))

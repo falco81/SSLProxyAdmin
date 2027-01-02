@@ -1,4 +1,26 @@
 {
+  "1.30.0": {
+    "en": [
+      "Websites can ask people to sign in before they open. The proxy shows its own page and nothing of the website is reachable until then. Connect Active Directory or another LDAP directory, as many as you need, in the new page Sign-in of visitors, and choose one in settings of each website or in the wizard.",
+      "One-time codes: the proxy asks your own server of codes over RADIUS. The name and the code come first, the page for the password appears only after a right code, with the same name.",
+      "Only members of chosen groups of the directory can be let in, for a whole connector and for one website, also through a group inside a group. Groups are chosen from what the directory offers.",
+      "Certificates of people from the authority of the domain can sign in by themselves, without a name and a password; the code is still asked for when it is on. They can also replace everything or be needed in addition. Client certificates outside a directory work as before.",
+      "Logs have a new tab Sign-ins (AAA): who, where and how signed in, who was refused and why, and how long people stayed. People who are signed in can be seen and signed out.",
+      "The sign-in page is watched by the WAF and the IPS and has a stricter limit of requests. Failed sign-ins before websites are a new reason of automatic blocking, and a new module for the address list of the MikroTik router.",
+      "A test of a connector shows every step: the server, encryption, the account, the person, groups and the password.",
+      "The sign-in runs in a new service sslproxyadmin-login under its own user. The update creates both by itself. When it does not run, websites with sign-in stay closed and Server says so."
+    ],
+    "cs": [
+      "Weby mohou chtít, aby se lidé přihlásili dřív, než se otevřou. Proxy ukáže vlastní stránku a do té doby není z webu dostupné nic. Na nové stránce Přihlášení návštěvníků připoj Active Directory nebo jiný adresář LDAP, kolik jich potřebuješ, a v nastavení každého webu nebo v průvodci jeden zvol.",
+      "Jednorázové kódy: proxy se ptá tvého vlastního serveru kódů přes RADIUS. Nejdřív se zadá jméno a kód, stránka s heslem se objeví až po správném kódu a se stejným jménem.",
+      "Dovnitř mohou jen členové zvolených skupin adresáře, pro celý konektor i pro jeden web, i přes skupinu ve skupině. Skupiny se vybírají z toho, co adresář nabízí.",
+      "Certifikáty lidí od autority domény mohou přihlásit samy, bez jména a hesla; na kód se proxy dál ptá, když je zapnutý. Mohou také nahradit všechno nebo být potřeba navíc. Klientské certifikáty mimo adresář fungují jako dosud.",
+      "Logy mají novou záložku Přihlášení (AAA): kdo, kam a jak se přihlásil, kdo byl odmítnut a proč, a jak dlouho lidé zůstali. Přihlášené lidi je vidět a lze je odhlásit.",
+      "Přihlašovací stránku hlídá WAF i IPS a má přísnější limit požadavků. Neúspěšná přihlášení před weby jsou nový důvod automatického blokování a nový modul pro seznam adres na routeru MikroTik.",
+      "Test konektoru ukáže každý krok: server, šifrování, účet, člověka, skupiny i heslo.",
+      "Přihlášení běží v nové službě sslproxyadmin-login pod vlastním uživatelem. Obojí vytvoří aktualizace sama. Když služba neběží, weby s přihlášením zůstávají zavřené a Server na to upozorní."
+    ]
+  },
   "1.29.0": {
     "en": [
       "WAF: about 80 more kinds of applications can be chosen and many of them are recognized, among them services of Microsoft (Remote Desktop Web, AD FS, certificate services, Reporting Services, WSUS, Azure DevOps, Dynamics and others), firewalls and VPN, routers, cameras, file transfer, remote support, shops, data and AI. The chooser shows how many signatures each of them has.",

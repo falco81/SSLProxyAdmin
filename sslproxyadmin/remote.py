@@ -229,6 +229,8 @@ def without_secrets(path: str, kind: str, data: bytes) -> bytes | None:
         c.pop("secret", None)
         if isinstance(c.get("mikrotik"), dict):
             c["mikrotik"].pop("password", None)
+        if isinstance(c.get("login"), dict):
+            c["login"] = {k: [{a: b for a, b in x.items() if a not in ("password", "secret")} for x in v] if k in ("dirs", "otps") else v for k, v in c["login"].items() if k != "key"}
         return json.dumps(c, indent=1).encode()
     if kind == "system":
         return HIDE.sub(r"\1(left out)", data.decode("utf-8", "replace")).encode()
