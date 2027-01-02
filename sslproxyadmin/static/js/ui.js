@@ -26,7 +26,7 @@ function lookup(ip) {
 export function CC({ c, ip, state = "" }) {
   const a = String(ip || "").split("/")[0], own = PRIV.test(a), [f, sf] = useState(known.get(a)); useEffect(() => { let on = true; if (!c && /[.:]/.test(a) && !own) lookup(a).then(x => on && sf(x)); return () => { on = false; }; }, [a, c]);
   const k = c || f, ok = /^[A-Z]{2}$/.test(k || "");
-  return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : "?"}</span>`;
+  return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : html`<${Ico} n="globe"/>`}</span>`;
 }
 let uid = 0;
 export function Field({ label, hint, children }) {

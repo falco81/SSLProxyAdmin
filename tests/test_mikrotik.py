@@ -32,9 +32,9 @@ def refused(f, *a, text=""):
 
 class Lab:
     def __init__(self, ros=None, **o):
-        self.ros, self.dir = ros or Ros(), tempfile.mkdtemp()
+        self.ros, self.dir, self.more = ros or Ros(), tempfile.mkdtemp(), []
         self.c = {"host": "127.0.0.1", "port": self.ros.port, "tls": False, "user": "api", "password": "secret", "mode": "on", **o}
-        self.r = m.Router(self.dir + "/m.db", lambda: self.c, lambda ip: "CZ", lambda allowed: ["198.51.100.0/24"] if allowed else [])
+        self.r = m.Router(self.dir + "/m.db", lambda: self.c, lambda ip: "CZ", lambda: ["198.51.100.0/24", *self.more])
         threading.Thread(target=self.r.run, daemon=True).start()
 
     def on(self):
@@ -85,8 +85,11 @@ def test_modules():
     b = r.q("SELECT * FROM ban WHERE module='trap'")[0]
     assert b["times"] == 2 and abs(b["until"] - time.time() - 2 * 168 * 3600) < 5
     # allowed later: it disappears from the router too
-    x.c["skip"] = [{"net": "203.0.113.5", "note": ""}]
-    assert r.do("sync")["minus"] >= 1 and "203.0.113.5/32" not in x.names() and x.ros.logins == 1
+    x.more.append("203.0.113.5")
+    r.tidy()
+    assert not r.q("SELECT 1 FROM ban WHERE net='203.0.113.5/32'")
+    r.do("sync")
+    assert "203.0.113.5/32" not in x.names() and x.ros.logins == 1
 
 
 def test_connection():

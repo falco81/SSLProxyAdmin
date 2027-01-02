@@ -3,7 +3,7 @@ import { html, Ptr, useState, useMemo, Mark, useEffect, Ico, Btn, Note, Head, Pa
 import { t, te, tn, nf, dt, ago, size, lang, setLang, clock, setClock } from "../i18n.js";
 import { Backups } from "./backup.js";
 import { Updates } from "./plans.js";
-import { Mikrotik } from "./mikrotik.js";
+import { Connection } from "./mikrotik.js";
 import { NetList } from "./geoip.js";
 import { Transfer } from "./transfer.js";
 import { api, can, go, S, set, setTheme, qs, refresh } from "../state.js";
@@ -11,7 +11,7 @@ export const prefs = async o => { const p = { ...S.me.prefs, ...o }; if (o.lang)
 /** Settings of the whole application, only for administrators. */
 export function Settings({ q }) {
   if (!can("admin")) return html`<${Account}/>`;
-  const T = { updates: Updates, access: Access, users: Users, clock: Clock, backup: Backups, transfer: Transfer, mikrotik: Mikrotik, audit: Audit }, tab = T[q.tab] ? q.tab : "updates";
+  const T = { updates: Updates, access: Access, users: Users, clock: Clock, backup: Backups, transfer: Transfer, mikrotik: Connection, audit: Audit }, tab = T[q.tab] ? q.tab : "updates";
   return html`<${Head} title=${t("Settings")}/><${Tabs} v=${tab} set=${v => go("/settings?tab=" + v)} tabs=${[["updates", t("Updates")], ["access", t("Access")], ["users", t("Accounts")], ["clock", t("Time")], ["backup", html`${t("Backups")}${S.me.backup && html` <span class="tag bad">!</span>`}`], ["transfer", t("Export and import")], ["mikrotik", "MikroTik"], ["audit", t("Who did what")]]}/><${T[tab]} q=${q}/>`;
 }
 /** From where the administration opens, who signed in and who was refused. */

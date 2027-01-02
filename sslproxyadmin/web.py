@@ -892,7 +892,13 @@ def names_get(r, d):
     return {"ptr": names.find(dict.fromkeys(l))}
 
 
-ROUTER = (*mikrotik.BASE, "modules")
+@route("GET", "/cc")
+def countries(r, d):
+    """Countries of addresses, for flags in lists that do not have them."""
+    return agent.call("cc", ips=r.q.get("ips", "").split(",")[:100])
+
+
+ROUTER = (*(k for k in mikrotik.BASE if k != "skip"), "modules")
 proxy("GET", "/mikrotik", "mikrotik", "admin", keys=("q", "limit", "offset"))
 proxy("GET", "/mikrotik/suggest", "mikrotik_suggest", "admin", keys=("field", "part", "q"))
 proxy("POST", "/mikrotik", "mikrotik_set", "admin", keys=ROUTER, note="mikrotik")

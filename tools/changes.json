@@ -1,4 +1,16 @@
 {
+  "1.22.0": {
+    "en": [
+      "Flags are back at addresses in Blocked addresses, Always allowed, sign-ins and other lists where they were missing since 1.20.0. An unknown country has a globe instead of a question mark, and an address without a name in DNS says so.",
+      "MikroTik: addresses on the router and what to send there are in the main menu in Blocked addresses. Only the connection stays in Settings, MikroTik. Old links lead to the new place.",
+      "One list of always allowed addresses for this proxy and the MikroTik router. Exceptions of the router move to it by themselves, so they also pass from any country and have no limits. An address allowed here leaves the router at once."
+    ],
+    "cs": [
+      "Vlajky jsou zpátky u adres v Blokovaných adresách, Vždy povolených, přihlášeních a dalších seznamech, kde od verze 1.20.0 chyběly. Neznámá země má místo otazníku glóbus a adresa bez jména v DNS to napíše.",
+      "MikroTik: adresy na routeru a co se tam posílá jsou v hlavním menu v Blokovaných adresách. V Nastavení, MikroTik zůstalo jen spojení. Staré odkazy vedou na nové místo.",
+      "Jeden seznam vždy povolených adres pro tuto proxy i router MikroTik. Výjimky routeru se do něj samy přesunou, takže projdou i z kterékoli země a nemají limity. Adresa povolená tady z routeru hned zmizí."
+    ]
+  },
   "1.21.1": {
     "en": [
       "Export and import: when only load balancing or only one site is put back, files that belong to settings of groups (networks for persistence, behaviour on failures) are made to match."

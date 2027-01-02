@@ -21,7 +21,7 @@
 - **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
 - **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
 - **Log of robots and traps**: which programs read the sites, what they opened and how it ended, with charts for a day, a week or a month.
-- **Attackers to a MikroTik router**: fills its own IPv4 and IPv6 address list over the RouterOS API, so the router can drop them before they reach this server.
+- **Attackers to a MikroTik router**: fills its own IPv4 and IPv6 address list over the RouterOS API, so the router can drop them before they reach this server. Addresses and reasons are in Blocked addresses, the connection is in Settings. Addresses that are always allowed are one list for this server and the router.
   Separate from blocked addresses of the application, with its own rules, time limits and addresses that are never sent. It can only read the router and change its own entries in its own list.
 - **Measures every request**: the log shows how long the backend worked and how long the way to the visitor took, for every site. Events of the WAF have the same view.
 - **Blocked and allowed addresses**: an allowed address passes from any country, has no limits and is never blocked.
@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.21.1.tar.gz
-tar xzf sslproxyadmin-1.21.1.tar.gz
-bash sslproxyadmin-1.21.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.22.0.tar.gz
+tar xzf sslproxyadmin-1.22.0.tar.gz
+bash sslproxyadmin-1.22.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

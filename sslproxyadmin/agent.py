@@ -365,6 +365,9 @@ def op_apply(a):
                 nginx_reload()
             return {**out, "ok": False, "error": str(e), "restored": True}
         out["id"] = remember(before, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
+        if ROUTER and {model.BLOCK, model.GEO} & set(ch):        # an allowed address leaves the router at once
+            with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+                ROUTER.tidy()
         return {**out, "ok": True}
 
 
@@ -505,6 +508,8 @@ def country(ip: str) -> str:
         if len(countries) > 20000:
             countries.clear()
         code, out = run("mmdblookup", "--file", mmdb(), "--ip", ip, "country", "iso_code", timeout=10)
+        if code in (124, 127):                                   # the tool failed, the next question may succeed
+            return "--"
         m = re.search(r'"([A-Z]{2})"', out)
         countries[ip] = m.group(1) if not code and m else "--"
     return countries[ip]
@@ -1804,13 +1809,13 @@ ROUTER: mikrotik.Router | None = None
 own_ips: dict = {"at": 0.0, "l": []}
 
 
-def router_skip(allowed: bool) -> list[str]:
-    """Networks that are never sent to the router: own ones, addresses of this server and, when asked, the allowed addresses."""
+def router_skip() -> list[str]:
+    """Networks that are never sent to the router: own ones, addresses of this server and those that are always allowed."""
     if time.time() - own_ips["at"] > 60:
         with contextlib.suppress(ValueError, KeyError):
             own_ips.update(at=time.time(), l=[a["local"] for x in json.loads(run("ip", "-j", "addr")[1]) for a in x.get("addr_info", []) if "local" in a])
     g = model.geo_read({model.GEO: read(model.GEO)})
-    return own_ips["l"] + [x["net"] for x in g["trusted"] + g["admin"] + (model.allow_read({model.BLOCK: read(model.BLOCK)}) if allowed else [])]
+    return own_ips["l"] + [x["net"] for x in g["trusted"] + g["admin"] + model.allow_read({model.BLOCK: read(model.BLOCK)})]
 
 
 def real_engine(ip: str, ua: str) -> bool:
@@ -1824,8 +1829,26 @@ def asked(f, *a):
         raise AgentError(str(e)) from None
 
 
+def join_allowed(user: str) -> list[str]:
+    """Exceptions of the router used to be a list of their own. They move to the addresses that are always allowed, which is common for everything."""
+    m = config().get("mikrotik") or {}
+    l = mikrotik.settings(m)["skip"]
+    if not l:
+        return []
+    f = nginx_files()
+    have = model.allow_read(f)
+    fits = [x for x in l if ipaddress.ip_network(x["net"]).prefixlen >= (32 if ":" in x["net"] else 8)]
+    new = [x for x in fits if not any(model.inside(x["net"], y["net"]) for y in have)]
+    if new:
+        r = op_apply({"changes": model.allow_write(f, have + [{"net": x["net"], "note": x["note"], "by": user, "at": int(time.time())} for x in new]), "user": user, "note": "exceptions of the router are always allowed addresses now"})
+        if not r["ok"]:
+            return []
+    config(mikrotik={**m, "skip": [x for x in l if x not in fits]})  # a network too large for the common list stays an exception
+    return [x["net"] for x in new]
+
+
 def op_mikrotik(a):
-    router_skip(False)
+    router_skip()
     return {**ROUTER.show(a), "ips": [x for x in dict.fromkeys(own_ips["l"]) if not ipaddress.ip_address(x).is_loopback and not ipaddress.ip_address(x).is_link_local][:4]}
 
 
@@ -2176,6 +2199,7 @@ def _restore(a) -> dict:
                     with contextlib.suppress(mikrotik.RouterError, TypeError, ValueError, AttributeError):
                         m = mikrotik.settings(d["mikrotik"])
                         op_mikrotik_set({**m, "mode": m["mode"] if m["password"] or m["mode"] != "on" else "off"})
+                        join_allowed(str(a.get("user", ""))[:80])
             elif p == STATS:
                 COL.load(staged(p))
             elif backup_kind(p) == "app":

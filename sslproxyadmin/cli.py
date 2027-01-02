@@ -73,6 +73,13 @@ def restore(a):
 
 
 def migrate(a):
+    """Everything that an upgrade changes in the configuration."""
+    migrate_nginx(a)
+    if l := agent.join_allowed("install"):
+        print("always allowed, before only exceptions of the router: " + ", ".join(l))
+
+
+def migrate_nginx(a):
     """Adds to the configuration of nginx what this application needs. Prints what it changed; it can be run again."""
     f = agent.nginx_files()
     for p in (model.GEO, model.TLS, model.LIMITS, model.DEFAULT, model.COMMON, model.WAF + "/base.conf", model.WAF + "/crs-local.conf"):

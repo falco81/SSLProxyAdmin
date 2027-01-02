@@ -23,6 +23,7 @@ const { chromium } = require("playwright");
     at = u; await p.goto(B + u); await p.waitForTimeout(450); await look(); for (const x of await p.$$eval("main a[href^='/']", l => l.map(a => a.getAttribute("href")))) if (!x.includes("?") && !seen.has(x)) { seen.add(x); links.push(x); }
     const tabs = p.locator(".tabs button, .tabs a"), k = await tabs.count();
     for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); await pinned(); }
+    if (u === "/blocked") for (const v of ["", "&view=what"]) { at = `${u}?tab=mikrotik${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
     if (u === "/balance") {                                      // the form of a new group: every tab with every choice, nothing is saved
       await p.locator(".head button").first().click(); const D = "[data-layer] ", T = p.locator(D + "[role=tab]");
       for (let i = 0; i < await T.count(); i++) { await T.nth(i).click(); const c = p.locator(D + ".choice button, " + D + "label.sw input"); for (let k = 0; k < Math.min(await c.count(), 24); k++) { at = `${u} > new group, ${i + 1}, choice ${k + 1}`; views++; await c.nth(k).click({ force: true }); await p.waitForTimeout(40); if (!await T.count()) return fail("the form disappeared"); } }

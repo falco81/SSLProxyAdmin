@@ -22,7 +22,7 @@ export function usePtr(ip) {
   return N.get(a) || "";
 }
 /** Name of an address, nothing when it has none. The beginning gives way when there is no room, the domain stays. */
-export function Ptr({ ip, cls = "" }) {
-  const n = usePtr(ip); if (!n) return null; const [a, b] = parts(n);
+export function Ptr({ ip, cls = "", none = "" }) {
+  const n = usePtr(ip); if (!n) return none && N.get(bareIp(ip)) === "" ? html`<span class=${"ptr " + cls}><i>${none}</i></span>` : null; const [a, b] = parts(n);
   return html`<span class=${"ptr " + cls} title=${n}>${a && html`<i>${a}</i>`}<b>${b}</b></span>`;
 }

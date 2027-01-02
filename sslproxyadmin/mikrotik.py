@@ -35,7 +35,7 @@ MODULES = {
     "bot": (False, 30, 10, 24), "missing": (False, 40, 10, 24), "limit": (False, 100, 10, 6), "country": (False, 20, 60, 24), "auth": (False, 30, 10, 12)}
 WHY = {"waf": "attacks refused by the WAF", "ips": "known attacks", "trap": "opened a trap", "fake": "pretends to be a search engine", "noname": "requests without a known name",
        "bot": "refused requests of a robot", "missing": "missing pages", "limit": "times over a limit", "country": "requests from a refused country or address", "auth": "failed sign-ins", "hand": "added by hand"}
-BASE = {"mode": "off", "host": "", "port": 8729, "tls": True, "pin": "", "user": "sslproxyadmin", "password": "", "list4": "SSLProxyAdmin", "list6": "SSLProxyAdmin", "v6": 64, "again": 2, "max": 5000, "every": 30, "allowed": True, "skip": []}
+BASE = {"mode": "off", "host": "", "port": 8729, "tls": True, "pin": "", "user": "sslproxyadmin", "password": "", "list4": "SSLProxyAdmin", "list6": "SSLProxyAdmin", "v6": 64, "again": 2, "max": 5000, "every": 30, "skip": []}
 
 
 def settings(c: dict | None) -> dict:
@@ -55,7 +55,7 @@ def check(d: dict, old: dict) -> dict:
         o[k] = int(o[k] or 0)
         if not lo <= o[k] <= hi:
             raise RouterError("a number is out of range")
-    o["tls"], o["allowed"], o["v6"] = bool(o["tls"]), bool(o["allowed"]), 128 if int(o["v6"]) == 128 else 64
+    o["tls"], o["v6"] = bool(o["tls"]), 128 if int(o["v6"]) == 128 else 64
     o["pin"] = re.sub(r"[^0-9a-f]", "", str(o["pin"]).lower())
     o["user"] = str(o["user"]).strip()[:64]
     for k in ("list4", "list6"):
@@ -310,8 +310,8 @@ INSIDE = [ipaddress.ip_network(x) for x in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0
 
 
 class Router:
-    def __init__(self, path: str, config, country=lambda ip: "--", skip=lambda allowed: [], real=lambda ip, ua: False):
-        """config() gives the saved settings, skip(allowed) networks that are never sent, real(ip, program) knows verified search engines."""
+    def __init__(self, path: str, config, country=lambda ip: "--", skip=lambda: [], real=lambda ip, ua: False):
+        """config() gives the saved settings, skip() networks that are never sent, real(ip, program) knows verified search engines."""
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=20)
         query.prepare(self.db)
         os.chmod(path, 0o600)
@@ -333,7 +333,7 @@ class Router:
     # decisions -----------------------------------------------------------
 
     def never(self, c: dict) -> list:
-        nets = [ipaddress.ip_network(x["net"]) for x in c["skip"]] + [ipaddress.ip_network(x, strict=False) for x in self.skip(c["allowed"])]
+        nets = [ipaddress.ip_network(x["net"]) for x in c["skip"]] + [ipaddress.ip_network(x, strict=False) for x in self.skip()]
         try:
             nets.append(ipaddress.ip_network(c["host"]))
         except ValueError:
@@ -653,6 +653,13 @@ class Router:
         for n in nets[:1000]:
             self.q("DELETE FROM ban WHERE net=?", str(n))
         self.again()
+
+    def tidy(self) -> None:
+        """Forgets addresses that were allowed meanwhile, the router loses them too."""
+        never = self.never(settings(self.config()))
+        if gone := [x["net"] for x in self.q("SELECT net FROM ban") if not self.free(ipaddress.ip_network(x["net"]), never)]:
+            for n in range(0, len(gone), 1000):
+                self.drop(gone[n:n + 1000])
 
     def again(self) -> None:
         """Own entries are compared with the router soon, without waiting for it."""
