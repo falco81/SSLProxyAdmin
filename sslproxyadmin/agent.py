@@ -35,7 +35,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, vip, vipnet
+from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, traffic, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -566,6 +566,7 @@ def op_history_back(a):
 # ------------------------------------------------------- statistics and logs
 
 COL: collect.Collector | None = None
+METER: traffic.Meter | None = None
 
 
 def mmdb() -> str:
@@ -610,6 +611,17 @@ def op_stats(a):
     h = float(a.get("hours") or 24)
     need(h <= 9600, "wrong time")
     return COL.stats(h, a.get("site"), since if a.get("from") or a.get("to") else 0, until)
+
+
+def op_traffic(a):
+    """Bytes of every service between two looks, newer than `since`."""
+    return METER.show(float(a.get("since") or 0)) if METER else {"now": time.time(), "ok": True, "l": [], "open": {}, "peaks": {}, "logs": []}
+
+
+def op_traffic_log(a):
+    h, k = int(a.get("hours") or 1), str(a.get("k") or "")
+    need(h in (1, 24, 168, 720) and len(k) < 300, "wrong time")
+    return COL.flow(k, h)
 
 
 def op_events(a):
@@ -2875,7 +2887,7 @@ def call(op: str, _timeout=330, **args):
 
 
 def main():
-    global COL, ROUTER, VIPS
+    global COL, ROUTER, VIPS, METER
     for d in (STATE, HIST, JOBS):
         os.makedirs(d, mode=0o700, exist_ok=True)
     lock = open(STATE + "/lock", "w")
@@ -2895,7 +2907,8 @@ def main():
     os.chown(SOCK, 0, u.pw_gid)
     os.chmod(SOCK, 0o660)
     VIPS = vipnet.Keeper(quick_files, STATE + "/vips.json")
-    for f in (watch_logs, watch_server, watch_monitors, ROUTER.run, VIPS.run):
+    METER = traffic.Meter(quick_files, COL.keep_flow, COL.sent, COL.peaks())
+    for f in (watch_logs, watch_server, watch_monitors, ROUTER.run, VIPS.run, METER.run):
         threading.Thread(target=f, daemon=True).start()
     srv.serve_forever()
 

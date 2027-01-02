@@ -35,6 +35,13 @@ def use(f, ch):
     return {k: v for k, v in {**f, **ch}.items() if v is not None}
 
 
+def test_query_without():
+    from sslproxyadmin import query
+    F = {"site": ("word", "site"), "message": ("text", "rules")}
+    w = lambda q: query.without(query.parse(q, F), "site")
+    assert w("site:a.example.com") is None and w("site:a.example.com message:IPS") == query.parse("message:IPS", F) and w("-site:a.example.com") == query.parse("-site:a.example.com", F) and w("") is None
+
+
 def test_memory_need():
     gb = 1 << 30
     assert agent.memory_need(int(1.5 * gb), int(1.1 * gb)) < 3 * gb      # a machine with 7.5 GB and 6 GB free gets no warning
@@ -641,6 +648,21 @@ def test_monitor_decides():
         assert out() == [False, False] and mon.show()["events"][0]["ok"]
     finally:
         monitor.time.monotonic, monitor.check = real, keep
+
+
+def test_emptied_log():
+    with tempfile.TemporaryDirectory() as d:
+        c, p = collect.Collector(d + "/s.db"), d + "/audit.log"
+
+        def new(text, mode="a"):
+            with open(p, mode) as f:
+                f.write(text)
+            c.moved = {}
+            l = c._new(p)
+            c.db.executemany("INSERT OR REPLACE INTO pos VALUES(?,?,?)", [(k, *v) for k, v in c.moved.items()])
+            return l
+        assert new("one\n") == ["one"] and new("", "w") == [] and new("a longer one\nnext\n") == ["a longer one", "next"]
+        assert new("rotated and longer than before\n", "w") == ["rotated and longer than before"] and new("x\n") == ["x"]
 
 
 def test_rotated_logs():

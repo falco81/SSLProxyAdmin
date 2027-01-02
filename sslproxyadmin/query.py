@@ -102,6 +102,15 @@ def only(tree, name: str) -> str:
     return ""
 
 
+def without(tree, name: str):
+    """The tree without a field that every result must have, for the list where that field is chosen."""
+    mine = lambda x: x[0] == "field" and x[1] == name
+    if tree and tree[0] == "and":
+        l = [x for x in tree[1] if not mine(x)]
+        return ("and", l) if len(l) > 1 else l[0] if l else None
+    return None if tree and mine(tree) else tree
+
+
 def _net(v: str):
     if "/" in v:
         try:

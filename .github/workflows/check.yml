@@ -23,6 +23,7 @@ jobs:
       - run: python tests/test_clientcert.py
       - run: python tests/test_mikrotik.py
       - run: python tests/test_vip.py
+      - run: python tests/test_traffic.py
       - run: python tests/test_routes.py
       - run: node tests/net.mjs
       - run: python tools/check_i18n.py

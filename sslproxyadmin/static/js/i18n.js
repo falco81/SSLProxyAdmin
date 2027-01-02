@@ -17,7 +17,7 @@ export function te(s) {
   }
   r = r || s; return cap(r);
 }
-const EN_N = { request: ["request", "requests"], site: ["site", "sites"], country: ["country", "countries"], second: ["second", "seconds"], minute: ["minute", "minutes"], hour: ["hour", "hours"], day: ["day", "days"], file: ["file", "files"], package: ["package", "packages"], rule: ["rule", "rules"], event: ["event", "events"], exception: ["exception", "exceptions"], attack: ["attack", "attacks"], version: ["version", "versions"] };
+const EN_N = { request: ["request", "requests"], site: ["site", "sites"], country: ["country", "countries"], second: ["second", "seconds"], minute: ["minute", "minutes"], hour: ["hour", "hours"], day: ["day", "days"], file: ["file", "files"], package: ["package", "packages"], rule: ["rule", "rules"], event: ["event", "events"], exception: ["exception", "exceptions"], attack: ["attack", "attacks"], version: ["version", "versions"], connection: ["connection", "connections"] };
 export const nf = (n, o) => new Intl.NumberFormat(L, o).format(n);
 export const short = n => n < 10000 ? nf(n) : nf(n, { notation: "compact", maximumFractionDigits: 1 });
 /** Number with the right form of the word. */

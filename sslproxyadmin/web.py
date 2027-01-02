@@ -986,6 +986,8 @@ proxy("POST", "/feeds/update", "feeds_update", "operator", keys=("only",), note=
 proxy("GET", "/plan/{kind}", "plans", keys=("kind",))
 proxy("GET", "/overview", "overview")
 TIME = ("hours", "from", "to")
+proxy("GET", "/traffic", "traffic", keys=("since",))
+proxy("GET", "/traffic/log", "traffic_log", keys=("k", "hours"))
 proxy("GET", "/stats", "stats", keys=(*TIME, "site"))
 proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))

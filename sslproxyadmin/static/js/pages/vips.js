@@ -1,8 +1,8 @@
 // Virtual addresses: more addresses of this server, what listens on them and from where the proxy asks servers.
 import { html, useState, Ico, Btn, Note, Head, Field, In, Sel, Seg, Layer, State, Ip, useApi, save, review, toast, fail, useBusy } from "../ui.js";
-import { Flow } from "../flow.js";
+import { Live, useTraffic, level } from "../traffic.js";
 import { New, Wizard, Found } from "./wizard.js";
-import { openPort } from "./balance.js";
+import { openPort, Moving } from "./balance.js";
 import { t, nf } from "../i18n.js";
 import { api, can } from "../state.js";
 
@@ -33,10 +33,10 @@ export const VipTags = ({ ids, l }) => (ids || []).filter(i => i !== MAIN || ids
 const LIGHT = () => ({ up: ["good", t("works")], system: ["good", t("works, set in the system")], wait: ["warn", t("being added")], used: ["bad", t("another device has it")], error: ["bad", t("cannot be added")] });
 /** What an address leads to. */
 function Reach({ x }) {
-  const l = x.used.slice(0, 8), rest = x.used.length - l.length, st = Object.values(x.state), dead = st.length > 0 && st.every(s => ["used", "error"].includes(s.state)); if (!l.length) return html`<div class="vnone"><${Ico} n="plug-zap"/><span>${t("Nothing uses it yet. Choose it in a website or a port.")}</span></div>`;
-  const H = Math.max(70, 30 * l.length + 16), top = (H - 30 * l.length) / 2, live = l.filter(u => u.on).length || 1, F = Math.min(50, H - 20), mid = H / 2; let a = mid - F / 2;
-  const R = l.map((u, i) => { const h = u.on ? F / live : 0, c = top + 15 + 30 * i, from = h ? a : mid; a += h; const w = Math.min(h, 16); return { i, x0: 0, x1: 100, x2: 236, a: from, b: from + h, c: c - w / 2, d: c + w / 2, n: 500 / live, dim: true, lone: !u.on, st: dead ? "bad" : u.on ? "ok" : "off" }; });
-  return html`<div class="fl split vreach" style=${`aspect-ratio:560/${H}`}><${Flow} scene=${{ W: 560, H, R, mid, tall: F }}/><svg viewBox=${`0 0 560 ${H}`} role="img" aria-label=${t("Services on this address")}>${l.map((u, i) => html`<text x="262" y=${top + 20 + 30 * i} class=${u.kind === "site" ? "vl7" : "vl4"}>${u.kind === "site" ? "L7" : "L4"}</text><text x="292" y=${top + 20 + 30 * i} class=${u.on ? "" : "dimt"}>${u.name.length > 33 ? u.name.slice(0, 32) + "…" : u.name}</text>${(!u.on || u.out) && html`<text x="556" y=${top + 20 + 30 * i} text-anchor="end" class="dimt faint">${!u.on ? t("switched off") : t("only asks")}</text>`}`)}</svg>${rest > 0 && html`<p class="small dim">${t("and {n} more", { n: nf(rest) })}</p>`}</div>`;
+  const T = useTraffic(), l = x.used.slice(0, 8), rest = x.used.length - l.length, st = Object.values(x.state), dead = st.length > 0 && st.every(s => ["used", "error"].includes(s.state)); if (!l.length) return html`<div class="vnone"><${Ico} n="plug-zap"/><span>${t("Nothing uses it yet. Choose it in a website or a port.")}</span></div>`;
+  const H = Math.max(70, 30 * l.length + 16), top = (H - 30 * l.length) / 2, live = l.filter(u => u.on).length || 1, rate = l.map(u => u.on ? T.rate(`${u.kind}:${u.id}`).all : 0), sum = rate.reduce((a, b) => a + b, 0), F = Math.min(50, H - 20) * (T.ready && T.ok ? .22 + .78 * level(sum) : 1), mid = H / 2; let a = mid - F / 2;
+  const R = l.map((u, i) => { const h = u.on ? sum > 500 ? Math.max(1.5, F * rate[i] / sum) : F / live : 0, c = top + 15 + 30 * i, from = h ? a : mid; a += h; const w = Math.min(h, 16); return { i, x0: 0, x1: 100, x2: 236, a: from, b: from + h, c: c - w / 2, d: c + w / 2, n: 10 * h, dim: true, lone: !u.on, st: dead ? "bad" : u.on ? "ok" : "off" }; });
+  return html`<div class="fl split vreach" style=${`aspect-ratio:560/${H}`}><${Moving} live scene=${{ W: 560, H, R, mid, tall: F }}/><svg viewBox=${`0 0 560 ${H}`} role="img" aria-label=${t("Services on this address")}>${l.map((u, i) => html`<text x="262" y=${top + 20 + 30 * i} class=${u.kind === "site" ? "vl7" : "vl4"}>${u.kind === "site" ? "L7" : "L4"}</text><text x="292" y=${top + 20 + 30 * i} class=${u.on ? "" : "dimt"}>${u.name.length > 33 ? u.name.slice(0, 32) + "…" : u.name}</text>${(!u.on || u.out) && html`<text x="556" y=${top + 20 + 30 * i} text-anchor="end" class="dimt faint">${!u.on ? t("switched off") : t("only asks")}</text>`}`)}</svg>${rest > 0 && html`<p class="small dim">${t("and {n} more", { n: nf(rest) })}</p>`}</div>`;
 }
 function Plate({ v, a, s }) {
   const [k, text] = a ? LIGHT()[s?.state || "wait"] : ["off", t("not used")];
@@ -46,7 +46,7 @@ function Card({ x, edit }) {
   const main = x.id === MAIN, bad = Object.entries(x.state).filter(([, s]) => ["used", "error"].includes(s.state));
   return html`<section class=${"panel vcard" + (main ? " main" : "")}><div class="ph"><h2><${Ico} n=${main ? "house" : "map-pin"}/>${vipName(x)}</h2>${main && html`<span class="tag good">${t("always here")}</span>`}<span class="tag">${x.v4 && x.v6 ? "IPv4 + IPv6" : x.v4 ? "IPv4" : "IPv6"}</span>${edit && !main && html`<${Btn} cls="s" icon="pencil" onClick=${edit}>${t("Edit")}</${Btn}>`}</div><div class="pb stack"><div class="vplates"><${Plate} v="4" a=${x.v4} s=${x.state[x.v4]}/><${Plate} v="6" a=${x.v6} s=${x.state[x.v6]}/></div>
     ${bad.map(([a, s]) => html`<${Note} kind="bad">${s.state === "used" ? t("{a} is already used by another device in the network{m}. It is added as soon as it is free.", { a, m: s.by ? ` (${s.by})` : "" }) : s.by}</${Note}>`)}
-    <p class="small dim">${main ? t("The address of the server itself. It is changed in Server, Network.") : x.note}</p><${Reach} x=${x}/></div></section>`;
+    <p class="small dim">${main ? t("The address of the server itself. It is changed in Server, Network.") : x.note}</p><${Reach} x=${x}/><${Live} k=${"vip:" + x.id} name=${vipName(x)}/></div></section>`;
 }
 export function Vips() {
   const s = useApi(() => api("/vips"), [], 8000), [e, se] = useState(null), [easy, sy] = useState(false), done = r => { se(null); sy(false); r && s.reload(true); };

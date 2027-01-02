@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS bot(id INTEGER PRIMARY KEY, t INTEGER, site TEXT, ip 
 CREATE INDEX IF NOT EXISTS bot_t ON bot(t);
 CREATE TABLE IF NOT EXISTS block(id INTEGER PRIMARY KEY, t INTEGER, ip TEXT, cc TEXT, act TEXT, by TEXT, note TEXT, until INTEGER);
 CREATE INDEX IF NOT EXISTS block_t ON block(t);
+CREATE TABLE IF NOT EXISTS flow(tab TEXT, t INTEGER, k TEXT, down INTEGER, up INTEGER, most INTEGER, PRIMARY KEY(tab, k, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sys(t INTEGER PRIMARY KEY, cpu REAL, mem REAL, rx INTEGER, tx INTEGER);
 """.format(c=", ".join(f"{c} INTEGER DEFAULT 0" for c in COLS))
 
@@ -190,6 +191,7 @@ class Collector:
             self.db.execute("DELETE FROM pos")
         self.country, self.seen, self.tail, self.moved = country, {}, {}, {}
         self.cpu = self.net = None
+        self.bytes: dict = {}                                   # finished requests by site, for the traffic right now
 
     def q(self, sql, *a) -> list[dict]:
         with self.lock:
@@ -214,7 +216,7 @@ class Collector:
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
-                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "sys"):
+                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "sys", "flow"):
                         if t in have:
                             cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
                             there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
@@ -238,10 +240,15 @@ class Collector:
         p = self.q("SELECT inode, off FROM pos WHERE path=?", path)
         off = p[0]["off"] if p and p[0]["inode"] == st.st_ino and p[0]["off"] <= st.st_size else 0
         if off == st.st_size:
+            if p and not off and p[0]["off"]:                    # emptied by a rotation: it may soon be longer than it was
+                self.moved[path] = (st.st_ino, 0)
             return []
         if st.st_size - off > 64 << 20:
             off = st.st_size - (64 << 20)
         with open(path, "rb") as f:
+            if off and p[0]["off"] == off:
+                f.seek(off - 1)
+                off = off if f.read(1) == b"\n" else 0           # another file grew over the old place
             f.seek(off)
             b = f.read(8 << 20)
         end = b.rfind(b"\n") + 1
@@ -299,7 +306,7 @@ class Collector:
             names = sorted(x for x in os.listdir(LOGS) if x.endswith(".log") and x not in ("error.log", "stream.log", "sslproxyadmin-refused.log", "client-certs.log"))
         except OSError:
             names = []
-        bots = []
+        bots, fresh = [], {}
         if not self.filled:
             self.filled = True
             with contextlib.suppress(OSError):
@@ -325,6 +332,10 @@ class Collector:
                 d["total"] += 1
                 d[k] += 1
                 d["bytes"] += r["size"]
+                if site and r["t"] > time.time() - 90:
+                    fresh.setdefault(site, [0, 0])
+                    fresh[site][0] += r["size"]
+                    fresh[site][1] += r["sent"]
                 d["ms"] += r["ms"]
                 d["slow"] += r["ms"] >= 1000
                 if r["back"] is not None:
@@ -335,6 +346,11 @@ class Collector:
                     x = dims.setdefault((h, site, kd, key), [0, 0])
                     x[0] += 1
                     x[1] += bad
+        with self.lock:
+            for s, (down, up) in fresh.items():
+                x = self.bytes.setdefault(s, [0, 0])
+                x[0] += down
+                x[1] += up
         ev, buf = [], self.tail.pop("audit", [])
         for l in self._new(AUDIT):
             buf.append(l)
@@ -382,6 +398,8 @@ class Collector:
             self.db.execute("DELETE FROM waf WHERE t<? OR id<(SELECT MAX(id) FROM waf)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM bot WHERE t<? OR id<(SELECT MAX(id) FROM bot)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM block WHERE t<?", (now - max(days, 30) * 86400,))
+            self.db.execute("DELETE FROM flow WHERE t<?", (now - 400 * 86400,))
+            self.db.execute("DELETE FROM flow WHERE tab='minute' AND t<?", (now - 8 * 86400,))
             self.db.execute("DELETE FROM sys WHERE t<?", (now - 8 * 86400,))
         for k in [k for k in self.seen if k[0] < now - 7200]:
             del self.seen[k]
@@ -411,6 +429,35 @@ class Collector:
     def keep_sample(self, o):
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO sys VALUES(?,?,?,?,?)", (int(time.time()) // 60 * 60, o["cpu"], o["mem"], max(0, o["rx"]), max(0, o["tx"])))
+
+    # ---- traffic of services
+    def sent(self) -> dict:
+        with self.lock:
+            x, self.bytes = self.bytes, {}
+        return x
+
+    def keep_flow(self, t: int, d: dict) -> None:
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                for tab, tt in (("minute", t), ("hour", t // 3600 * 3600)):
+                    self.db.executemany("INSERT INTO flow VALUES(?,?,?,?,?,?) ON CONFLICT(tab, k, t) DO UPDATE SET down=down+excluded.down, up=up+excluded.up, most=MAX(most, excluded.most)", [(tab, tt, k, *v) for k, v in d.items()])
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def peaks(self) -> dict:
+        """The most connections that every service had, and when: to the minute for the last days, before that to the hour."""
+        h, m = ({r["k"]: (r["n"], r["t"]) for r in self.q("SELECT k, MAX(most) n, t FROM flow WHERE tab=? GROUP BY k", tab) if r["n"]} for tab in ("hour", "minute"))
+        return {k: m[k] if m.get(k, (0,))[0] == v[0] else v for k, v in h.items()}
+
+    def flow(self, k: str, hours: int) -> dict:
+        now = int(time.time())
+        tab, step = ("minute", 60 if hours <= 1 else 600 if hours <= 24 else 3600) if hours <= 168 else ("hour", 86400)
+        since = (now - hours * 3600) // step * step
+        l = self.q(f"SELECT t/{step}*{step} t, SUM(down) down, SUM(up) up, MAX(most) most FROM flow WHERE tab=? AND k=? AND t>=? GROUP BY 1 ORDER BY 1", tab, k, since)
+        return {"since": since, "step": step, "now": now, "l": l, "down": sum(x["down"] for x in l), "up": sum(x["up"] for x in l), "most": max((x["most"] for x in l), default=0)}
 
     # ---- questions
     def stats(self, hours: float, site: str | None = None, since: int = 0, until: int = 0) -> dict:
@@ -444,8 +491,12 @@ class Collector:
         when, a, scale = self._when("waf", span)
         if m:                                                   # a number from a visitor: when it happened does not matter
             cond, a = "uid=?", ["-".join(m.groups())]
+            side, b = cond, a
         else:
-            c, p = query.sql(query.parse(q, WAF_FIELDS), WAF_FIELDS, ("uri", "rules", "ip", "site", "uid"))
+            tree, words = query.parse(q, WAF_FIELDS), ("uri", "rules", "ip", "site", "uid")
+            c, p = query.sql(query.without(tree, "site"), WAF_FIELDS, words)
+            side, b = f"{when} AND {c}", a + p                    # numbers at websites follow the filter as well
+            c, p = query.sql(tree, WAF_FIELDS, words)
             cond, a = f"{when} AND {c}", a + p
         rows = self.q(f"SELECT id,t,site,ip,cc,method,uri,code,score,blocked,uid,rules,head FROM waf WHERE {cond} ORDER BY id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         for r in rows:
@@ -462,18 +513,21 @@ class Collector:
         return {"events": rows, "total": self.q(f"SELECT COUNT(*) n FROM waf WHERE {cond}", *a)[0]["n"], "rules": sorted(cnt.values(), key=lambda c: -c["n"])[:12],
                 "ips": self.q(f"SELECT ip, cc, COUNT(*) n, MAX(t) last FROM waf WHERE {cond} GROUP BY ip ORDER BY n DESC LIMIT 12", *a), **scale,
                 "series": self.q(f"SELECT t/{step}*{step} t, SUM(blocked) stop, SUM(1-blocked) pass FROM waf WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
-                "sites": self.q(f"SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE {when} GROUP BY site ORDER BY n DESC LIMIT 40", *self._when("waf", span)[1])}
+                "sites": self.q(f"SELECT site, COUNT(*) n, SUM(blocked) stop, MAX(t) last FROM waf WHERE {side} GROUP BY site ORDER BY n DESC LIMIT 40", *b)}
 
     def robots(self, span=(0, 0), q="", limit=50, offset=0) -> dict:
         when, a, scale = self._when("bot", span)
-        c, p = query.sql(query.parse(q, BOT_FIELDS), BOT_FIELDS, ("req", "path", "name"))
-        cond, w, a = f"{when} AND {c}", a, a + p
+        tree, words = query.parse(q, BOT_FIELDS), ("req", "path", "name")
+        c, p = query.sql(query.without(tree, "site"), BOT_FIELDS, words)
+        side, w = f"{when} AND {c}", a + p
+        c, p = query.sql(tree, BOT_FIELDS, words)
+        cond, a = f"{when} AND {c}", a + p
         top = lambda c, n, more="": self.q(f"SELECT {c} k, COUNT(*) n, SUM(act<>'allow') stop, MAX(t) last{more} FROM bot WHERE {cond} GROUP BY {c} ORDER BY n DESC LIMIT {n}", *a)
         step = scale["step"]
         rows = self.q(f"SELECT id, kind, name, act, req FROM bot WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a)
         return {"rows": [{**json.loads(r["req"]), "id": r["id"], "bot": r["kind"], "name": r["name"], "act": r["act"]} for r in rows], "total": self.q(f"SELECT COUNT(*) n FROM bot WHERE {cond}", *a)[0]["n"],
                 "kinds": top("kind", 20), "names": [x for x in top("name", 13, ", MAX(kind) kind") if x["k"]], "acts": top("act", 10), "ips": top("ip", 10, ", MAX(cc) cc"), "paths": top("path", 10), **scale,
-                "sites": self.q(f"SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE {when} GROUP BY site ORDER BY n DESC LIMIT 40", *w),
+                "sites": self.q(f"SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE {side} GROUP BY site ORDER BY n DESC LIMIT 40", *w),
                 "series": self.q(f"SELECT t/{step}*{step} t, SUM(act<>'allow') stop, SUM(act='allow') pass FROM bot WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
 
     # ---- blocked addresses

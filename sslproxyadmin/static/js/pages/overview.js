@@ -1,10 +1,11 @@
 import { logs, wafs, botlog } from "../filter.js";
-import { html, useState, Ico, Btn, Note, Head, Panel, Seg, Empty, Meter, State, useApi, Chart, Bars, Ip, Names } from "../ui.js";
+import { html, useState, useEffect, Ico, Btn, Note, Head, Panel, Seg, Empty, Meter, State, useApi, Chart, Bars, Ip, Names } from "../ui.js";
 import { World } from "../map.js";
 import { ADV } from "./system.js";
 import { t, tn, nf, short, ago, dur, size, land, dt } from "../i18n.js";
 import { S, api, qs, can, go } from "../state.js";
-import { Flow, known } from "../flow.js";
+import { Flow, known, useEase } from "../flow.js";
+import { History, useTraffic, speed, level } from "../traffic.js";
 
 const GATE = { other: "--other", geo: "--geo-f", bots: "--info", limited: "--limit", waf: "--waf" };
 const token = k => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
@@ -35,6 +36,23 @@ export function Passage({ d, hours, h: H24 = 24, sites: conf, bal, kind }) {
     ${gates.map(g => html`<a href=${g.u}><text class="lb" x=${g.x + 62} y="36" text-anchor="middle">${g.l}</text><text class="mid num" x=${g.x + 62} y="314" text-anchor="middle" style=${g.n ? `fill:${g.col}` : "fill:var(--ink3)"}>${short(g.n)}</text><text class="lb" x=${g.x + 62} y="333" text-anchor="middle">${t("refused")}</text></a>`)}
   </svg></div></div></section>`;
 }
+const narrow = window.matchMedia("(max-width:760px)");
+const useSlim = () => { const [v, sv] = useState(narrow.matches); useEffect(() => { const f = () => sv(narrow.matches); narrow.addEventListener("change", f); return () => narrow.removeEventListener("change", f); }, []); return v; };
+/** Bytes that run right now: every website and port has a stream as wide as its traffic. */
+function Now({ sites, bal, hours }) {
+  const T = useTraffic(), [open, so] = useState(null), dead = S.over?.nginx && S.over.nginx !== "active", groups = bal?.pools || [];
+  const up = p => { const l = [p, ...(p.routes || [])].flatMap(r => r.group ? groups.find(g => g.name === r.group)?.servers || [] : r.servers || []).filter(s => s.addr && !s.down); return !l.length || l.some(s => !s.out && known(s.addr)?.ok !== false); };
+  const all = [...(sites || []).filter(s => s.enabled).map(s => { const h = health(s, bal); return { k: "site:" + s.id, lay: 7, name: s.names[0], bad: dead || h.all > 0 && !h.ok }; }), ...(bal?.ports || []).filter(p => p.enabled).map(p => ({ k: "port:" + p.id, lay: 4, name: p.name, more: `${p.proto.toUpperCase()} ${p.listen}`, bad: dead || !up(p) }))].map(x => ({ ...x, r: T.rate(x.k), n: T.open(x.k), log: T.log(x.k) }));
+  const l = all.length > 12 ? all.map((x, i) => ({ ...x, i })).sort((a, b) => b.r.all - a.r.all).slice(0, 12).sort((a, b) => a.i - b.i) : all, sum = l.reduce((a, x) => a + x.r.all, 0), down = all.reduce((a, x) => a + x.r.down, 0), upl = all.reduce((a, x) => a + x.r.up, 0), vips = Object.keys(T.opened).filter(k => k.startsWith("vip:"));
+  const slim = useSlim(), W = slim ? 560 : 1200, ROW = slim ? 68 : 56, H = Math.max(slim ? 120 : 300, l.length * ROW + 20), mid = H / 2, F = 12 + 106 * level(sum), X = slim ? 205 : 742; let a = mid - F / 2; const top = mid - l.length * ROW / 2;
+  const R = l.map((x, i) => { const h = x.bad ? 3 : x.r.all > 60 ? Math.max(2, F * x.r.all / (sum || 1)) : 0, c = top + ROW * (i + .5), from = h ? a : mid; a += h; const w = Math.min(h, ROW - 10); return { i: x.k, x0: slim ? 0 : 220, x1: slim ? 60 : 480, x2: X - 40, a: from, b: from + h, c: c - w / 2, d: c + w / 2, n: 14 * h, st: x.bad ? "bad" : h ? "ok" : "spare", y: c }; });
+  const scene = useEase({ W, H, R, mid, tall: F });
+  return html`<section class="passage"><div class="ph"><h2>${t("Traffic right now")}</h2>${hours}</div>${slim && html`<div class="nowsum"><b class="num">${T.ready ? speed(down + upl) : "…"}</b><span class="num">${`↓ ${speed(down)}   ↑ ${speed(upl)}`}</span>${T.ok && html`<span>${tn(T.open(vips), "connection")}</span>`}</div>`}<div class="sc"><div class=${"fl" + (slim ? " slim" : "")} style=${`aspect-ratio:${W}/${H}`}><${Flow} scene=${scene} bg="--ground-p"/><svg viewBox=${`0 0 ${W} ${H}`} role="group" aria-label=${t("Traffic right now")}>
+    ${!slim && html`<text class="big num" x="0" y=${mid - 14}>${T.ready ? speed(down + upl) : "…"}</text><text class="lb num" x="0" y=${mid + 12}>${`↓ ${speed(down)}   ↑ ${speed(upl)}`}</text>${T.ok && html`<text class="lb" x="0" y=${mid + 34}>${tn(T.open(vips), "connection")}</text>`}`}
+    ${l.map((x, i) => { const y = R[i].y, line = T.line(x.k), m = Math.max(3000, ...line.map(p => p.down + p.up)), px = p => (1030 + 166 * (p.t - T.now + 180) / 180).toFixed(1), pts = line.map(p => `${px(p)},${(y + 17 - 32 * Math.sqrt((p.down + p.up) / m)).toFixed(1)}`); return html`<g key=${x.k} class="nowr" role="button" tabindex="0" aria-label=${t("Traffic of {n}", { n: x.name })} onClick=${() => so(x)} onKeyDown=${e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); so(x); } }}><rect x=${X - 12} y=${y - ROW / 2 + 2} width=${W - X + 12} height=${ROW - 4} rx="10"/><text x=${X} y=${y - 4} class=${x.lay === 7 ? "vl7" : "vl4"}>L${x.lay}</text><text x=${X + 28} y=${y - 4} class="nm" style=${(x.name + (x.more || "")).length > 30 && `font-size:${(17 * 30 / (x.name + (x.more || "")).length).toFixed(1)}px`}>${x.name}${x.more && html`<tspan class="st out" dx="8">${x.more}</tspan>`}</text>
+      <text x=${X + 28} y=${y + 16} class=${"rate num" + (x.bad ? " bad" : "")}>${x.bad ? t("does not answer") : `↓ ${speed(x.r.down)}  ↑ ${speed(x.r.up)}${x.log || !T.ok ? "" : "  ·  " + tn(x.n, "connection")}`}</text>${!slim && pts.length > 1 && html`<path class="nl" d=${`M${pts.join("L")}`}/><path class="nf" d=${`M${px(line[0])},${y + 17}L${pts.join("L")}L${px(line[line.length - 1])},${y + 17}Z`}/>`}</g>`; })}
+    ${!l.length && sites && html`<text class="lb" x=${X} y=${mid}>${t("Nothing is published yet.")}</text>`}</svg></div></div>${T.ready && !T.ok && html`<p class="small dim">${t("The kernel of this server does not count traffic.")} ${t("Only websites are shown, from the log when a request ends.")}</p>`}${open && html`<${History} k=${open.k} name=${open.name} close=${() => so(null)}/>`}</section>`;
+}
 export const Event = ({ e, open }) => html`<button class="ev" onClick=${open}><span class="num dim" title=${dt(e.t)}>${ago(e.t)}</span><span class="cut mono what"><b>${e.method}</b> ${e.site}${e.uri}</span><span class=${"tag " + (e.blocked ? "bad" : "warn")}>${e.blocked ? t("blocked") : t("recorded")}</span><span class="why cut">${[...new Set(e.rules.filter(r => ![949110, 959100, 980170].includes(r.id)).map(r => r.msg))].slice(0, 3).join(", ")}</span><span class="from"><${Ip} a=${e.ip} c=${e.cc}/></span></button>`;
 
 export function problems(o) {
@@ -49,13 +67,14 @@ export function problems(o) {
   const st = Object.values(o.updates?.stack || {}).filter(x => x.new && x.new !== x.have).length; if (st) l.push(["", t("A new version of nginx, ModSecurity or the WAF rules is available."), "/system?tab=updates"]);
   return l;
 }
+const LAST = "spa-overview", first = () => { try { const v = Number(localStorage.getItem(LAST) ?? 0); return [0, 1, 24, 168, 720].includes(v) ? v : 0; } catch { return 0; } };
 export function Overview() {
-  const [h, sh] = useState(24), o = useApi(() => api("/overview"), [], 5000), s = useApi(() => api("/stats" + qs({ hours: h })), [h], 20000), e = useApi(() => api("/waf/events?hours=168&limit=7"), [], 20000), c = useApi(() => api("/sites"), [], 60000), b = useApi(() => api("/balance"), [], 10000);
-  const seg = html`<${Seg} label=${t("Period")} v=${h} set=${sh} opts=${[[1, t("Hour")], [24, t("Day")], [168, t("Week")], [720, t("Month")]]}/>`;
+  const [view, sv] = useState(first), h = view || 24, sh = v => { sv(v); try { localStorage.setItem(LAST, v); } catch { /* only not remembered */ } }, o = useApi(() => api("/overview"), [], 5000), s = useApi(() => api("/stats" + qs({ hours: h })), [h], 20000), e = useApi(() => api("/waf/events?hours=168&limit=7"), [], 20000), c = useApi(() => api("/sites"), [], 60000), b = useApi(() => api("/balance"), [], 10000);
+  const seg = html`<${Seg} label=${t("Period")} v=${view} set=${sh} opts=${[[0, t("Now")], [1, t("Hour")], [24, t("Day")], [168, t("Week")], [720, t("Month")]]}/>`;
   return html`<${Head} title=${o.data?.host || t("Overview")} sub=${o.data && `${o.data.os}, ${t("running for {d}", { d: dur(o.data.uptime) })}`}/>
   ${o.error && html`<${Note} kind="bad"><p>${o.error.message}</p></${Note}>`}
   ${o.data && problems(o.data).map(([k, x, u]) => html`<${Note} kind=${k}><div class="row wrap"><span class="grow">${x}<${Names} s=${x}/></span><a href=${u}>${t("Show")}</a></div></${Note}>`)}
-  <${State} s=${s}>${d => html`<${Passage} d=${d} hours=${seg} h=${h} sites=${c.data?.sites} bal=${b.data}/>
+  <${State} s=${s}>${d => html`${view ? html`<${Passage} d=${d} hours=${seg} h=${h} sites=${c.data?.sites} bal=${b.data}/>` : html`<${Now} sites=${c.data?.sites} bal=${b.data} hours=${seg}/>`}
   <div class="cols"><div class="stack" style="gap:1.6rem">
     <${Panel} title=${t("Requests over time")}><${Chart} d=${d} zoom=${(a, b) => go(logs({ from: a, to: b }))}/></${Panel}>
     <${Panel} flush title=${t("Latest attacks")} acts=${html`<a href=${wafs({ hours: 168 })}>${t("All events")}</a>`}>${e.data?.events.length ? e.data.events.map(x => html`<${Event} key=${x.id} e=${x} open=${() => go(wafs({ hours: 168 }) + "&event=" + x.id)}/>`) : html`<${Empty}>${e.loading ? t("Loading") : t("No attacks in the last seven days.")}</${Empty}>`}<div style="height:.5rem"></div></${Panel}>

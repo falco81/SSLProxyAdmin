@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.26.2.tar.gz
-tar xzf sslproxyadmin-1.26.2.tar.gz
-bash sslproxyadmin-1.26.2/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.27.0.tar.gz
+tar xzf sslproxyadmin-1.27.0.tar.gz
+bash sslproxyadmin-1.27.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -229,6 +229,8 @@ Every search field suggests. Open the suggestions with the funnel in the field o
 Next to addresses are their names from DNS (PTR). They are looked up in the background by the name servers of this server and remembered for a week, so a page never waits for them.
 
 ## Time
+
+**Now** in Overview shows the traffic of every website and port at this moment, and the width of its stream follows it. Websites, ports, groups, their servers and virtual addresses have download, upload, open connections and the most at once; a click opens a graph of the last hour, day, week or month. The numbers come from the kernel (`nf_conntrack`), so a transfer is seen while it runs, also over UDP. Connections that were open before the application started counting are not included. A website that shares its servers with another service or answers from the memory is counted from the log, when a request ends.
 
 **Settings, Appearance** sets how the picture of requests moves in Overview, at ports, load balancing and blocked addresses: stream, particles (the default), metro, optical fibres, conveyor or pulse. It is the same for everybody. A server or a site that does not answer is red in all of them. Nothing moves for those who turned animations off in their system.
 

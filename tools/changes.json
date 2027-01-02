@@ -1,4 +1,20 @@
 {
+  "1.27.0": {
+    "en": [
+      "Overview: a new view Now shows the traffic of every website and port at this moment, and the width of its stream follows it.",
+      "Websites, TCP and UDP ports, load balancing and virtual addresses: download, upload, open connections and the most at once, also for every server of a group. A click opens a graph of the last hour, day, week or month.",
+      "Logs of the WAF and of robots: numbers at websites follow the filter.",
+      "Known attacks: an empty log says that no signature matched and where to look.",
+      "Logs: a record written right after a rotation of a log could be skipped."
+    ],
+    "cs": [
+      "Přehled: nový pohled Teď ukazuje provoz každého webu a portu v tuto chvíli a šířka jeho proudu se podle něj mění.",
+      "Weby, porty TCP a UDP, rozložení zátěže a virtuální adresy: stahování, nahrávání, otevřená spojení a nejvíc najednou, i u každého serveru skupiny. Kliknutí otevře graf za poslední hodinu, den, týden nebo měsíc.",
+      "Logy WAF a robotů: počty u webů se řídí filtrem.",
+      "Známé útoky: prázdný log řekne, že žádná signatura nezabrala a kam se podívat.",
+      "Logy: záznam zapsaný hned po rotaci logu se mohl přeskočit."
+    ]
+  },
   "1.26.2": {
     "en": [
       "Long work on the server, such as the update of nginx and the WAF, shows a progress bar: what is done now, for how long it runs and how many per cent are finished. The numbers come from what was really downloaded and built.",

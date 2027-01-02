@@ -125,6 +125,11 @@ export function Flow({ scene, kind, bg = "--panel" }) {
   useEffect(() => { v.el = el.current; const io = new IntersectionObserver(l => { v.on = l[l.length - 1].isIntersecting; }, { rootMargin: "60px" }); io.observe(v.el); live.add(v); clock ||= requestAnimationFrame(frame); return () => { io.disconnect(); live.delete(v); }; }, []);
   return html`<canvas ref=${el} class="flowc" aria-hidden="true"></canvas>`;
 }
+/** The same picture with other widths: it gets there smoothly, as the traffic changes. */
+export function useEase(scene) {
+  const v = useRef({ now: new Map() }).current; v.to = scene; v.f ||= () => { const s = v.to, keep = new Map(), R = s.R.map(r => { const o = v.now.get(r.i), x = { ...r }; if (o) for (const k of ["a", "b", "c", "d", "n"]) { const d = r[k] - o[k]; x[k] = Math.abs(d) < .05 ? r[k] : o[k] + d * .06; } keep.set(r.i, x); return x; }); v.now = keep; return { ...s, R }; };
+  return calm.matches ? scene : v.f;
+}
 /** A line between two things that are connected, or are not. */
 export const Wire = ({ on, label }) => html`<div class=${"wl" + (on ? " on" : on === false ? " cut" : "")} role=${label && "img"} aria-label=${label} aria-hidden=${label ? undefined : "true"}><${Flow} scene=${(W, H) => ({ W, H, R: [{ i: 0, x0: 0, x1: W / 2, x2: W, a: H / 2 - 5, b: H / 2 + 5, c: H / 2 - 5, d: H / 2 + 5, n: 260, st: on ? "ok" : on === false ? "bad" : "spare", lone: true, bare: true }] })}/><i></i></div>`;
 /** What is known about a server from the regular checks: null, or {ok}. */
