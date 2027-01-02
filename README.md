@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.1.tar.gz
-tar xzf sslproxyadmin-1.30.1.tar.gz
-bash sslproxyadmin-1.30.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.2.tar.gz
+tar xzf sslproxyadmin-1.30.2.tar.gz
+bash sslproxyadmin-1.30.2/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -201,6 +201,9 @@ for each website, in its settings or in the wizard of a new one.
   servers, an ordinary account for looking people up, and groups whose members may enter, also through a group inside a group.
 - **Servers of one-time codes** over RADIUS. The application makes no codes itself. Add the proxy on your server as a RADIUS client, in the mode
   where the code is sent alone without a password, because the proxy asks the directory for the password.
+
+After a right code the page shows the real name from the directory and asks only for the password. A website can allow another account for the
+password (*Name for the password*), for example for administrators with a separate account. The log then says whose code it was.
 
 The test of a connector shows every step: the server, encryption, the account, the person, groups and the password.
 

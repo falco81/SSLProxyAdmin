@@ -52,5 +52,7 @@ ok("the order goes up to the root", at("root", "user", "sub") == ["user", "sub",
 ok("nothing is lost", sorted(at("root", "other", "sub")) == ["other", "root", "sub"])
 ok("two that signed each other do not stop it", len(certfile.order([{"subject": "a", "issuer": "b"}, {"subject": "b", "issuer": "a"}])) == 2)
 ok("the missing one is named", certfile.missing([L["sub"]], []) == ["CN=root"] and not certfile.missing([L["sub"]], [L["root"]]) and not certfile.missing([L["root"]], []))
+P = "-----BEGIN CERTIFICATE-----\nx\n"
+ok("a name of an authority", certfile.title(certfile.titled(P, " Caf\u00e9 &\nCo. ")) == "Caf\u00e9 & Co." and certfile.titled(certfile.titled(P, "a"), "b") == "#@ name b\n" + P and certfile.titled(certfile.titled(P, "a"), "") == P and certfile.title(P) == "")
 print("problems:", BAD)
 sys.exit(bool(BAD))

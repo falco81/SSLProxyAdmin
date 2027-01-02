@@ -46,6 +46,20 @@ def read(data: bytes) -> tuple[list[str], list[str]]:
     return ([one] if _openssl("x509", "-noout", "-subject", text=one) else _package(data)), []
 
 
+NAME = re.compile(r"\A#@ name (.+)\n")
+
+
+def title(pem: str) -> str:
+    """The name that people gave to an authority: the first line of its file, outside the certificates."""
+    m = NAME.match(pem)
+    return m[1].strip() if m else ""
+
+
+def titled(pem: str, name: str) -> str:
+    name = re.sub(r"[\x00-\x1f\x7f]+", " ", name).strip()
+    return (f"#@ name {name}\n" if name else "") + NAME.sub("", pem)
+
+
 def order(l: list[dict]) -> list[int]:
     """Places of certificates from the lowest one up to the root, each followed by the one that issued it."""
     left, out = list(range(len(l))), []

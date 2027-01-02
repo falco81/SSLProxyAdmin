@@ -33,17 +33,17 @@ FLOW_TIME, KEEP_DAYS, PAUSE = 600, 180, .9
 WELL_KNOWN = "/.well-known/acme-challenge/"
 
 T = {
-    "en": {"title": "Sign in", "site": "This website is only for people with an account.", "user": "User name", "password": "Password", "code": "One-time code", "go": "Sign in", "next": "Continue", "other": "Use another name", "s_code": "Code", "s_password": "Password",
+    "en": {"title": "Sign in", "site": "This website is only for people with an account.", "user": "User name", "password": "Password", "code": "One-time code", "go": "Sign in", "next": "Continue", "again": "Start again", "passed": "The code is right", "account": "Account for the password", "s_code": "Code", "s_password": "Password",
            "bad_password": "The name or the password is wrong.", "bad_code": "The name or the code is wrong.", "groups": "Your account may not open this website.", "disabled": "This account may not be used. Ask your administrator.", "pw_expired": "Your password has expired. Change it and sign in again.",
            "away": "Signing in is not possible right now. Try again in a while.", "many": "Too many wrong attempts. Try again in {n} minutes.", "late": "It took too long. Start again.", "setup": "Signing in to this website is not set up correctly.", "code_hint": "The code from the application in your phone.",
            "as": "Signed in as", "out": "Sign out", "back": "Open the website", "gone": "You are signed out.", "in": "You are signed in", "cert": "This website needs a certificate of your account. Choose it when the browser asks, or install it first.", "cert_other": "The certificate belongs to somebody else than the name you entered.",
            "cert_none": "Your certificate does not belong to an account here. Sign in with a name.", "need": "Sign in first."},
-    "cs": {"title": "Přihlášení", "site": "Tento web je jen pro lidi s účtem.", "user": "Uživatelské jméno", "password": "Heslo", "code": "Jednorázový kód", "go": "Přihlásit se", "next": "Pokračovat", "other": "Použít jiné jméno", "s_code": "Kód", "s_password": "Heslo",
+    "cs": {"title": "Přihlášení", "site": "Tento web je jen pro lidi s účtem.", "user": "Uživatelské jméno", "password": "Heslo", "code": "Jednorázový kód", "go": "Přihlásit se", "next": "Pokračovat", "again": "Začít znovu", "passed": "Kód je správný", "account": "Účet pro heslo", "s_code": "Kód", "s_password": "Heslo",
            "bad_password": "Jméno nebo heslo není správné.", "bad_code": "Jméno nebo kód není správný.", "groups": "Váš účet nesmí tento web otevřít.", "disabled": "Tento účet nejde použít. Obraťte se na správce.", "pw_expired": "Heslo vypršelo. Změňte ho a přihlaste se znovu.",
            "away": "Přihlášení teď není možné. Zkuste to za chvíli.", "many": "Příliš mnoho chybných pokusů. Zkuste to znovu za {n} min.", "late": "Trvalo to příliš dlouho. Začněte znovu.", "setup": "Přihlášení k tomuto webu není správně nastavené.", "code_hint": "Kód z aplikace v telefonu.",
            "as": "Přihlášený účet", "out": "Odhlásit se", "back": "Otevřít web", "gone": "Jste odhlášeni.", "in": "Jste přihlášeni", "cert": "Tento web potřebuje certifikát vašeho účtu. Vyberte ho, až se prohlížeč zeptá, nebo ho nejdřív nainstalujte.", "cert_other": "Certifikát patří někomu jinému než zadané jméno.",
            "cert_none": "Váš certifikát tu nepatří k žádnému účtu. Přihlaste se jménem.", "need": "Nejdřív se přihlaste."},
-    "sk": {"title": "Prihlásenie", "site": "Tento web je len pre ľudí s účtom.", "user": "Používateľské meno", "password": "Heslo", "code": "Jednorazový kód", "go": "Prihlásiť sa", "next": "Pokračovať", "other": "Použiť iné meno", "s_code": "Kód", "s_password": "Heslo",
+    "sk": {"title": "Prihlásenie", "site": "Tento web je len pre ľudí s účtom.", "user": "Používateľské meno", "password": "Heslo", "code": "Jednorazový kód", "go": "Prihlásiť sa", "next": "Pokračovať", "again": "Začať znova", "passed": "Kód je správny", "account": "Účet pre heslo", "s_code": "Kód", "s_password": "Heslo",
            "bad_password": "Meno alebo heslo nie je správne.", "bad_code": "Meno alebo kód nie je správny.", "groups": "Váš účet nesmie tento web otvoriť.", "disabled": "Tento účet sa nedá použiť. Obráťte sa na správcu.", "pw_expired": "Heslo vypršalo. Zmeňte ho a prihláste sa znova.",
            "away": "Prihlásenie teraz nie je možné. Skúste to o chvíľu.", "many": "Príliš veľa chybných pokusov. Skúste to znova o {n} min.", "late": "Trvalo to príliš dlho. Začnite znova.", "setup": "Prihlásenie k tomuto webu nie je správne nastavené.", "code_hint": "Kód z aplikácie v telefóne.",
            "as": "Prihlásený účet", "out": "Odhlásiť sa", "back": "Otvoriť web", "gone": "Ste odhlásení.", "in": "Ste prihlásení", "cert": "Tento web potrebuje certifikát vášho účtu. Vyberte ho, keď sa prehliadač opýta, alebo ho najprv nainštalujte.", "cert_other": "Certifikát patrí niekomu inému než zadané meno.",
@@ -56,10 +56,10 @@ main{position:relative;z-index:1;width:min(100%,25rem);background:var(--c);borde
 h1{font-size:1.65rem;line-height:1.2;margin:0;letter-spacing:-.02em}.host{color:var(--d);margin:.3rem 0 1.5rem;overflow-wrap:anywhere}.host b{color:var(--i);font-weight:600}
 ol{display:flex;gap:.6rem;list-style:none;margin:0 0 1.4rem;padding:0;font-size:.9rem;color:var(--d)}ol li{flex:1;border-top:4px solid var(--l);padding-top:.4rem}ol .on{border-color:var(--p);color:var(--i);font-weight:600}ol .ok{border-color:var(--p)}
 label{display:block;font-weight:600;font-size:.94rem;margin:0 0 1.1rem}input{display:block;width:100%;margin-top:.35rem;font:inherit;font-size:1.06rem;color:var(--i);background:var(--g);border:1.5px solid var(--l);border-radius:12px;padding:.72rem .85rem}input.code{letter-spacing:.28em;font-variant-numeric:tabular-nums;font-size:1.3rem}
-input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--p);outline-offset:2px}small{display:block;font-weight:400;color:var(--d);margin-top:.35rem}
+[hidden]{display:none!important}input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--p);outline-offset:2px}small{display:block;font-weight:400;color:var(--d);margin-top:.35rem}
 button,.btn{display:block;width:100%;text-align:center;text-decoration:none;font:inherit;font-weight:650;font-size:1.05rem;border:0;border-radius:12px;padding:.8rem;background:var(--p);color:var(--pi);cursor:pointer}button:active{transform:translateY(1px)}
 .q{background:none;color:var(--d);font-weight:500;font-size:.95rem;padding:.7rem;margin-top:.5rem;text-decoration:underline;text-underline-offset:3px}.e{background:var(--bb);color:var(--b);border-radius:12px;padding:.7rem .9rem;margin:0 0 1.2rem;font-weight:550}.n{color:var(--d);margin:1.2rem 0 0;font-size:.92rem}
-.who{display:flex;align-items:center;gap:.7rem;background:var(--g);border-radius:12px;padding:.65rem .8rem;margin:0 0 1.1rem;overflow-wrap:anywhere}.who i{flex:none;width:2.1rem;height:2.1rem;border-radius:50%;background:var(--p);color:var(--pi);display:grid;place-items:center;font-style:normal;font-weight:700}.who small{margin:0}
+.who{display:flex;align-items:center;gap:.7rem;background:var(--g);border-radius:12px;padding:.65rem .8rem;margin:0 0 1.1rem;overflow-wrap:anywhere}.who i{flex:none;width:2.1rem;height:2.1rem;border-radius:50%;background:var(--p);color:var(--pi);display:grid;place-items:center;font-style:normal;font-weight:700}.who small{margin:0}.who b{display:block;font-weight:650;line-height:1.3}
 @media(prefers-reduced-motion:reduce){.bg path{animation:none}}"""
 WAYS = '<svg class="bg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' + "".join(f'<path d="M-20 {y} C 300 {y}, 380 400, 600 400 S 900 {800 - y}, 1220 {800 - y}"/>' for y in (60, 150, 250, 340, 460, 560, 660, 750)) + "</svg>"
 CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -335,7 +335,7 @@ def finish(v: dict, p: dict, o: dict, how: str, fp: str = "") -> str:
             forget(h(old))
     keep(v, p, None)
     v["how"] = how
-    note("in", v, user=s["user"], who=who_of(p, o["dn"]) if o["dn"] else "otp:" + s["user"].lower(), p=p)
+    note("in", v, user=s["user"], who=who_of(p, o["dn"]) if o["dn"] else "otp:" + s["user"].lower(), p=p, more=by_code(v))
     return c
 
 
@@ -376,6 +376,16 @@ def code_name(x: dict, o: dict | None, typed: str) -> str:
     return o["upn"] if x["send"] == "upn" else o["sam"] + ("@" + x["suffix"] if x["send"] == "suffix" else "")
 
 
+def may_switch(p: dict, st: dict) -> bool:
+    """Another account for the password than the one for the code."""
+    return p["switch"] and p["steps"] == "otp_dir" and st.get("step") == "password"
+
+
+def by_code(v: dict) -> str:
+    """Whose code it was, when the password is of somebody else."""
+    return v["by"]["sam"] or v["by"]["upn"] if v.get("by") else ""
+
+
 def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
     """One step. Returns ("in", cookie) or ("step", flow); everything else is an exception."""
     st, typed = flow(v, p), f.get("user", "").strip()
@@ -385,6 +395,9 @@ def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
     o = st.get("who") or (v["owner"] if v["owner"] and p["cert"] == "password" else None)
     if o:
         typed = o.get("typed") or o["sam"] or o["upn"]           # the name is given by the step before, never by the form
+        other = f.get("user", "").strip()
+        if may_switch(p, st) and other and other.lower() != typed.lower():      # unless the site allows another account for the password
+            v["by"], o, typed = o, None, other
     if not typed or len(typed) > 256 or re.search(r"[\x00-\x1f\x7f]", typed):
         raise No("bad_password" if p["steps"] == "dir" else "bad_code", "name")
     step = st.get("step") or ("password" if p["steps"] == "dir" else "code")
@@ -395,8 +408,10 @@ def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
         found = lookup(p, typed)
         if not found:
             with attempt(v, ""):
-                note("fail", v, "unknown", user=typed, p=p)
+                note("fail", v, "unknown", user=typed, p=p, more=by_code(v))
                 raise No(say, "")
+    if v.get("by") and v["by"]["dn"].lower() == found["dn"].lower():
+        del v["by"]                                              # the same person, only written in another way
     who = who_of(p, found["dn"]) if found and found["dn"] else "otp:" + typed.lower()
     with attempt(v, who):
         try:
@@ -427,13 +442,13 @@ def post(v: dict, p: dict, f: dict) -> tuple[str, dict]:
             note("code", v, user=me["sam"] or typed, p=p, more=v["more"])
             return "step", d
         except No as e:
-            note("fail" if e.why not in ("radius",) else "error", v, e.why, who, typed, p, v.get("more", ""))
+            note("fail" if e.why not in ("radius",) else "error", v, e.why, who, typed, p, v.get("more", "") or by_code(v))
             raise
         except LdapError as e:
             if isinstance(e, Unreachable) or e.code not in ("password", "pw_expired", "pw_change", "disabled", "expired", "locked"):
                 note("error", v, e.code, "", typed, p, e.say)
                 raise No("away", e.code, 503) from None
-            note("fail", v, e.code, who, typed, p)
+            note("fail", v, e.code, who, typed, p, by_code(v))
             raise No(STATE.get(e.code, "bad_password") if e.code != "locked" else "bad_password", e.code) from None
         except radius.RadiusError as e:
             note("error", v, "radius_" + e.code, "", typed, p, e.say)
@@ -454,6 +469,13 @@ def page(v: dict, p: dict | None, body: str, title: str = "") -> str:
     return f"""<!doctype html><html lang="{v['lang']}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="same-origin"><title>{head}</title><style>{STYLE}</style></head><body>{WAYS}<main><h1>{head}</h1><p class="host"><b>{html.escape(v['host'])}</b></p>{body}{f'<p class="n">{html.escape(p["note"])}</p>' if p and p["note"] else ''}</main></body></html>"""
 
 
+def card(label: str, name: str, user: str) -> str:
+    """Who it is: the real name when it is known, and the name of the account."""
+    e = html.escape
+    both = name and name.lower() != user.lower()
+    return f'<div class="who"><i aria-hidden="true">{e((name or user)[:1].upper())}</i><div><small>{e(label)}</small>' + (f"<b>{e(name)}</b><small>{e(user)}</small>" if both else e(user)) + "</div></div>"
+
+
 def form(v: dict, p: dict, st: dict, to: str, error: str = "", typed: str = "") -> str:
     t, e = v["t"], html.escape
     o = st.get("who") or (v["owner"] if v["owner"] and p["cert"] == "password" else None)
@@ -466,7 +488,12 @@ def form(v: dict, p: dict, st: dict, to: str, error: str = "", typed: str = "") 
     b += f'<form method="post" action="{login.AT}/" autocomplete="on"><input type="hidden" name="csrf" value="{csrf(v)}"><input type="hidden" name="to" value="{e(to)}"><input type="hidden" name="step" value="{step}">'
     if o:
         n = o.get("typed") or o["sam"] or o["upn"]
-        b += f'<div class="who"><i aria-hidden="true">{e((o["name"] or n)[:1].upper())}</i><div><small>{t["user"]}</small>{e(n)}</div></div><input type="text" name="name" value="{e(n)}" autocomplete="username" hidden readonly>'
+        sure = step == "password" or o is v["owner"]             # the name from the directory only after the first step has passed
+        b += card(t["passed"] if may_switch(p, st) else t["user"], o["name"] if sure else "", n)
+        if may_switch(p, st):
+            b += f'<label>{t["account"]}<input name="user" value="{e(typed or n)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required></label>'
+        else:
+            b += f'<input type="text" name="name" value="{e(n)}" autocomplete="username" hidden readonly>'
     else:
         b += f'<label>{t["user"]}<input name="user" value="{e(typed)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required{"" if typed else " autofocus"}></label>'
     if step == "password":
@@ -475,7 +502,7 @@ def form(v: dict, p: dict, st: dict, to: str, error: str = "", typed: str = "") 
         b += f'<label>{t["code"]}<input class="code" name="code" inputmode="{"numeric" if step == "code" else "text"}" autocomplete="one-time-code" maxlength="128" required{" autofocus" if o or typed else ""}><small>{e(st.get("say") or t["code_hint"])}</small></label>'
     b += f'<button>{t["go"] if step == "password" or p["steps"] == "otp" else t["next"]}</button></form>'
     if st.get("byname"):
-        b += f'<form method="post" action="{login.AT}/again"><input type="hidden" name="csrf" value="{csrf(v)}"><input type="hidden" name="to" value="{e(to)}"><button class="q">{t["other"]}</button></form>'
+        b += f'<form method="post" action="{login.AT}/again"><input type="hidden" name="csrf" value="{csrf(v)}"><input type="hidden" name="to" value="{e(to)}"><button class="q">{t["again"]}</button></form>'
     return page(v, p, b)
 
 
@@ -592,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             to = target((parse_qs(u.query).get("to") or ["/"])[0])
             s = current(v, p)
             if s:
-                return show(200, page(v, p, f'<div class="who"><i aria-hidden="true">{html.escape((s["name"] or s["user"])[:1].upper())}</i><div><small>{t["as"]}</small>{html.escape(s["user"])}</div></div>{link(to)}<form method="post" action="{login.AT}/out"><input type="hidden" name="csrf" value="{csrf(v)}"><button class="q">{t["out"]}</button></form>', t["in"]))
+                return show(200, page(v, p, f'{card(t["as"], s["name"], s["user"])}{link(to)}<form method="post" action="{login.AT}/out"><input type="hidden" name="csrf" value="{csrf(v)}"><button class="q">{t["out"]}</button></form>', t["in"]))
             if sub == "/out":
                 return show(200, page(v, p, link("/"), t["gone"]))
             st, error, code = flow(v, p), "", 200

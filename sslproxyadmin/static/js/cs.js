@@ -3820,5 +3820,17 @@ export const CS = {
   "From files": "Ze souborů",
   "More files can be chosen at once. PEM, CER, DER or P7B.": "Lze vybrat více souborů najednou. PEM, CER, DER nebo P7B.",
   "Not needed for certificates of public authorities. More files can be chosen at once.": "Pro certifikáty veřejných autorit není potřeba. Lze vybrat více souborů najednou.",
+  "Name for the password": "Jméno pro heslo",
+  "Only the one from the code": "Jen to z kódu",
+  "The person sees who they are and enters just the password.": "Člověk vidí, kdo je, a zadá jen heslo.",
+  "Can be another account": "Může být jiný účet",
+  "For example an administrator with own code and a separate account. Anybody with a right code can then try the password of any account.": "Třeba správce s vlastním kódem a zvláštním účtem. Kdokoli se správným kódem pak může zkoušet heslo libovolného účtu.",
+  "the code was of {n}": "kód patřil účtu {n}",
+  "the name is too long or has wrong characters": "jméno je příliš dlouhé nebo obsahuje nepovolené znaky",
+  "Rename": "Přejmenovat",
+  "Renamed": "Přejmenováno",
+  "Only for you. The file and websites that use it stay as they are.": "Jen pro tebe. Soubor i weby, které ji používají, zůstanou beze změny.",
+  "Only for you, for example the company. It can be changed later.": "Jen pro tebe, třeba název firmy. Později jde změnit.",
+  "Company": "Firma",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"], signature: ["signatura", "signatury", "signatur"], list: ["seznam", "seznamy", "seznamů"] };

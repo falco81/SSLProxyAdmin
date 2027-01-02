@@ -1,4 +1,16 @@
 {
+  "1.30.2": {
+    "en": [
+      "Sign-in of visitors: after a right code the page shows the real name of the person from the directory. Settings of a website say whether the password can be of another account; by default it cannot and there is no field for the name. When it can, the log also says whose code it was.",
+      "The name is no longer on the sign-in page twice.",
+      "An authority of client certificates can be renamed, and a new one can have any name. The file and websites that use it stay as they are."
+    ],
+    "cs": [
+      "Přihlášení návštěvníků: po správném kódu stránka ukáže skutečné jméno člověka z adresáře. V nastavení webu lze zvolit, jestli heslo může patřit jinému účtu. Ve výchozím stavu nemůže a pole pro jméno tam není. Když může, log uvádí i to, čí byl kód.",
+      "Jméno už není na přihlašovací stránce dvakrát.",
+      "Autoritu klientských certifikátů lze přejmenovat a nová může mít libovolné jméno. Soubor i weby, které ji používají, zůstanou beze změny."
+    ]
+  },
   "1.30.1": {
     "en": [
       "Authorities and certificates can be read from more files at once, for example the root and the subordinate authority together: PEM, CER, DER or P7B. They are put in order, the chain is shown and a missing authority is named. The same works for a certificate of a website with its chain and key, and for the authority of a directory."

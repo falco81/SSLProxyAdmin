@@ -128,5 +128,16 @@ for x in ("https://evil.example.net/", "//evil.example.net", "/\\evil.example.ne
 ok("leads back", signin.target("/mail/?_task=mail") == "/mail/?_task=mail")
 ok("addresses of one home count together", signin.place("2001:db8:1:2:3::4") == signin.place("2001:db8:1:2:ffff::1") != signin.place("2001:db8:1:3::1"))
 ok("text of a visitor is not a page", "<script>" not in signin.h("<script>\"'"))
+V = {"t": signin.T["en"], "lang": "en", "host": "www.example.com", "owner": None, "flow": "x"}
+signin.conf["key"] = "0" * 64
+ONE, ST = {**login.DEFAULT, "on": True, "steps": "otp_dir", "dir": "a", "otp": "b"}, {"step": "password", "byname": True, "who": {"dn": "cn=x", "sam": "novak", "upn": "", "name": "Jan <b>Novak", "typed": "novak"}}
+t = signin.form(V, login.clean(ONE), ST, "/")
+ok("after the code there is the real name and no field for another one", "Jan &lt;b&gt;Novak" in t and 'name="user"' not in t and 'name="password"' in t and "<label>User" not in t)
+ok("the field for password managers is not seen", "hidden readonly" in t and "[hidden]{display:none!important}" in signin.STYLE)
+t = signin.form(V, login.clean({**ONE, "switch": True}), ST, "/")
+ok("another account can be allowed", 'name="user" value="novak"' in t and "Jan &lt;b&gt;Novak" in t)
+ok("before the code is right the real name is not told", "Jan" not in signin.form(V, login.clean(ONE), {**ST, "step": "challenge"}, "/"))
+ok("another account only for the password after a code", not login.clean({**ONE, "steps": "dir", "switch": True})["switch"] and not signin.may_switch({**ONE, "switch": True}, {"step": "challenge"}) and not signin.may_switch(ONE, ST))
+ok("settings from before the update keep people signed in", "switch" not in login.needs_again(ONE) and login.needs_again(ONE) != login.needs_again({**ONE, "switch": True}))
 print("problems:", BAD)
 sys.exit(bool(BAD))

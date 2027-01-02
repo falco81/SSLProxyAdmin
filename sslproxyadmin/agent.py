@@ -1154,8 +1154,33 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
     d, cas = ca_path(), []
     for p in dict.fromkeys([*([d] if d else []), *sorted(glob.glob(model.ETC + "/client-ca/*"))]):
         if p == d or model.CA_FILE.fullmatch(p):
-            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p] + [x["name"] for x in balance.ports(files) if (x.get("tls") or {}).get("ca") == p]})
+            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "title": certfile.title(read(p)), "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p] + [x["name"] for x in balance.ports(files) if (x.get("tls") or {}).get("ca") == p]})
     return certs, cas
+
+
+def ca_title(v, cas: list, x: dict | None) -> str:
+    v = str(v or "").strip()
+    need(len(v) <= 60 and not re.search(r"[\x00-\x1f\x7f]|-----", v), "the name is too long or has wrong characters")
+    need(not any(v.lower() in (c["title"].lower(), c["id"].lower()) for c in cas if v and c is not x), "this name is already used")
+    return "" if x and v == x["id"] else v
+
+
+def op_cert_name(a):
+    """The shown name of an authority. Its file stays where it is, so nothing changes for nginx."""
+    with apply_lock:
+        cas = library(nginx_files())[1]
+        x = next((x for x in cas if x["id"] == a.get("id")), None)
+        need(x and x["chain"], "the certificate is not here any more")
+        need(not x["linked"], "this certificate belongs to another program, change it there")
+        old = read(x["path"])
+        new = certfile.titled(old, ca_title(a.get("title"), cas, x))
+        if new != old:
+            write(x["path"], new)
+            code, out = run("nginx", "-t")
+            if code:
+                write(x["path"], old)
+                need(False, out.strip()[-800:])
+    return {"ok": True}
 
 
 def op_cert_delete(a):
@@ -1235,7 +1260,7 @@ def op_cert_put(a):
                 have = {c["sha256"] for c in cert_info(read(p))}
                 fresh = [c for c in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S) if (cert_info(c) or [{"sha256": ""}])[0]["sha256"] not in have]
                 pem = "\n".join([read(p).strip(), *fresh]).strip() + "\n"
-            new = {p: (pem, 0o644)}
+            new = {p: (certfile.titled(pem, x["title"] if x else ca_title(a.get("title"), cas, None) if name else certfile.title(read(p))), 0o644)}
         else:
             c, k = (x["path"], x["key_path"]) if x else (f"{model.ETC}/cert/{name}.pem", f"{model.ETC}/cert/{name}.key") if name else cert_paths()
             need(x or not name or not os.path.lexists(c) and not os.path.lexists(k), "this name is already used")

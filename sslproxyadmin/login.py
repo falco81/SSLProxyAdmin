@@ -22,7 +22,7 @@ LIMIT = "    limit_req zone=req_login burst=40 nodelay;\n"
 CERT = ("", "same", "password", "all")
 MAPS = ("upn", "mail", "name")
 PASS = {"user": "X-Remote-User", "name": "X-Remote-Name", "mail": "X-Remote-Email", "groups": "X-Remote-Groups"}
-DEFAULT = {"on": False, "steps": "dir", "dir": "", "otp": "", "groups": [], "cert": "", "map": "upn", "strong": False, "free": [], "nets": [], "idle": 60, "max": 12, "bind": False, "pass": [], "title": "", "note": ""}
+DEFAULT = {"on": False, "steps": "dir", "dir": "", "otp": "", "groups": [], "cert": "", "map": "upn", "strong": False, "switch": False, "free": [], "nets": [], "idle": 60, "max": 12, "bind": False, "pass": [], "title": "", "note": ""}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -55,7 +55,7 @@ def net(x: str) -> str:
 def clean(d: dict) -> dict:
     need(isinstance(d, dict), "wrong settings of the sign-in")
     d = {**DEFAULT, **{k: v for k, v in d.items() if k in DEFAULT and v is not None}}
-    o = {**d, **{k: bool(d[k]) for k in ("on", "strong", "bind")}}
+    o = {**d, **{k: bool(d[k]) for k in ("on", "strong", "switch", "bind")}}
     need(o["steps"] in STEPS and o["cert"] in CERT and o["map"] in MAPS, "wrong settings of the sign-in")
     for k in ("dir", "otp"):
         need(o[k] == "" or ID.fullmatch(str(o[k])), "unknown connector")
@@ -69,6 +69,7 @@ def clean(d: dict) -> dict:
     o["title"], o["note"] = CTRL.sub(" ", str(o["title"])).strip()[:80], CTRL.sub(" ", str(o["note"])).strip()[:300]
     if o["steps"] == "dir":
         o["otp"] = ""
+    o["switch"] = o["switch"] and o["steps"] == "otp_dir"
     if o["on"]:
         need(o["steps"] == "otp" or o["dir"], "choose a directory")
         need(o["steps"] == "dir" or o["otp"], "choose a server of one-time codes")
@@ -95,7 +96,7 @@ def of_site(files: dict, s: Node, slug: str) -> dict:
 
 def needs_again(o: dict) -> str:
     """A change of any of these means that people sign in again."""
-    return json.dumps([o[k] for k in ("steps", "dir", "otp", "groups", "cert", "map", "strong")])
+    return json.dumps([o[k] for k in ("steps", "dir", "otp", "groups", "cert", "map", "strong")] + (["switch"] if o["switch"] else []))
 
 
 def _ask(slug: str, part: str, cert: bool, ok: str) -> str:
