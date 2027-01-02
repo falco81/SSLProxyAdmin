@@ -1739,7 +1739,7 @@ export const CS = {
   "The backup is done and can be restored": "Záloha je hotová a jde obnovit",
   "The backup is done": "Záloha je hotová",
   "The backup can be restored": "Zálohu lze obnovit",
-  "A backup holds everything: nginx with the WAF and countries, all certificates and keys, users, settings, history and statistics, the settings of the server and the installation package. It is locked with your password and goes to every place that is switched on.": "Záloha obsahuje všechno: nginx s WAF a zeměmi, všechny certifikáty a klíče, uživatele, nastavení, historii a statistiky, nastavení serveru i instalační balíček. Je zamčená vaším heslem a posílá se do všech zapnutých míst.",
+  "A backup holds everything: nginx with the WAF and countries, all certificates and keys, users, settings, history, statistics and logs, the settings of the server and the installation package. It is locked with your password and goes to every place that is switched on.": "Záloha obsahuje všechno: nginx s WAF a zeměmi, všechny certifikáty a klíče, uživatele, nastavení, historii, statistiky a logy, nastavení serveru i instalační balíček. Je zamčená vaším heslem a posílá se do všech zapnutých míst.",
   "Set a password of the backups first": "Nejdřív nastavte heslo záloh",
   "Add a place where the backups go": "Přidejte úložiště, kam zálohy půjdou",
   "No backup has been made yet": "Zatím žádná záloha nevznikla",
@@ -1791,7 +1791,7 @@ export const CS = {
   "After every backup": "Po každé záloze",
   "Once a week": "Jednou týdně",
   "Statistics and events of the WAF too": "I statistiky a události WAF",
-  "Everything else is always in the backup. Statistics only make it larger.": "Všechno ostatní je v záloze vždy. Statistiky ji jen zvětšují.",
+  "They show what happened in the past. Settings are always in the backup.": "Ukazují, co se dělo v minulosti. Nastavení je v záloze vždy.",
   "Password of the backups": "Heslo záloh",
   "set": "nastaveno",
   "Set": "Nastavit",
@@ -3962,5 +3962,7 @@ export const CS = {
   "Another file": "Jiný soubor",
   "An API of this website is described, everything else under its path is refused": "API tohoto webu je popsané, vše ostatní pod jeho cestou se odmítne",
   "No known path starts like this, so everything under it would be refused.": "Takhle nezačíná žádná známá cesta, takže by se pod ní odmítlo všechno.",
+  "Log files": "Soubory logů",
+  "All files from /var/log with the rotated ones, and the journal, only for reading. Left out when there is not enough space.": "Všechny soubory z /var/log včetně starších a journal, jen ke čtení. Když na ně není místo, vynechají se.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"], signature: ["signatura", "signatury", "signatur"], list: ["seznam", "seznamy", "seznamů"] };

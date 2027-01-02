@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.33.0.tar.gz
-tar xzf sslproxyadmin-1.33.0.tar.gz
-bash sslproxyadmin-1.33.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.34.0.tar.gz
+tar xzf sslproxyadmin-1.34.0.tar.gz
+bash sslproxyadmin-1.34.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -313,8 +313,9 @@ Next to addresses are their names from DNS (PTR). They are looked up in the back
 | In the backup | Not in the backup |
 |---|---|
 | nginx with the WAF, countries and blocked addresses, certificates with their keys | programs of the system, nginx and ModSecurity |
-| users, settings, history of changes, statistics, addresses on the MikroTik router with the time they have left, the key that opens stored passwords | log files, the database of countries |
+| users, settings, history of changes, statistics, addresses on the MikroTik router with the time they have left, the key that opens stored passwords | the database of countries |
 | settings of the server: network, firewall, name resolution, cron, SSH service, kernel, system services | accounts of the system with their passwords, private keys of the SSH service |
+| log files from `/var/log` with the rotated ones and the journal, only for reading; how many days is set in the schedule | passwords of the system |
 | the installation package and a list of installed packages, addresses, routes and disks | files over 512 MB, they are named in the result |
 
 - **Places:** a folder on this server or a mounted disk, SFTP, SCP, FTPS, FTP, SMB. A backup goes to every place that is switched on. **Try** signs in, writes, reads and removes a small file. It also shows the key or the certificate of a new server, so that it can be trusted.

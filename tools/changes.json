@@ -1,4 +1,12 @@
 {
+  "1.34.0": {
+    "en": [
+      "Backups: log files from /var/log with the rotated ones and the journal are in them too, only for reading. Settings, Backups says how many days: all (the default), 30, 7 or none. When there is not enough space for them, the backup is made without them and says so."
+    ],
+    "cs": [
+      "Zálohy: jsou v nich i soubory logů z /var/log včetně starších a journal, jen ke čtení. V Nastavení, Zálohy se volí kolik dní: vše (výchozí), 30, 7 nebo nic. Když na ně není místo, záloha se udělá bez nich a napíše to."
+    ]
+  },
   "1.33.0": {
     "en": [
       "Blocked addresses: the picture and the chart are hidden behind one line with the numbers. They slide out on hover, or on click by touch, so there is more room for the addresses. The picture is in one row again.",

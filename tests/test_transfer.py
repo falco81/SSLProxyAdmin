@@ -197,6 +197,31 @@ ok("only the group", after(plain, {balance.POOLS}, rich) == (rich, {}))
 ok("the group without its settings", after(rich, {balance.POOLS}, plain) == (plain, {}))
 f, left = after(plain, {C + "/20-app.conf", snip}, rich)
 ok("only the site", left == {} and snip not in f and "snippets/lb-" not in f[C + "/20-app.conf"])
+
+# --- log files in ordinary backups
+def made(logs, free=None, gone=False):
+    d, old, ask = tempfile.mkdtemp(dir=tmp), remote.shutil.disk_usage, agent.call
+    def lost(op, **k):
+        if op == "backup_read" and k["path"].startswith("/var/log"):
+            raise agent.AgentError("the file is not here any more")
+        return ask(op, **k)
+    if free is not None:
+        remote.shutil.disk_usage = lambda _: type("U", (), {"free": free})
+    if gone:
+        agent.call = lost
+    try:
+        m = remote.build(d, {**remote.DEFAULT, **store.get("rbackup", {})}, logs=remote.days({"logs": logs}))["manifest"]
+    finally:
+        remote.shutil.disk_usage, agent.call = old, ask
+    return [f["path"] for f in m["files"] if f["path"].startswith("/var/log")], m["skipped"], any(f["path"] == "/etc/nginx/nginx.conf" for f in m["files"])
+
+
+L = ["/var/log/nginx/access.log"]
+ok("a backup has logs", made(0) == (L, [], True) and remote.DEFAULT["logs"] == 0)
+ok("a backup without logs", made(-1) == ([], [], True))
+ok("no space for logs", made(0, 600 << 20) == ([], ["/var/log"], True))
+ok("a log rotated away does not stop a backup", made(0, gone=True)[::2] == ([], True))
+ok("days of logs", refused(lambda: remote.clean({**remote.DEFAULT, "logs": 9999}, remote.DEFAULT), "whole numbers"))
 shutil.rmtree(tmp)
 print("problems:", fails)
 sys.exit(bool(fails))

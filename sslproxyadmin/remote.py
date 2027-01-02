@@ -26,7 +26,7 @@ from .targets import TargetError, seal, unseal
 
 STATE = targets.STATE
 WORK, BEFORE = targets.WORK, STATE + "/before-restore"
-DEFAULT = {"enabled": True, "weekday": -1, "time": "04:15", "keep": 30, "keep_days": 0, "verify": "weekly", "log": True, "password": "", "old_password": "", "hint": ""}
+DEFAULT = {"enabled": True, "weekday": -1, "time": "04:15", "keep": 30, "keep_days": 0, "verify": "weekly", "log": True, "logs": 0, "password": "", "old_password": "", "hint": ""}
 STATUS = {"last": "", "error": "", "tried": 0, "fails": 0, "due": "", "begun": 0}
 HOST = re.sub(r"[^A-Za-z0-9]+", "-", socket.gethostname().split(".")[0]).strip("-")[:40] or "server"
 NAME = re.compile(r"sslproxyadmin-([A-Za-z0-9-]+)-(\d{8}-\d{6})\.tar\.gz\.enc")
@@ -96,11 +96,13 @@ def set_target(d: dict) -> dict:
 
 def clean(d: dict, old: dict) -> dict:
     try:
-        o = {"enabled": bool(d["enabled"]), "weekday": int(d["weekday"]), "time": str(d["time"]), "keep": int(d["keep"]), "keep_days": int(d["keep_days"]), "verify": str(d["verify"]), "log": bool(d["log"])}
+        o = {"enabled": bool(d["enabled"]), "weekday": int(d["weekday"]), "time": str(d["time"]), "keep": int(d["keep"]), "keep_days": int(d["keep_days"]), "verify": str(d["verify"]), "log": bool(d["log"]), "logs": int(d.get("logs", old.get("logs", 0)))}
     except (KeyError, TypeError, ValueError):
         raise RemoteError("enter whole numbers") from None
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", o["time"]) or not -1 <= o["weekday"] <= 6:
         raise RemoteError("enter a valid time")
+    if not -1 <= o["logs"] <= 3650:
+        raise RemoteError("enter whole numbers")
     if not 1 <= o["keep"] <= 1000 or not 0 <= o["keep_days"] <= 3650 or o["verify"] not in ("off", "after", "weekly"):
         raise RemoteError("keep 1 to 1000 backups for at most 3650 days")
     pw = str(d.get("password") or "")
@@ -237,11 +239,20 @@ def without_secrets(path: str, kind: str, data: bytes) -> bytes | None:
     return data
 
 
+def days(s: dict) -> int | None:
+    """Days of log files in an ordinary backup, as build() takes them."""
+    return None if s.get("logs", 0) < 0 else s.get("logs", 0)
+
+
 def build(d: str, s: dict, step=lambda *_: None, logs: int | None = None, safe: bool = False, name: str = "") -> dict:
     """Creates the locked file with its two companions in the folder `d`. `logs`: days of logs, 0 for all, None without them."""
     pw = password(s)
     step("collect")
-    found, counts = agent.call("backup_files", log=s["log"], system=True, **({} if logs is None else {"logs": logs, "all": not safe})), counts_now()
+    found, counts = agent.call("backup_files", log=s["log"], system=True, **({} if logs is None else {"logs": logs, "all": not safe and name == "export-"})), counts_now()
+    if name != "export-" and logs is not None and shutil.disk_usage(STATE).free < 2 * os.path.getsize(store.DB) + 3 * sum(f["size"] for f in found["files"]) + 2 ** 30:
+        # a backup without logs is better than none
+        found["files"] = [f for f in found["files"] if f["kind"] != "log"]
+        found["skipped"].append("/var/log")
     space(2 * os.path.getsize(store.DB) + 3 * sum(f["size"] for f in found["files"]))
     now = datetime.now()
     base = f"sslproxyadmin-{name}{HOST}-{now:%Y%m%d-%H%M%S}"
@@ -258,9 +269,14 @@ def build(d: str, s: dict, step=lambda *_: None, logs: int | None = None, safe: 
                 continue
             pos = 0
             with open(d + "/file", "wb") as o:
-                while chunk := base64.b64decode(agent.call("backup_read", path=f["path"], pos=pos)["data"]):
-                    o.write(chunk)
-                    pos += len(chunk)
+                try:
+                    while chunk := base64.b64decode(agent.call("backup_read", path=f["path"], pos=pos)["data"]):
+                        o.write(chunk)
+                        pos += len(chunk)
+                except agent.AgentError:                         # a log that was rotated away in the meantime
+                    if f["kind"] != "log":
+                        raise
+                    continue
             if safe and f["kind"] != "log" and f["path"] not in (agent.STATS, agent.SENT):
                 with open(d + "/file", "rb") as o:
                     data = without_secrets(f["path"], f["kind"], o.read())
@@ -497,7 +513,7 @@ def run(step, by: str = "", ip: str = "") -> dict:
     began, d = time.time(), workdir()
     r = {"at": int(began), "by": by, "ok": False, "targets": []}
     try:
-        b = build(d, s, step)
+        b = build(d, s, step, logs=days(s))
         r |= {"name": b["name"], "size": b["size"], "skipped": b["manifest"]["skipped"]}
         for i, t in enumerate(l):
             step("send", t["name"], i + 1, len(l))
@@ -990,7 +1006,8 @@ def offer(step, tid: str = "", name: str = "") -> dict:
             step("fetch", t["name"])
             fetch(t, name, d)
         else:
-            name = build(d, get("rbackup", DEFAULT), step)["name"]
+            s = get("rbackup", DEFAULT)
+            name = build(d, s, step, logs=days(s))["name"]
     except BaseException:
         drop(sid)
         raise
