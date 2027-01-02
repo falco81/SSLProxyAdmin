@@ -179,7 +179,7 @@ def test_ports():
     assert ask(p, proto="udp")["targets"][0]["problems"][0]["code"] in ("udp_silent", "udp_unknown")
     was, seen = backtest.ping, []
     for ms in (3, -1):                                           # ping is optional
-        backtest.ping = lambda ip: ms
+        backtest.ping = lambda ip, *_, **k: ms
         x = ask(p, proto="udp")["targets"][0]
         seen.append((x["level"], x["steps"][0]["state"], x["problems"][0]["code"]))
     backtest.ping = was

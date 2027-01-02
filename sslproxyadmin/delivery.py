@@ -433,11 +433,12 @@ def quic(files: dict, default: str) -> dict:
     for s in root.all("server"):
         ssl = [x for x in s.all("listen") if "ssl" in x.args and "default_server" in x.args]
         have = [x for x in s.all("listen") if "quic" in x.args]
-        if ssl and bool(have) != on:
+        if ssl and ([x.args[0] for x in have] != [x.args[0] for x in ssl] if on else have):
             for x in have:
                 s.drop(x)
             for x in ssl if on else []:
-                s.add("listen", x.args[0], "quic", "reuseport", "default_server", after=["listen"])
+                wide = re.fullmatch(r"(?:\*:|\[::\]:)?\d+", x.args[0])   # packets for one address come through the socket for all
+                s.add("listen", x.args[0], "quic", *(["reuseport"] if wide else []), "default_server", after=["listen"])
             return {default: dump(root)}
         if ssl:
             return {}

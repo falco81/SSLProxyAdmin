@@ -78,5 +78,5 @@ export function Pool({ p, close }) {
     : tab === "keep" ? html`<${Persistence} f=${f} up=${up} ports=${ports}/>`
     : tab === "fail" ? html`<${Failure} f=${f} up=${up} ports=${ports}/>`
     : tab === "conn" ? html`<${Conns} f=${f} up=${up}/>`
-    : html`<h3>${t("Checks of the servers")}</h3><${MonForm} v=${f.monitor} set=${v => up({ monitor: v })} servers=${live.map(s => s.addr.trim())}/>${spare > 0 && html`<${Note}>${f.monitor ? t("Backup servers start to work when all the others fail the check, and stop when one of them returns.") : t("Without checks a backup server starts to work only after errors of visitors. Turn the checks on.")}</${Note}>`}`}</${Layer}>`;
+    : html`<h3>${t("Checks of the servers")}</h3><${MonForm} group=${f.old} v=${f.monitor} set=${v => up({ monitor: v })} servers=${live.map(s => s.addr.trim())}/>${spare > 0 && html`<${Note}>${f.monitor ? t("Backup servers start to work when all the others fail the check, and stop when one of them returns.") : t("Without checks a backup server starts to work only after errors of visitors. Turn the checks on.")}</${Note}>`}`}</${Layer}>`;
 }

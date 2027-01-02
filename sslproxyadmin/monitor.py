@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import backtest, balance
+from . import vip
 from .model import CERT_FILE, NAME, OUT_PROTOCOLS, ModelError, _num, need
 
 TYPES = ("http", "https", "tcp", "udp", "ping")
@@ -117,6 +118,9 @@ def clean(d: dict) -> dict:
             r[k] = _num(d[k], 2 if k == "idle" else 1, hi, what)
     if d.get("manual"):
         r["manual"] = True
+    if d.get("src"):                                             # empty: the address of the services that use the group
+        need(d["src"] == "system" or vip.ID.fullmatch(str(d["src"])), "choose a virtual address from the list")
+        r["src"] = str(d["src"])
     need(r["act"] or not r.get("manual"), "a return by hand needs checks that take broken servers out of use")
     return r
 
@@ -219,7 +223,7 @@ def _web(s, m: dict, host: str, end: float) -> dict:
 
 def check(addr: str, m: dict) -> dict:
     """The result for a server. With more checks it is good when all of them pass, or at least `enough`."""
-    l = [m, *({**x, "timeout": m["timeout"]} for x in m.get("more", []))]
+    l = [m, *({**x, "timeout": m["timeout"], "bind": m.get("bind")} for x in m.get("more", []))]
     if len(l) == 1:
         return one(addr, m)
     with ThreadPoolExecutor(len(l)) as ex:
@@ -232,7 +236,7 @@ def refused(where: tuple, m: dict, name: str) -> dict | None:
     """Why a server closed an encrypted connection. Its message can be lost when our question crosses it, so now nothing is asked."""
     end = time.monotonic() + min(2, m["timeout"])
     with contextlib.suppress(Bad, ModelError, OSError):
-        with socket.create_connection(where[:2], _left(end)) as s:
+        with backtest.connect(where[:2], _left(end), m.get("bind")) as s:
             if m.get("pp"):
                 s.sendall(b"PROXY UNKNOWN\r\n")
             try:
@@ -257,11 +261,14 @@ def one(addr: str, m: dict) -> dict:
         except OSError:
             raise Bad("dns") from None
         if m["type"] == "ping":
-            r = backtest.ping(where[0], m["timeout"])
+            r = backtest.ping(where[0], m["timeout"], m.get("bind"))
             if r is None or r < 0:
                 raise Bad("silent")
         elif m["type"] == "udp":
             with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                own = (m.get("bind") or {}).get(6 if fam == socket.AF_INET6 else 4)
+                if own:
+                    s.bind((own, 0))
                 s.connect(where)
                 s.send(raw(m["send"]))
                 b = _until(s, end, b"")
@@ -269,7 +276,7 @@ def one(addr: str, m: dict) -> dict:
                     raise Bad("text", got=_show(b))
                 out["got"] = _show(b)
         else:
-            with socket.create_connection(where[:2], _left(end)) as s:
+            with backtest.connect(where[:2], _left(end), m.get("bind")) as s:
                 if m.get("pp"):
                     s.sendall(b"PROXY UNKNOWN\r\n")
                 if m["type"] == "https" or m.get("tls"):
@@ -315,7 +322,7 @@ class Monitors:
         self.state: dict = {}                                    # (group, server) -> what is known
         self.events = collections.deque(maxlen=300)
         self.lock, self.pool = threading.Lock(), ThreadPoolExecutor(24, "monitor")
-        self.error, self.next, self.seen, self.done, self.groups = "", 0.0, None, None, []
+        self.error, self.next, self.seen, self.done, self.groups, self.bound, self.binds = "", 0.0, None, None, [], None, {}
 
     def step(self) -> None:
         """Called every second."""
@@ -323,9 +330,15 @@ class Monitors:
         mine = {p: t for p, t in f.items() if "#@ " in t and "upstream" in t or p in (balance.POOLS, balance.GROUPS, balance.SCOMMON) or p.startswith(balance.STREAM)}
         if mine != self.seen:
             self.seen, self.groups = mine, balance.pools(f)
+        if f is not self.bound:                                  # addresses for checks, the same as services have
+            self.bound, t = f, vip.read(f)
+            ps = [{**p, "uses": balance.port_groups(p)} for p in balance.ports(f)] if t["l"] else []
+            self.binds = {g["name"]: vip.bind(vip.source(t, None, g["monitor"]["src"]) if g["monitor"].get("src") else vip.of_group(f, g["name"], ps)) for g in self.groups if g["monitor"]} if t["l"] else {}
         want = {}
         for g in self.groups:
             m = g["monitor"]
+            if m and self.binds.get(g["name"]):
+                m = {**m, "bind": self.binds[g["name"]]}
             for s in g["servers"] if m else []:
                 k = (g["name"], s["addr"])
                 want[k] = x = self.state.get(k)

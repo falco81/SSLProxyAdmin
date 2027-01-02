@@ -27,6 +27,20 @@ def covers(pattern: str, host: str) -> bool:
     return p == h or p.startswith("*.") and "." in h and h.split(".", 1)[1] == p[2:] and h.split(".", 1)[0] != ""
 
 
+def connect(addr: tuple, wait: float, bind: dict | None = None):
+    """create_connection from a chosen address. bind: {4: address, 6: address}, a missing one leaves it to the system."""
+    if not bind:
+        return socket.create_connection(addr[:2], wait)
+    last = None
+    for fam, _, _, _, a in socket.getaddrinfo(*addr[:2], type=socket.SOCK_STREAM):
+        v = bind.get(6 if fam == socket.AF_INET6 else 4)
+        try:
+            return socket.create_connection(a[:2], wait, (v, 0) if v else None)
+        except OSError as e:
+            last = e
+    raise last or OSError("no address")
+
+
 def is_ip(h: str) -> bool:
     try:
         ipaddress.ip_address(h)
@@ -141,7 +155,7 @@ def one(addr: tuple, o: dict) -> dict:
     t = time.monotonic()
     ms = lambda: int((time.monotonic() - t) * 1000)
     try:
-        s = socket.create_connection(addr, CONNECT)
+        s = connect(addr, CONNECT, o.get("bind"))
     except OSError as e:
         why = "timeout" if isinstance(e, socket.timeout) or e.errno in (110,) else "refused" if isinstance(e, ConnectionRefusedError) else "unreachable"
         step("connect", "bad", ms(), error=str(e.strerror or e))
@@ -182,7 +196,7 @@ def _cert(addr, s, o, step, problem):
     c = o["info"](ssl.DER_cert_to_PEM_cert(s.getpeercert(True)))
     err = ""
     try:
-        with socket.create_connection(addr, CONNECT) as x, context(o["ca"], o.get("out")).wrap_socket(x, server_hostname=None if is_ip(o["name"]) else o["name"]):
+        with connect(addr, CONNECT, o.get("bind")) as x, context(o["ca"], o.get("out")).wrap_socket(x, server_hostname=None if is_ip(o["name"]) else o["name"]):
             pass
     except ssl.SSLCertVerificationError as e:
         err = "expired" if e.verify_code == 10 else "self" if e.verify_code in (18, 19, 20, 21) else e.verify_message
@@ -289,7 +303,7 @@ STUN = b"\0\1\0\0\x21\x12\xa4\x42SSLProxyTest"
 HELLO = {53: b"\x53\x50\1\0\0\1\0\0\0\0\0\0\0\0\2\0\1", 123: b"\x23" + bytes(47), 3478: STUN, 5349: STUN, 10000: STUN}
 
 
-def ping(ip: str, wait: float = 0) -> int | None:
+def ping(ip: str, wait: float = 0, bind: dict | None = None) -> int | None:
     """Milliseconds of an answer to ping, -1 without an answer, None when it cannot be asked."""
     v6 = ":" in ip
     head = lambda c: struct.pack("!BBHHH", 128 if v6 else 8, 0, c, 0x5350, 1)
@@ -298,6 +312,8 @@ def ping(ip: str, wait: float = 0) -> int | None:
     c = (c >> 16) + (c & 0xffff)
     try:
         with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMPV6 if v6 else socket.IPPROTO_ICMP) as s:
+            if (bind or {}).get(6 if v6 else 4):
+                s.bind((bind[6 if v6 else 4], 0))
             s.connect((ip, 0))
             s.send(head(~(c + (c >> 16)) & 0xffff) + body)
             t = time.monotonic()
@@ -330,7 +346,7 @@ def _tcp(a: tuple, o: dict, step, problem) -> None:
     t = time.monotonic()
     ms = lambda: int((time.monotonic() - t) * 1000)
     try:
-        s = socket.create_connection(a, CONNECT)
+        s = connect(a, CONNECT, o.get("bind"))
     except OSError as e:
         step("connect", "bad", ms(), error=str(e.strerror or e))
         problem(_why(e), "bad", port=a[1])
@@ -366,7 +382,7 @@ def _tcp(a: tuple, o: dict, step, problem) -> None:
             problem("port_closes", "warn")
             return
     try:                                                         # many services wait for the visitor, some of them for encryption
-        with socket.create_connection(a, CONNECT) as s:
+        with connect(a, CONNECT, o.get("bind")) as s:
             s.settimeout(WAIT)
             if o["pp"]:
                 s.sendall(b"PROXY UNKNOWN\r\n")
@@ -376,7 +392,8 @@ def _tcp(a: tuple, o: dict, step, problem) -> None:
 
 
 def _udp(a: tuple, o: dict, step, problem) -> None:
-    p = ping(a[0])
+    bind = o.get("bind") or {}
+    p = ping(a[0], bind=bind)
     on = p is not None and p >= 0
     if p is not None:                                            # only a help: a server may refuse ping on purpose
         step("ping", "ok" if on else "off", max(p, 0))
@@ -384,6 +401,8 @@ def _udp(a: tuple, o: dict, step, problem) -> None:
     ms = lambda: int((time.monotonic() - t) * 1000)
     try:
         with socket.socket(socket.AF_INET6 if ":" in a[0] else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            if bind.get(6 if ":" in a[0] else 4):
+                s.bind((bind[6 if ":" in a[0] else 4], 0))
             s.connect(a)
             for _ in range(2):
                 s.send(HELLO.get(a[1], b""))
