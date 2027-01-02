@@ -345,3 +345,4 @@ td .back,td dialog,td [role=dialog]{text-align:left;white-space:normal;font-fami
 .wev small{color:var(--ink2)}
 @media(max-width:700px){.evs>*{grid-template-columns:auto 1fr}.evs .tag{justify-self:end}.wev{grid-column:1/-1}}
 body:has(.veil) .side{z-index:0}
+@media(max-width:1750px){.signlog td:first-child{white-space:normal;min-width:5.2rem}.signlog th,.signlog td{padding-left:.55rem;padding-right:.55rem}.signlog th:first-child,.signlog td:first-child{padding-left:1rem}.signlog td:nth-child(3) a{white-space:nowrap}}

@@ -1,4 +1,14 @@
 {
+  "1.37.1": {
+    "en": [
+      "Log of sign-ins: in a narrower window the column with details is no longer cut off and names of websites are not broken.",
+      "README has new pictures of the application."
+    ],
+    "cs": [
+      "Log přihlášení: v užším okně se už neořezává sloupec s podrobnostmi a nelámou se názvy webů.",
+      "README má nové obrázky aplikace."
+    ]
+  },
   "1.37.0": {
     "en": [
       "Websites: ready-made filters. Choose from a list what the website refuses, such as hidden files, administration of databases or inner folders of Zabbix and WordPress, and the paths are filled in. Also in both forms for a new website.",

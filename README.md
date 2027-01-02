@@ -37,10 +37,14 @@
 
 | | |
 |---|---|
-| ![Load balancing](docs/screenshots/balance.png) | ![TCP/UDP ports](docs/screenshots/ports.png) |
-| ![Security of a site](docs/screenshots/secure.png) | ![Event of the WAF](docs/screenshots/waf.png) |
-| ![Robots and AI](docs/screenshots/bots.png) | ![Countries](docs/screenshots/countries.png) |
-| ![Structure of nginx](docs/screenshots/nginx.png) | ![Firewall](docs/screenshots/firewall.png) |
+| **Websites**<br>![Websites](docs/screenshots/sites.png) | **TCP/UDP ports**<br>![TCP/UDP ports](docs/screenshots/ports.png) |
+| **Load balancing**<br>![Load balancing](docs/screenshots/balance.png) | **Ready-made filters of a website**<br>![Ready-made filters of a website](docs/screenshots/filters.png) |
+| **Protection in one view**<br>![Protection in one view](docs/screenshots/protection.png) | **Event of the WAF**<br>![Event of the WAF](docs/screenshots/waf.png) |
+| **Security of a site**<br>![Security of a site](docs/screenshots/secure.png) | **Why an address is blocked**<br>![Why an address is blocked](docs/screenshots/blocked.png) |
+| **Robots and AI**<br>![Robots and AI](docs/screenshots/bots.png) | **Countries**<br>![Countries](docs/screenshots/countries.png) |
+| **Log of requests**<br>![Log of requests](docs/screenshots/logs.png) | **Log of sign-ins**<br>![Log of sign-ins](docs/screenshots/signins.png) |
+| **Structure of nginx**<br>![Structure of nginx](docs/screenshots/nginx.png) | **Firewall**<br>![Firewall](docs/screenshots/firewall.png) |
+| **Virtual addresses**<br>![Virtual addresses](docs/screenshots/vips.png) | **Looks of the picture**<br>![Looks of the picture](docs/screenshots/appearance.png) |
 
 The screenshots show an invented network.
 
@@ -78,9 +82,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.37.0.tar.gz
-tar xzf sslproxyadmin-1.37.0.tar.gz
-bash sslproxyadmin-1.37.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.37.1.tar.gz
+tar xzf sslproxyadmin-1.37.1.tar.gz
+bash sslproxyadmin-1.37.1/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
