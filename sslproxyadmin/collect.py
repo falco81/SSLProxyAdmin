@@ -568,6 +568,16 @@ class Collector:
         cc = ", MAX(cc) cc" if field == "address" else ""
         return self.q(f"SELECT {col} k, COUNT(*) n{cc} FROM {table} WHERE {when} AND {c} AND {col} LIKE ? ESCAPE '\\' AND {col}<>'' GROUP BY 1 ORDER BY n DESC LIMIT 40", *a, *p, query.like(part))
 
+    def layer_hits(self, days: int = 30) -> dict:
+        """Requests stopped or recorded by each layer of rules: {layer: [all, refused]}."""
+        out: dict = {}
+        for r in self.q("SELECT rules,blocked FROM waf WHERE t>=? ORDER BY id DESC LIMIT 50000", int(time.time()) - days * 86400):
+            for k in {layer(int(i)) for i in re.findall(r'\{"id": (\d+),', r["rules"])} - {""}:
+                x = out.setdefault(k, [0, 0])
+                x[0] += 1
+                x[1] += bool(r["blocked"])
+        return out
+
     def rule_hits(self, days: int = 30) -> dict:
         """Number of recorded requests for each rule."""
         cnt: dict = {}
@@ -575,6 +585,11 @@ class Collector:
             for i in set(re.findall(r'\{"id": (\d+),', r["rules"])):
                 cnt[i] = cnt.get(i, 0) + 1
         return cnt
+
+
+def layer(i: int) -> str:
+    """Whose a rule is, by its number."""
+    return "et" if i >= 6900000 else "own" if 40000 <= i < 50000 else "custom" if 50000 <= i < 60000 else "crs" if 900000 <= i < 1000000 else ""
 
 
 def _rule(v: str, quoted: bool) -> tuple[str, list]:

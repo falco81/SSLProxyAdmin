@@ -98,6 +98,27 @@ ok("another address as the source", "proxy_bind 192.0.2.24;" in f[a])
 ok("both uses are known", [u["name"] for u in vip.users(f, [])[four]] == ["a.example.com", "e.example.com"] and vip.users(f, [])[four][0].get("out"), vip.users(f, []))
 ok("nothing changes without a change", vip.follow(f, vip.read(f)) == {})
 
+# ---- groups
+g = dict(f)
+pool = lambda old, **k: use(g, balance.pool_save(g, old, {"name": "lot", "servers": [srv("192.0.2.60:80"), srv("192.0.2.61:80")], **k}))
+pool(None, src=four)
+h = site(g, "h.example.com", "http://lot", vips=[both])
+ok("a group has its own source", "proxy_bind 192.0.2.24;" in g[h] and vip.of_group(g, "lot", []) == vip.table(vip.read(g))[four], g[h])
+ok("the group is among uses of the address", {"kind": "group", "id": "lot", "name": "lot", "on": True, "out": True} in vip.users(g, [])[four])
+refused("an address of a group is not deleted", vip.delete, g, four, [])
+i = next(x for x in model.sites(g) if x["names"] == ["h.example.com"])
+use(g, model.site_save(g, i["id"], {**i, "source": both})[0])
+ok("a choice of the site wins over the group", "proxy_bind 192.0.2.20;" in g[h])
+use(g, model.site_save(g, i["id"], {**i, "source": ""})[0])
+use(g, balance.port_save(g, None, port("viagroup", "7001", [], group="lot", vips=[both]), True))
+t = next(v for k, v in g.items() if k.endswith("20-viagroup.conf"))
+ok("a port follows the source of its group", "192.0.2.24" in t.split("_from {")[1].split("}")[0], t)
+pool("lot")
+t = next(v for k, v in g.items() if k.endswith("20-viagroup.conf"))
+ok("without a source of the group services use their own", "proxy_bind 192.0.2.20;" in g[h] and "192.0.2.20" in t.split("_from {")[1].split("}")[0], t)
+ok("the port is not taken for edited by hand", not [p for p in balance.ports(g) if p["edited"]])
+refused("unknown source of a group", balance.pool_save, g, "lot", {"name": "lot", "servers": [srv("192.0.2.60:80")], "src": "nowhere"})
+
 # ---- ports
 def put(p, old=None):
     use(f, balance.port_save(f, old, p, False))
@@ -221,7 +242,7 @@ def real():
         use(f, balance.port_delete(f, q["id"]))
     use(f, vip.delete(f, i, []))
     k.step(True)
-    ok("deleted addresses leave the card", "::20" not in sh("ip", "-o", "addr") and "100.20" not in sh("ip", "-o", "addr"))
+    ok("deleted addresses leave the card", "2001:db8:77::20/" not in sh("ip", "-o", "addr") and "198.51.100.20/" not in sh("ip", "-o", "addr"))
     sh("ip", "link", "del", "vt0")
     shutil.rmtree(d)
 

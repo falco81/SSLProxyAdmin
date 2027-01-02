@@ -15,8 +15,9 @@ import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
-from . import backtest, balance
+from . import backtest, balance, model
 from . import vip
 from .model import CERT_FILE, NAME, OUT_PROTOCOLS, ModelError, _num, need
 
@@ -123,6 +124,11 @@ def clean(d: dict) -> dict:
         r["src"] = str(d["src"])
     need(r["act"] or not r.get("manual"), "a return by hand needs checks that take broken servers out of use")
     return r
+
+
+def watch(d) -> dict | None:
+    """A check of one server of a website or of a port. Nobody can take its place, so the result is only shown."""
+    return clean({**d, "act": False, "manual": False}) if d else None
 
 
 expiry = None                                                    # reads when a certificate ends, set by the agent
@@ -323,19 +329,23 @@ class Monitors:
         self.events = collections.deque(maxlen=300)
         self.lock, self.pool = threading.Lock(), ThreadPoolExecutor(24, "monitor")
         self.error, self.next, self.seen, self.done, self.groups, self.bound, self.binds = "", 0.0, None, None, [], None, {}
+        self.sites, self.ports, self.alone = [], [], []          # websites and ports that watch their own server
 
     def step(self) -> None:
         """Called every second."""
         now, f = time.monotonic(), self.files()
-        mine = {p: t for p, t in f.items() if "#@ " in t and "upstream" in t or p in (balance.POOLS, balance.GROUPS, balance.SCOMMON) or p.startswith(balance.STREAM)}
+        mine = {p: t for p, t in f.items() if "#@ " in t and "upstream" in t or p in (balance.POOLS, balance.GROUPS, balance.SCOMMON) or p.startswith(balance.STREAM) or "#@ monitor " in t}
         if mine != self.seen:
             self.seen, self.groups = mine, balance.pools(f)
+            self.sites = [s for s in model.sites(f) if s["enabled"] and any(l.get("monitor") for l in s["locations"])]
+            self.ports = [p for p in balance.ports(f) if p["enabled"] and p.get("monitor")]
         if f is not self.bound:                                  # addresses for checks, the same as services have
             self.bound, t = f, vip.read(f)
             ps = [{**p, "uses": balance.port_groups(p)} for p in balance.ports(f)] if t["l"] else []
             self.binds = {g["name"]: vip.bind(vip.source(t, None, g["monitor"]["src"]) if g["monitor"].get("src") else vip.of_group(f, g["name"], ps)) for g in self.groups if g["monitor"]} if t["l"] else {}
+            self.alone = single(f, self.sites, self.ports, t)
         want = {}
-        for g in self.groups:
+        for g in [*self.groups, *self.alone]:
             m = g["monitor"]
             if m and self.binds.get(g["name"]):
                 m = {**m, "bind": self.binds[g["name"]]}
@@ -343,7 +353,7 @@ class Monitors:
                 k = (g["name"], s["addr"])
                 want[k] = x = self.state.get(k)
                 if not x or x["m"] != m:
-                    x = want[k] = {"m": m, "ok": False if s["out"] else None, "streak": 0, "good": 0.0, "ready": False, "since": int(time.time()), "due": 0.0, "busy": False, "hist": collections.deque(maxlen=60), **({k2: x[k2] for k2 in ("ok", "since", "hist")} if x else {})}
+                    x = want[k] = {"m": m, "ok": False if s["out"] else None, "streak": 0, "good": 0.0, "ready": False, "since": int(time.time()), "due": 0.0, "busy": False, "hist": collections.deque(maxlen=60), "url": s.get("url"), **({k2: x[k2] for k2 in ("ok", "since", "hist")} if x else {})}
                 if x["due"] <= now and not x["busy"]:
                     x.update(busy=True, due=now + (m.get("idle") or m["interval"] if x["ok"] is False else m["interval"]))
                     self.pool.submit(self._one, k, x)
@@ -415,12 +425,63 @@ class Monitors:
         except Exception as e:                                   # noqa: BLE001
             self.error, self.next = str(e)[-500:], time.monotonic() + 60
 
+    def seen_by(self) -> dict:
+        """{address of a server as websites and ports know it: what its own checks found}; it says more than a mere connection."""
+        out: dict = {}
+        with self.lock:
+            for x in self.state.values():
+                if x.get("url") and x["ok"] is not None and out.get(x["url"], {}).get("ok") is not False:
+                    r = x.get("last") or {}
+                    out[x["url"]] = {"ok": x["ok"], "ms": r.get("ms", 0), "at": x.get("at") or 0, **({} if x["ok"] else {"error": str(r.get("why") or "no answer")})}
+        return out
+
     def show(self) -> dict:
         with self.lock:
             out: dict = {}
             for (g, a), x in self.state.items():
                 out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "ready": x["ready"], "hist": list(x["hist"])}
             return {"state": out, "events": list(self.events)[::-1], "error": self.error}
+
+
+def single(f: dict, sites: list, ports: list, t: dict) -> list[dict]:
+    """Websites and ports that watch their own server, in the shape of groups. Addresses for checks are those of the service."""
+    bind = lambda m, vips, src: vip.bind(vip.source(t, vips, m.get("src") or src)) if t["l"] else {}
+    out = []
+    for s in sites:
+        for l in s["locations"]:
+            u = urlsplit(l["target"]) if l.get("monitor") else None
+            if u and u.hostname:
+                h = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+                m = {**l["monitor"], "bind": bind(l["monitor"], s["vips"], s["source"])}
+                out.append({"name": f"web:{s['id']}:{l['mod']}{l['path']}", "monitor": m, "servers": [{"addr": f"{h}:{u.port or (443 if u.scheme == 'https' else 80)}", "out": "", "url": re.match(r"https?://[^/]+", l["target"], re.I)[0]}]})
+    for p in ports:
+        m = {**p["monitor"], "bind": bind(p["monitor"], p.get("vips"), p.get("src") or "")}
+        out.append({"name": "port:" + p["id"], "monitor": m, "servers": [{"addr": a, "out": "", "url": "tcp://" + a} for a in dict.fromkeys(s["addr"] for s in balance.port_servers(p, {}) if not s.get("down"))]})
+    return out
+
+
+NOTE = re.compile(r"\n[ \t]*#@ monitor (\{[^\n]*\})[ \t]*(?=\n|$)")
+
+
+def read(n) -> dict | None:
+    """The check that is kept in a block of nginx."""
+    for t in [*(x.pre for x in n.block), n.tail]:
+        m = NOTE.search(t)
+        if m:
+            with contextlib.suppress(ValueError, ModelError):
+                return watch(json.loads(m[1]))
+    return None
+
+
+def put(n, d) -> None:
+    m = watch(d)
+    if m == read(n):
+        return
+    for x in n.block:
+        x.pre = NOTE.sub("", x.pre)
+    n.tail = NOTE.sub("", n.tail) or "\n"
+    if m:
+        n.block[0].pre = "\n" + n.indent() + kept(m) + n.block[0].pre
 
 
 def kept(m: dict) -> str:

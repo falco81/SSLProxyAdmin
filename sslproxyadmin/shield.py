@@ -7,7 +7,7 @@ import json
 import re
 import tarfile
 
-from . import model
+from . import apps, model
 from .model import CONF, NAME, SNIP, WAF, ModelError, _num, need
 
 SHIELD = CONF + "/04-shield.conf"
@@ -240,6 +240,16 @@ SIGNATURES = {
         (40603, "Apache, leaving of a folder (CVE-2021-41773)", "REQUEST_URI_RAW", r"@rx /(?:cgi-bin|icons)/(?:\.%2e|%2e\.|%2e%2e|%%32%65|\.%%32%65)", None),
         (40604, "Web shells left by attackers", "REQUEST_FILENAME", r"@rx /(?:c99|r57|b374k|wso|alfa|shell|cmd|webshell|mini)\.(?:php\d?|phtml|aspx?|jspx?)$", None),
         (40605, "Internal address of cloud metadata", ANY, r"@rx 169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200", None)],
+    "apps": [
+        (40801, "ownCloud, settings with passwords in phpinfo (CVE-2023-49103)", "REQUEST_URI_RAW", r"@rx /graphapi/vendor/microsoft/microsoft-graph/tests/getphpinfo\.php", None),
+        (40802, "Grafana, reading of files through a plugin (CVE-2021-43798)", "REQUEST_URI_RAW", r"@rx /public/plugins/[^/?]+/(?:[^?]*/)?\.\./", None),
+        (40803, "GitLab, reset of a password to more addresses (CVE-2023-7028)", "REQUEST_BODY", r"@rx user\[email\]\[\d*\].{1,300}user\[email\]\[\d*\]", "REQUEST_URI_RAW \"@contains /users/password\""),
+        (40804, "Metabase, connection given during the setup (CVE-2023-38646)", "REQUEST_URI_RAW", r"@rx ^/api/setup/validate\b", None),
+        (40805, "GeoServer, expression that runs a program (CVE-2024-36401)", "REQUEST_URI_RAW|ARGS|REQUEST_BODY|XML:/*", r"@rx exec\s*\(\s*java\.lang\.runtime\.getruntime", None),
+        (40806, "TeamCity, bypass of signing in (CVE-2024-27198)", "REQUEST_URI_RAW", r"@rx [?&]jsp=/?app/rest/", None),
+        (40807, "Openfire, way out of the setup (CVE-2023-32315)", "REQUEST_URI_RAW", r"@rx /setup/setup-s/(?:\.|%u002e|%2e)", None),
+        (40808, "Settings and logs of ownCloud and Nextcloud", "REQUEST_URI_RAW", r"@rx ^/(?:owncloud/|nextcloud/|cloud/)?(?:config/config\.php|data/(?:owncloud|nextcloud)\.(?:log|db))(?:$|\?)", None),
+    ],
     "llm": [
         (40701, "Instructions for a language model hidden in a request", "ARGS|REQUEST_BODY", r"@rx (?:ignore|disregard|forget|ignoruj|zapome)[^.]{0,40}(?:previous|prior|above|all|p.edchoz.|v.echny)[^.]{0,30}(?:instruct|prompt|rules|pokyn|instrukc)", None),
         (40702, "Attempt to get the hidden prompt of a model", "ARGS|REQUEST_BODY", r"@rx (?:reveal|print|repeat|show|output|vypi.|zobraz)[^.]{0,40}(?:system prompt|initial instructions|hidden instructions|syst.mov. prompt)", None),
@@ -252,7 +262,9 @@ ALL_SETS = tuple(SIGNATURES)
 def ips_read(files: dict) -> dict:
     m = re.match(r"#@ (\{.*\})\n", files.get(IPS, ""))
     d = json.loads(m.group(1)) if m else {}
-    return {"sets": {k: d.get("sets", {}).get(k, "off") for k in ALL_SETS}, "off": d.get("off", []), "et": d.get("et", "off"), "installed": bool(m)}
+    st = d.get("sets", {})
+    more = "on" if sum(v == "on" for k, v in st.items() if k != "llm") >= 5 else "off"      # a set added by a newer version follows the others
+    return {"sets": {k: st.get(k, more if m and k != "llm" else "off") for k in ALL_SETS}, "off": d.get("off", []), "et": d.get("et", "off"), "scope": d.get("scope", "all"), "mine": d.get("mine", {}), "installed": bool(m)}
 
 
 def ips_write(files: dict, d: dict) -> dict:
@@ -260,7 +272,10 @@ def ips_write(files: dict, d: dict) -> dict:
     st = {k: d["sets"].get(k, "off") for k in ALL_SETS}
     need(all(v in ("on", "detect", "off") for v in [*st.values(), d.get("et", "off")]), "unknown mode of the WAF")
     off = sorted({int(x) for x in d.get("off", [])})
-    t = "#@ " + json.dumps({"sets": st, "off": off, "et": d.get("et", "off")}, sort_keys=True) + "\n# SIGNATURES OF KNOWN ATTACKS - written by SSLProxyAdmin. They run before the evaluation of CRS.\n"
+    need(d.get("scope", "all") in ("all", "apps"), "unknown mode of the WAF")
+    mine = {str(k): sorted({str(a) for a in v}) for k, v in d.get("mine", {}).items() if v}
+    need(all(re.fullmatch(r"[\w.-]{1,120}", k) and all(a == apps.OWN or a in apps.PRODUCTS for a in v) for k, v in mine.items()), "unknown application")
+    t = "#@ " + json.dumps({"sets": st, "off": off, "et": d.get("et", "off"), "scope": d.get("scope", "all"), "mine": mine}, sort_keys=True) + "\n# SIGNATURES OF KNOWN ATTACKS - written by SSLProxyAdmin. They run before the evaluation of CRS.\n"
     for k, l in SIGNATURES.items():
         if st[k] == "off":
             continue
@@ -286,26 +301,46 @@ def ips_write(files: dict, d: dict) -> dict:
 
 
 CONTENT = re.compile(r'(content|pcre|[\w.]+):\s*(!?"(?:\\.|[^"\\])*"|[^;"]*)\s*;|([\w.]+)\s*;')
-BUF = {"http.uri": "REQUEST_URI_RAW", "http_uri": "REQUEST_URI_RAW", "http.uri.raw": "REQUEST_URI_RAW", "http_raw_uri": "REQUEST_URI_RAW", "http.request_body": "REQUEST_BODY", "http_client_body": "REQUEST_BODY", "http.cookie": "REQUEST_HEADERS:Cookie", "http_cookie": "REQUEST_HEADERS:Cookie",
-       "http.user_agent": "REQUEST_HEADERS:User-Agent", "http_user_agent": "REQUEST_HEADERS:User-Agent", "http.method": "REQUEST_METHOD", "http_method": "REQUEST_METHOD", "http.content_type": "REQUEST_HEADERS:Content-Type", "http.referer": "REQUEST_HEADERS:Referer"}
+_U, _H = "REQUEST_URI_RAW", "REQUEST_HEADERS:"
+BUF = {"http.uri": "URI", "http_uri": "URI", "http.uri.raw": _U, "http_raw_uri": _U, "http.request_body": "REQUEST_BODY", "http_client_body": "REQUEST_BODY", "http.cookie": _H + "Cookie", "http_cookie": _H + "Cookie",
+       "http.user_agent": _H + "User-Agent", "http_user_agent": _H + "User-Agent", "http.method": "REQUEST_METHOD", "http_method": "REQUEST_METHOD", "http.content_type": _H + "Content-Type", "http.referer": _H + "Referer",
+       "http.host": _H + "Host", "http.host.raw": _H + "Host", "http_host": _H + "Host", "http.accept": _H + "Accept", "http.accept_enc": _H + "Accept-Encoding", "http.accept_lang": _H + "Accept-Language", "http.connection": _H + "Connection",
+       "http.content_len": _H + "Content-Length", "http.protocol": "REQUEST_PROTOCOL", "http.request_line": "REQUEST_LINE", "http.header": "REQUEST_HEADERS", "http.header.raw": "REQUEST_HEADERS", "http_header": "REQUEST_HEADERS", "http.request_header": "REQUEST_HEADERS", "http.request_header": "REQUEST_HEADERS", "http.header_names": "NAMES"}
+# these are notes about something unusual, not attacks: they are recorded and never refuse anybody
+NOTES = re.compile(r"(?:ET|GPL) (?:INFO|HUNTING|POLICY|USER_AGENTS|RETIRED|GAMES|CHAT|P2P)\b")
 
 
-def _literal(s: str) -> str | None:
-    """Text of a content of Suricata with |41 42| bytes as a regular expression."""
-    out, hexa = "", False
+def _bytes(s: str) -> bytes | None:
+    """Text of a content of Suricata, where |41 42| are bytes."""
+    out = b""
     for k, part in enumerate(re.split(r"(?<!\\)\|", s)):
-        if k % 2:
-            try:
-                b = bytes.fromhex(part.replace(" ", ""))
-            except ValueError:
-                return None
-            out += "".join(f"\\x{x:02x}" for x in b)
-        else:
-            part = re.sub(r"\\(.)", r"\1", part)
-            if any(ord(c) > 126 or ord(c) < 32 for c in part):
-                return None
-            out += "".join(c if c.isalnum() or c in "/_-=&, " else f"\\x{ord(c):02x}" for c in part)
+        try:
+            out += bytes.fromhex(part.replace(" ", "")) if k % 2 else re.sub(r"\\(.)", r"\1", part).encode("ascii")
+        except ValueError:
+            return None
     return out
+
+
+def _exact(b: bytes) -> str:
+    return "".join(chr(c) if chr(c).isalnum() and c < 128 or chr(c) in "/_-=&, " else f"\\x{c:02x}" for c in b)
+
+
+def _forks(x: str) -> bool:
+    """Is there a choice | outside of all brackets?"""
+    depth = k = 0
+    for m in re.finditer(r"\\.|\[\^?\]?(?:\\.|[^\]])*\]|[()|]", x, re.S):
+        depth += {"(": 1, ")": -1}.get(m[0], 0)
+        k += m[0] == "|" and depth == 0
+    return bool(k)
+
+
+def _size(v: str) -> str | None:
+    """A length of Suricata (5, >5, <5, 5<>9) as a regular expression."""
+    m = re.fullmatch(r"(?:(\d+)\s*<>\s*(\d+)|([<>]?)=?\s*(\d+))(?:\s*,\s*(?:raw|norm))?", v.strip())
+    if not m:
+        return None
+    a, b = (int(m[1]) + 1, int(m[2]) - 1) if m[1] else {"": (int(m[4]), int(m[4])), ">": (int(m[4]) + 1, None), "<": (0, int(m[4]) - 1)}[m[3]]
+    return None if a > 60000 or b is not None and not a <= b <= 60000 else f"(?s)^.{{{a},{'' if b is None else b}}}$"
 
 
 def et_rules(data: bytes, limit=400 << 20) -> str:
@@ -319,85 +354,195 @@ def et_rules(data: bytes, limit=400 << 20) -> str:
             if not m.isfile() or not m.name.endswith(".rules") or m.name.endswith("-deleted.rules"):
                 continue
             for l in tar.extractfile(m):
-                x = re.match(rb"(?:alert|drop)\s+(?:http|tcp)\s.*\bsid:\s*(\d+)", l)
+                x = re.match(rb"(?:alert|drop)\s+(?:http\S*|tcp)\s.*\bsid:\s*(\d+)", l)
                 if x:
                     out.append((int(x.group(1)), l.decode("utf-8", "replace").strip()))
     return "\n".join(l for _, l in sorted(out, reverse=True))
 
 
-def convert(text: str, mode: str, limit=10000) -> tuple[str, int, int]:
-    """Rules of Emerging Threats for requests of http as rules of ModSecurity. What cannot be expressed exactly is left out. Returns (text, converted, left out)."""
-    out, n, skip = [], 0, 0
-    for l in text.splitlines():
-        m = re.match(r"(?:alert|drop)\s+(?:http|tcp)\s+\S+\s+\S+\s+->\s+(\S+)\s+\S+\s+\((.*)\)\s*$", l.strip())
-        if not m:
+GROUP = 300                                                      # rules behind one search
+# words of a rule that do not change what it looks for. A rule with any other unknown word is left out, or it could match more than its author meant
+PLAIN = {"msg", "flow", "depth", "offset", "distance", "within", "fast_pattern", "reference", "classtype", "sid", "rev", "gid", "metadata", "target", "flowbits", "threshold", "priority", "rawbytes", "header_lowercase", "http.content_type"}
+# rules that also match what the program does every day
+ORDINARY = {2049617: "signed links of ownCloud for downloads"}
+LEFT = re.compile(r"\b(?:to_client|from_server|byte_test|byte_jump|byte_extract|dataset|lua|xbits|flowbits:\s*isset|detection_filter|file\.data|http\.(?:stat|response|start))|threshold:\s*type\s+(?!limit)|http_(?:stat|server_body)")
+
+
+def _conditions(opts: str) -> list[dict] | None:
+    """Conditions of a rule of Suricata, or None when they cannot be expressed exactly."""
+    conds, cur, sticky, low, dec = [], None, None, False, False
+    words = list(CONTENT.finditer(opts))
+    if re.sub(r"\s", "", CONTENT.sub("", opts)):
+        return None
+    for o in words:
+        k, v = (o.group(1), o.group(2).strip()) if o.group(1) else (o.group(3), "")
+        if k in BUF and not v:
+            if "." in k:
+                sticky, low, dec = BUF[k], False, False
+            elif cur:
+                cur["var"] = BUF[k]
+        elif k == "to_lowercase" and sticky:
+            low = True
+        elif k == "url_decode" and sticky and sticky not in ("NAMES", "REQUEST_HEADERS"):
+            dec = True
+        elif k.startswith("http.") and not v:
+            return None
+        elif k in ("bsize", "urilen"):
+            var, x = sticky if k == "bsize" else "URI", _size(v)
+            if not x or var in (None, "NAMES", "REQUEST_HEADERS"):
+                return None
+            conds.append({"var": var, "rx": x, "neg": False, "i": False, "len": 0, "raw": None, "pcre": True, "len_only": True, "dec": dec})
+        elif k in ("content", "pcre"):
+            neg = v.startswith("!")
+            v = v.lstrip("!")[1:-1]
+            if k == "content":
+                x = _bytes(v)
+                if not x:
+                    return None
+                cur = {"var": sticky, "rx": None, "raw": x, "neg": neg, "i": low, "len": len(x), "pcre": False, "a": False, "z": False, "dec": dec}
+            else:
+                p = re.fullmatch(r"/(.*)/([a-zA-Z]*)", v, re.S)
+                if not p or re.search(r"[BCDHKMPVYQOLZJ]", p.group(2)) and sticky is None and not re.search(r"[UIP]", p.group(2)):
+                    return None
+                f = p.group(2)
+                cur = {"var": sticky or ("URI" if re.search("[UI]", f) else "REQUEST_BODY" if "P" in f else None), "rx": p.group(1).replace('"', "\\x22").replace("\\;", ";"), "raw": None, "neg": neg, "i": low or "i" in f, "len": 6, "pcre": True, "dec": dec}
+                if cur["var"] in ("NAMES", "REQUEST_HEADERS"):
+                    return None
+                if "R" in f:                                     # it goes on where the previous text ended
+                    b = conds[-1] if conds else None
+                    if not b or b["neg"] or neg or b.get("len_only") or (b["rx"] or "").endswith("$") or b["var"] != cur["var"] or b["dec"] != dec or _forks(p.group(1)):
+                        return None
+                    x = cur["rx"]
+                    x = f"{'(?i:' if b['i'] else '(?:'}{b['rx'] or _exact(b['raw'])}){'' if x.startswith('^') else '(?s:.*?)'}{'(?i:' if cur['i'] else '(?:'}{x[1:] if x.startswith('^') else x})"
+                    cur.update(rx=x, i=False)
+            conds.append(cur)
+        elif k == "nocase" and cur:
+            cur["i"] = True
+        elif k == "startswith" and cur and not cur["pcre"]:
+            cur["a"] = True
+        elif k == "endswith" and cur and not cur["pcre"]:
+            cur["z"] = True
+        elif k == "isdataat":
+            if v.replace(" ", "") != "!1,relative" or not cur or cur["pcre"]:
+                return None
+            cur["z"] = True
+        elif k not in PLAIN and k not in BUF and k not in ("nocase", "startswith", "endswith"):
+            return None
+        # depth, offset, distance, within: the position is not checked, all parts must still be there
+    for c in conds:
+        if c["var"] is None:
+            return None
+        if c["pcre"]:
             continue
-        opts = m.group(2)
-        sid, msg = re.search(r"\bsid:\s*(\d+)", opts), re.search(r'\bmsg:\s*"((?:\\.|[^"\\])*)"', opts)
-        if not sid or not msg or "EXTERNAL_NET" in m.group(1) or re.search(r"\b(?:to_client|from_server|byte_test|byte_jump|dataset|lua|xbits|flowbits:\s*isset|threshold|detection_filter|isdataat|urilen|bsize|file\.data|http\.(?:stat|response|header|host|start|request_line|accept|protocol|connection|content_len))", opts):
-            skip += 1
+        b = c["raw"]
+        if c["var"] == "NAMES":                                 # a header that is or is not in the request
+            m = re.fullmatch(rb"(?:\r\n)?([\w-]+)\r\n", b)
+            if not m:
+                return None
+            c.update(var="&REQUEST_HEADERS:" + m[1].decode(), op="@eq 0", neg=not c["neg"], len=0, raw=None, pcre=True)
             continue
-        conds, cur, sticky, bad = [], None, None, False
-        for o in CONTENT.finditer(opts):
-            k, v = (o.group(1), o.group(2).strip()) if o.group(1) else (o.group(3), "")
-            if k in BUF and not v:
-                if "." in k:
-                    sticky = BUF[k]
-                elif cur:
-                    cur["var"] = BUF[k]
+        if c["var"] == "REQUEST_HEADERS":                       # Name: value
+            m = re.fullmatch(rb"(?:\r\n)?([\w-]+):(?: ?(.*?))(\r\n)?", b, re.S)
+            if m and not m[2] and not m[3]:
+                c.update(var="&REQUEST_HEADERS:" + m[1].decode(), op="@eq 0", neg=not c["neg"], len=0, raw=None, pcre=True)
                 continue
-            if k in ("content", "pcre"):
-                neg = v.startswith("!")
-                v = v.lstrip("!")[1:-1]
-                if k == "content":
-                    x = _literal(v)
-                    if x is None:
-                        bad = True
-                        break
-                    cur = {"var": sticky, "rx": x, "neg": neg, "i": False, "len": len(re.sub(r"\\x..", "_", x)), "pcre": False}
-                else:
-                    p = re.fullmatch(r"/(.*)/([a-zA-Z]*)", v, re.S)
-                    if not p or re.search(r"[BCDHKMPVYQOLZJ]", p.group(2)) and sticky is None and not re.search(r"[UIP]", p.group(2)):
-                        bad = True
-                        break
-                    f = p.group(2)
-                    cur = {"var": sticky or ("REQUEST_URI_RAW" if re.search("[UI]", f) else "REQUEST_BODY" if "P" in f else None), "rx": p.group(1).replace('"', "\\x22").replace("\\;", ";"), "neg": neg, "i": "i" in f, "len": 0, "pcre": True}
-                conds.append(cur)
-            elif k == "nocase" and cur:
-                cur["i"] = True
-            elif k in ("startswith",) and cur:
-                cur["rx"] = "^" + cur["rx"]
-            elif k in ("endswith",) and cur:
-                cur["rx"] += "$"
-            elif k in ("depth", "offset", "distance", "within", "isdataat", "fast_pattern", "rawbytes"):
-                pass                                            # the position is not checked; all parts must still be there
-        conds = [c for c in conds if not (c["var"] == "REQUEST_METHOD" and len(conds) == 1)]
+            if m:
+                c.update(var=_H + m[1].decode(), a=True, z=bool(m[3]))
+                b = c["raw"] = m[2]
+            elif b.endswith(b"\r\n"):
+                b, c["z"] = b[:-2], True
+                c["raw"] = b
+            if b"\n" in b or c["neg"] and not m or not m and b":" in b:
+                return None
+        c["rx"] = "^" * c["a"] + _exact(b) + "$" * c["z"]
+        if not c["raw"]:
+            c["raw"], c["pcre"] = None, True
+    return conds
+
+
+def _dec(c: dict) -> str:
+    """Changes of a value before it is compared. An address is checked as it came and decoded, so a code like %3C does not hide an attack."""
+    if c["var"] == "URI":
+        return "t:none,t:urlDecodeUni" + ("" if c["neg"] or c.get("len_only") else ",multiMatch")
+    return "t:none,t:urlDecodeUni" if c.get("dec") else "t:none"
+
+
+def _phrase(b: bytes) -> str:
+    """One word of @pm, other characters as |41 42|."""
+    return "".join(chr(c) if chr(c).isalnum() and c < 128 or chr(c) in "/_-.=&" else f"|{c:02x}|" for c in b)
+
+
+def convert(text: str, mode: str, limit=12000, only: list | None = None, index: list | None = None) -> tuple[str, int, int]:
+    """Rules of Emerging Threats for requests of http as rules of ModSecurity. Returns (text, used, left out).
+
+    only: products whose rules are used, None for all. Rules against attacks in general are always used. index gets a line about every rule.
+
+    Rules go in groups by what they look at. Each group starts with one search for a text of every rule in it (@pm), and when none is there, the whole
+    group is skipped. An ordinary request so passes thousands of rules for the price of a few. Left out are only those for requests from the internet
+    that cannot be expressed exactly; others watch outgoing traffic, answers or other protocols and have nothing to do with a proxy."""
+    rules, skip, seen = [], 0, set()
+    for l in text.splitlines():
+        m = re.match(r"(?:alert|drop)\s+(\S+)\s+(\S+)\s+\S+\s+->\s+(\S+)\s+\S+\s+\((.*)\)\s*$", l.strip())
+        if not m or "http" not in m[1] and not re.search(r"\bhttp[._]\w", m[4]) or "EXTERNAL_NET" in m[3] or "HOME_NET" in m[2] or re.search(r"\bto_client|\bfrom_server|\bfile[._]data|\bhttp[._](?:stat|response|server)", m[4]):
+            continue
+        opts = m[4]
+        sid, msg = re.search(r"\bsid:\s*(\d+)", opts), re.search(r'\bmsg:\s*"((?:\\.|[^"\\])*)"', opts)
+        conds = None if not sid or not msg or int(sid[1]) in ORDINARY or LEFT.search(opts) else _conditions(opts)
+        conds = [c for c in conds or [] if not (c["var"] == "REQUEST_METHOD" and len(conds) == 1)]
         # a single short text would match ordinary requests
-        if bad or not conds or any(c["var"] is None for c in conds) or sum(c["len"] for c in conds if not c["neg"] and c["var"] != "REQUEST_METHOD") < 10 or len(conds) > 12:
+        if not conds or sum(c["len"] for c in conds if not c["neg"] and c["var"] != "REQUEST_METHOD") < 10 or len(conds) > 14:
             skip += 1
             continue
         try:
             for c in conds:
-                re.compile(c["rx"])
+                c.get("rx") and re.compile(c["rx"])
         except (re.error, OverflowError):
             skip += 1
             continue
         conds.sort(key=lambda c: (c["neg"], c["pcre"], c["var"] == "REQUEST_METHOD", -c["len"]))
-        name = re.sub(r"[^\w .,:()/+-]", " ", msg.group(1))[:160]
-        i = 7000000 + int(sid.group(1)) % 3000000
-        sv = "setvar:'tx.inbound_anomaly_score_pl1=+%{tx.critical_anomaly_score}'" if mode == "on" else ""
-        t = ""
+        i = 7000000 + int(sid[1]) % 3000000
+        if i in seen:
+            continue
+        seen.add(i)
+        name = re.sub(r"[^\w .,:()/+-]", " ", msg[1])[:160]
+        app = apps.product(name)
+        used = only is None or not app or app in only
+        act = mode == "on" and not NOTES.match(name) and not re.search(r"\bconfidence Low\b|\bsignature_severity Informational\b", opts)
+        if index is not None:
+            index.append([i, name, app, int(act), int(used)])
+        if not used:
+            continue
+        mark = f",tag:'app/{app}'" if app else ""
+        sv, t = "setvar:'tx.inbound_anomaly_score_pl1=+%{tx.critical_anomaly_score}'" if act else "", ""
         for k, c in enumerate(conds):
             last = k == len(conds) - 1
-            a = [f"id:{i},phase:2,{'block' if mode == 'on' else 'pass'},t:none,log,auditlog,msg:'IPS: {name}',tag:'attack-ips',tag:'ips/et',severity:'CRITICAL'"] if not k else ["t:none"]
+            a = [f"id:{i},phase:2,{'block' if act else 'pass'},{_dec(c)},log,auditlog,msg:'IPS: {name}',tag:'attack-ips',tag:'ips/et'{mark},severity:'{'CRITICAL' if act else 'NOTICE'}'"] if not k else [_dec(c)]
             a += ([] if last else ["chain"]) + ([sv] if last and sv else [])
-            rx = ("(?i)" if c["i"] else "") + c["rx"]
-            t += "  " * bool(k) + f"SecRule {c['var']} \"{'!' if c['neg'] else ''}@rx {rx}\" \"{','.join(a)}\"\n"
-        out.append(t)
-        n += 1
-        if n >= limit:
+            op = c.get("op") or "@rx " + ("(?i)" if c["i"] else "") + re.sub(r"\\.|%", lambda m: "\\x25" if m[0][-1] == "%" else m[0], c["rx"])
+            t += "  " * bool(k) + f"SecRule {_U if c['var'] == 'URI' else c['var']} \"{'!' if c['neg'] else ''}{op}\" \"{','.join(a)}\"\n"
+        c = conds[0]
+        ok = c["raw"] and not c["neg"] and len(c["raw"]) >= 4
+        rules.append(((c["var"], _dec(c)) if ok else ("", ""), c["raw"] if ok else b"", t))
+        if len(rules) >= limit:
             break
-    return "# Emerging Threats Open (BSD license), converted by SSLProxyAdmin\n" + "".join(out), n, skip
+    groups: dict = {}
+    for var, raw, t in rules:
+        groups.setdefault(var, []).append((raw, t))
+    out, n = [], 0
+    for var, tr in sorted(groups):
+        l = groups[var, tr]
+        for k in range(0, len(l), GROUP):
+            part = l[k:k + GROUP]
+            body = "".join(t for _, t in part)
+            if var and len(part) > 3:
+                words = " ".join(sorted({_phrase(r.lower()) for r, _ in part}))
+                v, skip_to = _U if var == "URI" else var, f"skipAfter:SPA-ET-{n}"
+                first = f'SecRule {v} "!@pm {words}" "id:{6900000 + n},phase:2,pass,nolog,'
+                first += f'{tr},{skip_to}"\n' if var != "URI" else f't:none,chain,{skip_to}"\n  SecRule {v} "!@pm {words}" "t:none,t:urlDecodeUni"\n'
+                body = f"{first}{body}SecMarker SPA-ET-{n}\n"
+                n += 1
+            out.append(body)
+    return "# Emerging Threats Open (BSD license), converted by SSLProxyAdmin\n" + "".join(out), len(rules), skip
 
 
 # ---------------------------------------------------------------------- API

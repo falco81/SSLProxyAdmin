@@ -13,6 +13,7 @@ import glob
 import grp
 import gzip
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -35,7 +36,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, traffic, vip, vipnet
+from . import __version__, apps, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, traffic, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -1048,14 +1049,18 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
         if model.CERT_FILE.fullmatch(p) and not p.endswith(".key") and p not in pairs and os.path.exists(p.rsplit(".", 1)[0] + ".key"):
             pairs[p] = p.rsplit(".", 1)[0] + ".key"
     certs, shown = [], {}                                        # certificates that the proxy shows to servers, by websites, ports and checks
+    def keys(m, who):
+        for c in [m, *m.get("more", [])] if m else []:
+            c.get("cert") and shown.setdefault(c["cert"], []).append(who)
     for s in sites:
         for l in s["locations"]:
             l["out"]["cert"] and shown.setdefault(l["out"]["cert"], []).append(s["names"][0])
+            keys(l.get("monitor"), s["names"][0])
     for x in balance.ports(files):
         (x.get("out") or {}).get("cert") and shown.setdefault(x["out"]["cert"], []).append(x["name"])
+        keys(x.get("monitor"), x["name"])
     for x in balance.pools(files):
-        for m in [x["monitor"], *x["monitor"].get("more", [])] if x["monitor"] else []:
-            m.get("cert") and shown.setdefault(m["cert"], []).append(x["name"])
+        keys(x["monitor"], x["name"])
     shown = {k: list(dict.fromkeys(l)) for k, l in shown.items()}
     for p, q in pairs.items():
         if not p.startswith(model.ETC + "/") or ".." in p:       # written by hand, somewhere else
@@ -1176,7 +1181,7 @@ def op_overview(_):
                     c = [{**o[0], "site": s["names"][0]}]
     return {"live": live, "advice": [x for x in advisor.get("list", []) if x["level"] > 1], "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
             "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
-            "kernel": os.uname().release, "monitors": [{"group": g, "addr": s, "since": x["since"]} for g, l in MONITORS.show()["state"].items() for s, x in l.items() if x["ok"] is False], "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
+            "kernel": os.uname().release, "monitors": [{"group": g, "addr": s, "since": x["since"]} for g, l in MONITORS.show()["state"].items() for s, x in l.items() if x["ok"] is False], "backends": {**backends, **MONITORS.seen_by()}, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
             "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "routed": routed(), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
 
 
@@ -1821,6 +1826,15 @@ def run_plans(f: dict) -> None:
 _rules: dict = {"key": None, "list": []}
 
 
+def op_waf_summary(_):
+    """Layers of protection with their size and results, and what is known about the published applications."""
+    op_rules({})
+    f = nginx_files()
+    w, et = published(f), _rules.get("et", [])
+    apply = [r for r in et if not r[2] or r[2] in w["apps"]]
+    return {"crs": len(_rules["list"]), "et": {**config().get("et", {}), "rows": len(et), "used": sum(r[4] for r in et), "apply": len(apply), "products": len([r for r in apply if r[2]])}, "hits": COL.layer_hits(), "found": config().get("apps", {}), **w}
+
+
 def op_rules(_):
     """All rules of CRS with their number, message, level and file."""
     d = model.WAF + "/crs/rules"
@@ -1838,7 +1852,12 @@ def op_rules(_):
                     pl, sv = re.search(r"paranoia-level/(\d)", s), re.search(r"severity:'?(\w+)", s)
                     out.append({"id": int(i.group(1)), "msg": g.group(1), "pl": int(pl.group(1)) if pl else 0, "severity": sv.group(1).lower() if sv else "", "file": os.path.basename(p)[:-5], "tag": (re.search(r"tag:'attack-([\w-]+)'", s) or ["", ""])[1]})
         _rules.update(key=key, list=out)
-    return {"rules": _rules["list"], "hits": COL.rule_hits()}
+    with contextlib.suppress(OSError, ValueError, EOFError, zlib.error):
+        m = os.path.getmtime(ET_LIST)
+        if _rules.get("et_at") != m:
+            with gzip.open(ET_LIST, "rt", encoding="utf-8") as x:
+                _rules.update(et_at=m, et=json.load(x))
+    return {"rules": _rules["list"], "own": [[x[0], x[1], k] for k, l in shield.SIGNATURES.items() for x in l], "et": _rules.get("et", []) if shield.ips_read(nginx_files())["et"] != "off" else [], "hits": COL.rule_hits()}
 
 
 def op_waf_try(a):
@@ -2579,6 +2598,153 @@ ET_URL = "https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.t
 
 
 feeds_lock = threading.Lock()
+ET_RAW, ET_LIST = STATE + "/et.rules.gz", STATE + "/et.json.gz"
+
+
+def published(f: dict) -> dict:
+    """Applications of the websites: chosen by the owner or recognised."""
+    return apps.wanted(shield.ips_read(f), model.sites(f), config().get("apps", {}))
+
+
+def et_for(f: dict) -> str:
+    """What the converted rules depend on."""
+    ips = shield.ips_read(f)
+    return json.dumps([ips["et"], apps.choice(ips, published(f)), __version__])
+
+
+def et_build(raw: str, ips: dict, f: dict) -> tuple[dict, bool]:
+    """Writes signatures for the published applications. Returns (its state, was anything changed). The old file stays when nginx refuses the new one."""
+    index: list = []
+    t, n, skip = shield.convert(raw, ips["et"], only=apps.choice(ips, published(f)), index=index)
+    need(len(index) > 100, "the list is empty")
+    old = read(shield.ET)
+    if t != old:
+        with apply_lock:
+            write(shield.ET, t, 0o644)
+            ok, out = nginx_test({})
+            bad = set()
+            for _ in range(40):                                  # a rule that ModSecurity does not understand is left out
+                m = None if ok else re.search(r"ips-et\.conf\. Line: (\d+)", out)
+                if not m:
+                    break
+                L = t.split("\n")
+                i = int(m.group(1)) - 1
+                while i and not L[i].startswith("SecRule"):
+                    i -= 1
+                j = i + 1
+                while j < len(L) and L[j].startswith("  "):
+                    j += 1
+                bad.add(int((re.search(r'"id:(\d+)', L[i]) or [0, 0])[1]))
+                t = "\n".join(L[:i] + L[j:])
+                write(shield.ET, t, 0o644)
+                ok, out = nginx_test({})
+            if not ok:
+                write(shield.ET, old, 0o644)
+                raise AgentError("nginx refused the rules: " + out[-300:])
+            n, skip, index = n - len(bad), skip + len(bad), [x for x in index if x[0] not in bad]
+    write(ET_LIST, gzip.compress(json.dumps(index).encode(), 6), 0o600)
+    return {**config().get("et", {}), "n": n, "all": len(index), "left": skip, "for": et_for(f)}, t != old
+
+
+def op_et_use(_=None):
+    """Chooses signatures again from those already downloaded, without the internet."""
+    with feeds_lock:
+        f = nginx_files()
+        ips = shield.ips_read(f)
+        if ips["et"] == "off" or config().get("et", {}).get("for") == et_for(f):
+            return {"et": config().get("et", {}), "changed": False}
+        try:
+            with gzip.open(ET_RAW, "rt", encoding="utf-8") as x:
+                raw = x.read()
+        except (OSError, EOFError, zlib.error):
+            return {**_feeds_update("et"), "changed": True}
+        try:
+            et, new = et_build(raw, ips, f)
+        except AgentError as e:
+            config(et={**config().get("et", {}), "error": str(e)[:300], "tried": int(time.time())})
+            raise
+        config(et={**et, "error": ""})
+        if new:
+            with apply_lock:
+                nginx_reload()
+        return {"et": config()["et"], "changed": new}
+
+
+def op_apps(a):
+    """Applications behind the websites. look: a website to ask again, * for all of them."""
+    f, look = nginx_files(), a.get("look")
+    if look:
+        apps_look(f, None if look == "*" else str(look))
+        if shield.ips_read(f)["et"] != "off":
+            op_et_use()
+    return {"sites": config().get("apps", {}), **{k: v for k, v in published(f).items() if k != "sites"}, "et": config().get("et", {})}
+
+
+def apps_look(f: dict, only: str | None = None) -> None:
+    """Asks servers of websites for their ordinary page. What was found once stays, so a server that is down does not take its signatures away."""
+    pools = {p["name"]: [s["addr"] for s in p["servers"] if not s["down"]] for p in balance.pools(f)}
+    now, out = int(time.time()), {}
+    for s in model.sites(f):
+        if s["admin"] or not s["enabled"] or only and s["id"] != only:
+            continue
+        old = config().get("apps", {}).get(s["id"], {}).get("bases", {})
+        bases, asked, answered = {}, set(), False                # every server of a website is known on its own
+        for l in s["locations"]:
+            if l["kind"] != "proxy" or l["mod"] in ("~", "~*") or len(asked) > 8:
+                continue
+            u = urlsplit(l["target"])
+            for path in dict.fromkeys((l["path"], "/")) if l["path"] == "/" or not u.path else (l["path"],):
+                base = f"{u.scheme}://{(pools.get(u.hostname or '') or [u.netloc])[0]}"
+                k = (base, backtest.uri(l["target"], l["path"], l["mod"], path))
+                if k in asked or not path.startswith(l["path"]):
+                    continue
+                asked.add(k)
+                bases.setdefault(base, set(old.get(base, [])))
+                with contextlib.suppress(OSError, ValueError, AgentError, http.client.HTTPException):
+                    head, body = page(*k, s["names"][0].replace("*", "www", 1), leaves({"source": {"vips": s["vips"], "src": s["source"]}}, f))
+                    answered = True
+                    bases[base] |= set(apps.recognise(head, body))
+        out[s["id"]] = {"apps": sorted(set().union(*bases.values())), "bases": {k: sorted(v) for k, v in bases.items()}, "rest": [k for k, v in bases.items() if not v], "at": now, "answer": answered}
+    have = {s["id"] for s in model.sites(f)}
+    config(apps={k: v for k, v in {**config().get("apps", {}), **out}.items() if k in have})
+
+
+def page(base: str, path: str, host: str, bind) -> tuple[str, str]:
+    """The page of a server with its headers. Redirects are followed only on the same server."""
+    u, heads = urlsplit(base), ""
+    c = ssl.create_default_context()
+    c.check_hostname, c.verify_mode = False, ssl.CERT_NONE       # nothing is sent there, only marks of an application are read
+    for _ in range(4):
+        h = http.client.HTTPConnection(host, timeout=6)
+        h.sock = backtest.connect((u.hostname, u.port or (443 if u.scheme == "https" else 80)), 4, bind)
+        if u.scheme == "https":
+            h.sock = c.wrap_socket(h.sock, server_hostname=host)
+        h.sock.settimeout(6)
+        try:
+            h.request("GET", path, headers={"Host": host, "User-Agent": f"Mozilla/5.0 SSLProxyAdmin/{__version__}", "Accept": "text/html,*/*", "X-Forwarded-Proto": "https", "X-Forwarded-Host": host, "Connection": "close"})
+            r = h.getresponse()
+            body = r.read(400000).decode("utf-8", "replace")
+            heads += str(r.headers)
+            to = urlsplit(r.getheader("Location") or "")
+        finally:
+            h.close()
+        if r.status not in (301, 302, 303, 307, 308) or to.hostname and to.hostname != host or to.path == path and not to.query:
+            return heads, body
+        path = (to.path if to.path.startswith("/") else path.rsplit("/", 1)[0] + "/" + to.path) + ("?" + to.query if to.query else "")
+    return heads, body
+
+
+def run_apps(f: dict) -> None:
+    """Called by the background loop: a new website is asked at once, the others once a day. Signatures follow."""
+    ips = shield.ips_read(f)
+    if not ips["installed"]:
+        return
+    known, now = config().get("apps", {}), time.time()
+    for s in model.sites(f):
+        if s["enabled"] and not s["admin"] and now - known.get(s["id"], {}).get("at", 0) > (86400 if known.get(s["id"], {}).get("apps") else 3600):
+            apps_look(f, s["id"])
+    if ips["et"] != "off" and config().get("et", {}).get("for") != et_for(f) and now - config().get("et", {}).get("tried", 0) > 600:
+        op_et_use()
 
 
 def op_feeds_update(a):
@@ -2610,33 +2776,11 @@ def _feeds_update(only: str) -> dict:
     et = dict(config().get("et", {}))
     if ips["et"] != "off" and only != "lists":
         try:
-            t, n, skip = shield.convert(shield.et_rules(fetch(ET_URL)), ips["et"])
-            need(n > 100, "the list is empty")
-            old = read(shield.ET)
-            if t != old:
-                with apply_lock:
-                    write(shield.ET, t, 0o644)
-                    ok, out = nginx_test({})
-                    for _ in range(40):                          # a rule that ModSecurity does not understand is left out
-                        m = None if ok else re.search(r"ips-et\.conf\. Line: (\d+)", out)
-                        if not m:
-                            break
-                        L = t.split("\n")
-                        i = int(m.group(1)) - 1
-                        while i and not L[i].startswith("SecRule"):
-                            i -= 1
-                        j = i + 1
-                        while j < len(L) and L[j].startswith("  "):
-                            j += 1
-                        t = "\n".join(L[:i] + L[j:])
-                        n -= 1
-                        write(shield.ET, t, 0o644)
-                        ok, out = nginx_test({})
-                    if not ok:
-                        write(shield.ET, old, 0o644)
-                        raise AgentError("nginx refused the rules: " + out[-300:])
-                    changed = True
-            et = {"at": now, "n": n, "left": skip, "error": ""}
+            raw = shield.et_rules(fetch(ET_URL))
+            et, new = et_build(raw, ips, f)                      # checked by nginx before the downloaded rules are kept
+            changed = changed or new
+            write(ET_RAW, gzip.compress(raw.encode(), 6), 0o600)
+            et = {**et, "at": now, "error": ""}
         except (OSError, EOFError, zlib.error, tarfile.TarError, AgentError, ValueError) as e:
             et = {**et, "error": str(getattr(e, "reason", None) or e)[:300], "tried": now}
         config(et=et)
@@ -2795,10 +2939,12 @@ def sources(f: dict, groups: dict) -> dict:
     t, out = vip.read(f), {}
     if not t["l"]:
         return {}
-    l = [({re.sub(r"^https?://([^/]+).*", r"\1", x["target"]) for x in s["locations"] if x["kind"] == "proxy"}, vip.source(t, s["vips"], s["source"])) for s in model.sites(f) if s["enabled"] and not s["admin"]]
-    l += [({s["addr"] for s in balance.port_servers(p, {}) if s.get("addr")} | balance.port_groups(p), vip.source(t, p.get("vips"), p.get("src") or "")) for p in balance.ports(f) if p["enabled"]]
-    for to, v in l:
+    gs = vip.of_groups(f)
+    l = [({re.sub(r"^https?://([^/]+).*", r"\1", x["target"]) for x in s["locations"] if x["kind"] == "proxy"}, s["vips"], s["source"]) for s in model.sites(f) if s["enabled"] and not s["admin"]]
+    l += [({s["addr"] for s in balance.port_servers(p, {}) if s.get("addr")} | balance.port_groups(p), p.get("vips"), p.get("src") or "") for p in balance.ports(f) if p["enabled"]]
+    for to, ids, src in l:
         for h in to:
+            v = vip.source(t, ids, vip.prefer(src, [h], gs))
             for a in [s["addr"] for s in groups[h]["servers"]] if h in groups else [h]:
                 out.setdefault(a, []).append(vip.bind(v))
     return {a: b[0] for a, b in out.items() if b[0] and all(x == b[0] for x in b)}
@@ -2825,6 +2971,7 @@ def watch_server():
             if any(0 < x["until"] < now for x in model.block_read(f)):
                 blocklist(lambda l: [x for x in l if not 0 < x["until"] < now], "auto", "expired blocks")
             run_plans(f)
+            run_apps(f)
             op_advice({})
         except Exception as e:                                  # noqa: BLE001
             print("server:", repr(e), flush=True)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import os
 import re
 import socket
 import ssl
@@ -305,9 +306,9 @@ HELLO = {53: b"\x53\x50\1\0\0\1\0\0\0\0\0\0\0\0\2\0\1", 123: b"\x23" + bytes(47)
 
 def ping(ip: str, wait: float = 0, bind: dict | None = None) -> int | None:
     """Milliseconds of an answer to ping, -1 without an answer, None when it cannot be asked."""
-    v6 = ":" in ip
+    v6, to = ":" in ip, ipaddress.ip_address(ip.split("%")[0])
     head = lambda c: struct.pack("!BBHHH", 128 if v6 else 8, 0, c, 0x5350, 1)
-    body = b"SSLProxyAdmin   "
+    body = b"SSLProxy" + os.urandom(8)                           # every question has its own mark: a raw socket can also get answers to others
     c = sum(struct.unpack("!12H", head(0) + body))
     c = (c >> 16) + (c & 0xffff)
     try:
@@ -319,9 +320,9 @@ def ping(ip: str, wait: float = 0, bind: dict | None = None) -> int | None:
             t = time.monotonic()
             while time.monotonic() - t < (wait or WAIT):
                 s.settimeout(max(.01, (wait or WAIT) - (time.monotonic() - t)))
-                b = s.recv(2048)
+                b, sender = s.recvfrom(2048)
                 b = b if v6 else b[(b[0] & 15) * 4:]
-                if b[:1] == (b"\x81" if v6 else b"\0") and b[8:24] == body:
+                if b[:1] == (b"\x81" if v6 else b"\0") and b[8:24] == body and ipaddress.ip_address(sender[0].split("%")[0]) == to:
                     return int((time.monotonic() - t) * 1000)
     except PermissionError:
         return None

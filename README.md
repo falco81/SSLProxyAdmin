@@ -17,7 +17,8 @@
 - **Easy wizards** for a new site, port or group of servers: one question at a time, the rest is found and set up by itself.
 - **Publishes TCP and UDP ports** (L4) for mail, databases, DNS or remote access, with the same balancing, TLS that ends here or goes through by name, and rules of who may connect.
 - **Blocks attacks.** ModSecurity with OWASP CRS, settings and exceptions for each site, an exception from an event with one click, a test of any request, own rules.
-- **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
+- **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript, self-hosted applications and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
+- **Knows what you publish.** It recognizes applications behind the websites and can use only the signatures that they need. While one website is not recognized, nothing is left out.
 - **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
 - **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
 - **Log of robots and traps**: which programs read the sites, what they opened and how it ended, with charts for a day, a week or a month.
@@ -76,9 +77,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.27.1.tar.gz
-tar xzf sslproxyadmin-1.27.1.tar.gz
-bash sslproxyadmin-1.27.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.28.0.tar.gz
+tar xzf sslproxyadmin-1.28.0.tar.gz
+bash sslproxyadmin-1.28.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -118,6 +119,8 @@ nginx alone notices a broken server only when a request of a visitor fails. With
 
 A server can have up to six checks and work when all of them, or at least a chosen number, pass. A broken server can be checked at another interval, prove itself for a time before it returns, or wait until somebody returns it by hand.
 
+A website or a port with one server can have an **active monitor** too, with the same kinds of checks. It is off until you turn it on and never changes where visitors go: it shows at once that the server is down and since when, in Overview, on the card of the service and in the log of checks.
+
 | Part of a group | What can be set |
 |---|---|
 | Servers | weight, most connections, backup, maintenance, **finishing** (only visitors that the server already has), or **order**: servers of the next order start when fewer than a chosen number of the previous ones work |
@@ -131,12 +134,30 @@ The memory of visitors belongs to nginx on this server. It survives a reload of 
 What nginx has no directive for is a comment in the group in `/etc/nginx/conf.d/05-pools.conf`: settings of checks and the order of servers. Settings of failures are written to `/etc/nginx/snippets/lb-NAME.conf`, which paths leading to the group include; a path with its own `proxy_next_upstream` or timeouts keeps them. Changes made by checks are listed in Load balancing and not in the history.
 
 
+## WAF and IPS
+
+The first tab, **Overview**, shows everything that a request passes, what each layer has found and what to improve:
+
+| Layer | What it knows |
+|---|---|
+| Robots, traps and lists | known attackers, scanners and who touches a trap |
+| Signatures of this application | the most abused holes of known products, chosen by hand, updated with new versions of the application |
+| Emerging Threats | a public database with thousands of attacks on concrete products, downloaded regularly |
+| OWASP rules (CRS) | ways of attacks in any application, also in your own |
+| Own rules | what only you know |
+
+**Rules** lists the rules of all layers in one place, with filters, switches and exceptions.
+
+Signatures of Emerging Threats can be used all, which is the default, or **only for my applications**. The proxy asks servers of websites for their ordinary page and recognizes the application; it can also be chosen by hand. General attacks always stay. A new website that is not recognized brings all signatures back by itself until you say what it is, and what was found once is never taken away by itself. Every website with the WAF has its own copy of the rules in memory, about 20 kB for each signature.
+
+A download that fails, or rules that nginx refuses, never replace those in use.
+
 ## Virtual addresses
 
 **Virtual addresses** adds more IPv4 and IPv6 addresses to the server and binds websites, ports and checks to them. An address can be dual, IPv4 only or IPv6 only, and its services listen accordingly. The address of the server itself is the *default address*. It is always there, and everything uses it until you choose another one.
 
 - A new address is first checked for a conflict in the network and added on trial for 90 seconds. It is saved only when the browser still reaches the server, otherwise it disappears by itself. It must be outside the range of DHCP.
-- Requests to servers leave from the address that the service listens on. Another address, or the one chosen by the system, can be set at the service. Checks of a group can have their own address too.
+- Requests to servers leave from the address that the service listens on. Another address, or the one chosen by the system, can be set at the service or at a group of servers; a choice at the service wins. Checks leave from the same address as requests, or from their own.
 - **IPv4 visitors to IPv4 servers, IPv6 to IPv6** makes one service of two. Two ports that were divided by the version of IP can be joined with one button.
 - The firewall opens only the address of the service, on trial like every other change. Rules follow when the address changes.
 - Services of the default address listen on all addresses of the server. A website on it is not answered on other virtual addresses, a port is, unless the same port is published on that address separately.

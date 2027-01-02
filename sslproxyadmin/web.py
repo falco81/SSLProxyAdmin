@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
+from . import __version__, agent, apps, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -377,7 +377,11 @@ def change(r: Req, f: dict, ch: dict, note: str, d: dict):
 @route("GET", "/sites")
 def sites(r, d):
     f = files()["files"]
-    return {"sites": model.sites(f), "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f)}
+    l = model.sites(f)
+    for x in l:
+        for p in x["locations"]:
+            veil(r, p.get("monitor"))
+    return {"sites": l, "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f)}
 
 
 @route("POST", "/cache", "operator")
@@ -397,6 +401,7 @@ def own_cert(s: dict) -> None:
     for l in s.get("locations") or []:
         if isinstance(l, dict):
             out_key(l.get("out"))
+            out_key(l.get("monitor"))
 
 
 def out_key(o) -> None:
@@ -548,16 +553,20 @@ def ban(r, d):
 
 # ----------------------------------------------------- groups of servers, ports
 
+def veil(r, mon) -> None:
+    """A header of a check may be a key, who can only look does not see it."""
+    for m in (mon, *mon.get("more", [])) if mon and r.user["role"] == "viewer" else ():
+        m["headers"] = [[k, "…"] for k, _ in m.get("headers", [])]
+
+
 @route("GET", "/balance")
 def balance_get(r, d):
     f, s = files()["files"], agent.call("shield_info")
     pools = balance.pools(f)
-    if r.user["role"] == "viewer":                                       # a header of a check may be a key
-        for p in pools:
-            if p["monitor"]:
-                for m in (p["monitor"], *p["monitor"].get("more", [])):
-                    m["headers"] = [[k, "…"] for k, _ in m.get("headers", [])]
-    return {"pools": pools, "monitors": agent.call("monitors"), "ports": balance.ports(f), "dual": balance.dual(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
+    ps = balance.ports(f)
+    for p in [*pools, *ps]:
+        veil(r, p.get("monitor"))
+    return {"pools": pools, "monitors": agent.call("monitors"), "ports": ps, "dual": balance.dual(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
 
 
 @route("POST", "/pools", "operator")
@@ -726,8 +735,10 @@ def shield_save(r, d):
     res = change(r, f, ch, "robots and reputation" if "shield" in d else "signatures of attacks", d)
     if not d.get("dry") and res["changed"]:
         old, new = shield.read(f["files"]), shield.read(cur)
-        if set(new["feeds"]) - set(old["feeds"]) or shield.ips_read(cur)["et"] not in ("off", shield.ips_read(f["files"])["et"]):
-            res["feeds"] = agent.call("feeds_update")
+        if set(new["feeds"]) - set(old["feeds"]):
+            res["feeds"] = agent.call("feeds_update", only="lists")
+        if shield.ips_read(cur)["et"] != "off" and "ips" in d:
+            res["et"] = agent.call("et_use")
     return res
 
 
@@ -946,6 +957,14 @@ def waf_rule(r, d):
     return change(r, f, model.waf_off_write(f["files"], l), f"rule {rule} switched {'off' if d.get('off') else 'on'} on all sites", d)
 
 
+@route("GET", "/waf/summary")
+def waf_summary(r, d):
+    f = files()["files"]
+    s, x = shield.read(f), agent.call("waf_summary")
+    return {**x, "ips": shield.ips_read(f), "own": {k: len(l) for k, l in shield.SIGNATURES.items()}, "robots": {"bots": s["bots"], "traps": len(s["traps"] or []), "feeds": len(s["feeds"])}, "products": {k: v[:2] for k, v in apps.PRODUCTS.items()},
+            "list": [{"id": x["id"], "name": x["names"][0], "waf": x["waf"], "pl": x["pl"]} for x in model.sites(f) if x["enabled"] and not x["admin"]], "pl": model.waf_global(f)["pl"], "custom": len(re.findall(r"(?m)^\s*Sec(?:Rule|Action)\b", model.waf_custom(f)))}
+
+
 @route("GET", "/waf/rules")
 def waf_rules(r, d):
     return agent.call("rules")
@@ -993,6 +1012,8 @@ proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/apps", "apps")
+proxy("POST", "/apps", "apps", "operator", keys=("look",))
 proxy("GET", "/cache", "cache")
 proxy("POST", "/cache/clear", "cache_clear", "operator", note="cache cleared")
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))

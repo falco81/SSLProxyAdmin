@@ -1,4 +1,24 @@
 {
+  "1.28.0": {
+    "en": [
+      "WAF and IPS has a new overview: all layers of protection in order, what each of them found, what to improve and what runs on your websites.",
+      "The application recognizes what you publish and can use only the signatures of Emerging Threats for it. General attacks always stay, and while one website is not recognized, all of them are used. Until you choose it, nothing changes.",
+      "Rules of all sources are in one list: OWASP, signatures of this application, Emerging Threats and your own, with filters, switches and exceptions.",
+      "Emerging Threats: more signatures are converted, ordinary requests pass them about twenty times faster. Eight new signatures for ownCloud, Nextcloud, Grafana, GitLab, Zabbix and others.",
+      "Ports (L4) and websites (L7) with one server can have an active monitor: ping, connection, page or answer. It is off until you turn it on. A server that is down is red at once, also in Overview. Wizards offer it too.",
+      "The source address of requests to servers can be set in a group of load balancing too, and it is visible everywhere even with one address only. Checks have their own choice.",
+      "Fixed: a ping check could take an answer of another server and show a dead server as working."
+    ],
+    "cs": [
+      "WAF a IPS má nový přehled: všechny vrstvy ochrany popořadě, co která zachytila, co zlepšit a co běží na tvých webech.",
+      "Aplikace pozná, co publikuješ, a může používat jen signatury Emerging Threats, které k tomu patří. Obecné útoky zůstávají vždy, a dokud některý web není rozpoznaný, používají se všechny. Dokud to nezvolíš, nic se nemění.",
+      "Pravidla ze všech zdrojů jsou v jednom seznamu: OWASP, signatury této aplikace, Emerging Threats i tvoje vlastní, s filtry, vypínači a výjimkami.",
+      "Emerging Threats: převádí se víc signatur a běžné požadavky jimi projdou asi dvacetkrát rychleji. Osm nových signatur pro ownCloud, Nextcloud, Grafanu, GitLab, Zabbix a další.",
+      "Porty (L4) i weby (L7) s jedním serverem můžou mít aktivní monitor: ping, spojení, stránka nebo odpověď. Dokud ho nezapneš, je vypnutý. Nefunkční server je hned červený, i v Přehledu. Nabízejí ho i průvodci.",
+      "Zdrojovou adresu požadavků na servery jde nastavit i ve skupině load balancingu a všude je vidět, i když máš jen jednu adresu. Kontroly mají vlastní volbu.",
+      "Opraveno: kontrola pingem mohla započítat odpověď jiného serveru a mrtvý server ukázat jako funkční."
+    ]
+  },
   "1.27.1": {
     "en": [
       "Overview, Now: the original picture is back, with the layers of protection and the requests they refused. Something always runs in the stream and its ways divide by the traffic of websites and ports.",

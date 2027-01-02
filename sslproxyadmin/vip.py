@@ -251,12 +251,43 @@ def bind(v: dict | None) -> dict:
     return {k: v[f"v{k}"] for k in (4, 6) if v[f"v{k}"]} if v else {}
 
 
+_GROUP = re.compile(r"#@ group (\{[^\n]*\})")
+
+
+def of_groups(files: dict) -> dict:
+    """{group: the source address chosen for its servers}, only groups that have one."""
+    out = {}
+    for p, t in files.items():
+        if p.startswith(CONF + "/") and p.endswith(".conf") and "#@ group " in (t or ""):
+            for n in parse(t).all("upstream"):
+                for m in filter(None, (_GROUP.search(x.pre) for x in n.block)):
+                    try:
+                        s = json.loads(m[1]).get("src")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(s, str) and s:
+                        out[n.args[0]] = s
+    return out
+
+
+def prefer(own: str, groups, gs: dict) -> str:
+    """What a service has chosen itself, otherwise what all its groups have, otherwise nothing: its own address."""
+    l = {gs.get(g, "") for g in groups} if gs and not own else set()
+    return own or (l.pop() if len(l) == 1 else "")
+
+
+def _heads(files: dict, slug: str, n: Node) -> list[str]:
+    """Groups and servers that one path leads to."""
+    u = (n.get("proxy_pass") or [""])[0]
+    m = re.fullmatch(r"https?://\$to_\w*_(\d+)", u)
+    x = delivery.routes_read(files, slug).get(m[1]) if m else None
+    return [x["to"], *(r["group"] for r in x["rules"])] if x else [re.sub(r"^https?://([^/$]*).*", r"\1", delivery.base(files, slug, u))]
+
+
 def _leads(files: dict, slug: str, n: Node, ups: dict) -> list[str]:
     """Servers behind one path."""
-    u = (n.get("proxy_pass") or [""])[0]
-    m, l = re.fullmatch(r"https?://\$to_\w*_(\d+)", u), []
-    x = delivery.routes_read(files, slug).get(m[1]) if m else None
-    for h in [x["to"], *(r["group"] for r in x["rules"])] if x else [re.sub(r"^https?://([^/$]*).*", r"\1", delivery.base(files, slug, u))]:
+    l = []
+    for h in _heads(files, slug, n):
         l += ups.get(h) or ups.get(h.split(":")[0]) or [h]
     return l
 
@@ -271,15 +302,16 @@ def sources(files: dict, old: dict, new: dict) -> dict:
     """proxy_bind of all paths of sites. A group with both versions of IP leaves the choice to the system, nginx can have only one address for it."""
     out, ours, ups = {}, {*addresses(old), *addresses(new)}, None
     asked: dict = {}
+    gs = of_groups(files) if new["l"] else {}
     for p, root, l in site_files(files):
         slug = slug_of(p)
         for s in l:
-            v = source(new, of_site(s, new), new["src"].get(slug, ""))
+            ids, mine = of_site(s, new), new["src"].get(slug, "")
             for n in _paths(s):
                 u, cur = n.get("proxy_pass"), (n.get("proxy_bind") or [""])[0]
                 if not u or cur and cur not in ours:
                     continue
-                want = ""
+                want, v = "", source(new, ids, prefer(mine, _heads(files, slug, n), gs) if gs else mine)
                 if v:
                     ups = upstreams(files) if ups is None else ups
                     fam = set()
@@ -361,6 +393,9 @@ def users(files: dict, ports: list) -> dict:
             i = t["src"].get(slug_of(p), "")
             if i in table(t) and i not in of_site(s, t):
                 add(i, **x, out=True)
+    for g, i in of_groups(files).items():
+        if i in table(t):
+            add(i, kind="group", id=g, name=g, on=True, out=True)
     for p in ports:
         x = {"kind": "port", "id": p["id"], "name": f"{p['proto'].upper()} {p['listen']} {p['name']}", "on": p["enabled"]}
         for i in p.get("vips") or [MAIN]:
@@ -375,6 +410,9 @@ def of_group(files: dict, name: str, ports: list) -> dict | None:
     t, l = read(files), []
     if not t["l"]:
         return None
+    gs = of_groups(files)
+    if name in gs:
+        return source(t, None, gs[name])
     for p, _, ss in site_files(files):
         if not p.endswith(".conf"):
             continue

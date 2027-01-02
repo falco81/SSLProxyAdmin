@@ -345,7 +345,7 @@ def pools(files: dict) -> list[dict]:
                     fail = {}
                 out.append({"name": n.args[0], "file": p, "method": _method(n), "key": _key(n), "servers": sv, "least": int(x.get("least") or 0), "keep": keep, "fail": fail,
                             "keepalive": int(one("keepalive") or 0), "ka_idle": one("keepalive_timeout"), "ka_time": one("keepalive_time"), "ka_requests": int(one("keepalive_requests") or 0),
-                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)], "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) or n.args[0] in _elsewhere(l.get("more")) for l in s["locations"])]})
+                            "monitor": _monitor(n), "src": x["src"] if isinstance(x.get("src"), str) else "", "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)], "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) or n.args[0] in _elsewhere(l.get("more")) for l in s["locations"])]})
     return out
 
 
@@ -389,7 +389,9 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
         need(not any(x.get("backup") for x in l), "use either backup servers or the order of servers, not both")
     bad = {x["addr"] for x in cur[old]["servers"] if x["out"]} if old in cur else set()
     _members(n, l, m, plan(l, bad, least) if mon and mon["act"] else {})
-    x = {"fail": again(d.get("fail")), "least": least, "order": {s["addr"]: s["order"] for s in l if s["order"] != 1} if least else {}}
+    src = str(d.get("src") or "")
+    need(src in ("", "system") or src in vip.table(vip.read(files)), "choose a virtual address from the list")
+    x = {"src": src, "fail": again(d.get("fail")), "least": least, "order": {s["addr"]: s["order"] for s in l if s["order"] != 1} if least else {}}
     x = {k: v for k, v in x.items() if v}
     if x:
         n.block[0].pre = "\n    #@ group " + json.dumps(x, ensure_ascii=True, sort_keys=True) + n.block[0].pre
@@ -476,13 +478,14 @@ def ports(files: dict) -> list[dict]:
 
 
 PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "out", "timeout", "connect", "conn", "responses", "cert",
-             "tls", "accept", "up", "down", "alive", "half", "tries", "tries_time", "requests", "verify", "verify_name", "nolog", "buffer", "rules", "vips", "src", "same", "hosts")
+             "tls", "accept", "up", "down", "alive", "half", "tries", "tries_time", "requests", "verify", "verify_name", "nolog", "buffer", "rules", "vips", "src", "same", "hosts", "monitor")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
 
 
 def around(files: dict) -> dict:
     """What text of ports depends on besides their own settings."""
-    return {"v6": "listen [::]" in files.get(DEFAULT, ""), "vips": vip.read(files), "ups": vip.upstreams(files) if any(k in t[:t.find("\n")] for p, t in files.items() if p.startswith(STREAM + "/") for k in ('"src"', '"vips"')) else {}}
+    gs = vip.of_groups(files)
+    return {"v6": "listen [::]" in files.get(DEFAULT, ""), "vips": vip.read(files), "gsrc": gs, "ups": vip.upstreams(files) if gs or any(k in t[:t.find("\n")] for p, t in files.items() if p.startswith(STREAM + "/") for k in ('"src"', '"vips"')) else {}}
 
 
 def port_groups(d: dict) -> set:
@@ -578,9 +581,11 @@ def _port_text(d: dict, c: dict) -> str:
     var = {"own": "$trusted_net", "same": "$pass_net$l4_cc_ok", "allow": f"$pass_net${i}_cc", "block": f"$pass_net${i}_cc", "nets": f"${i}_net", "any": "1"}[a]
     target += "$l4_v" if d.get("same") else ""
     maps += f"\nmap \"$blocked_ip:{var}\" ${i}_go {{\n    default     l4_refuse;\n    \"~^.:.*1\"  {target};\n}}"
-    own = vip.source(c["vips"], d.get("vips"), d.get("src") or "")
-    leave = {}
-    for n, l in [*((k, [x.args[0] for x in v.all("server")]) for k, v in groups.items()), *(("lb_" + g, c["ups"].get(g, [])) for g in sorted(port_groups(d)))] if own else []:
+    leave, mine = {}, lambda g: vip.source(c["vips"], d.get("vips"), vip.prefer(d.get("src") or "", [g], c.get("gsrc") or {}))
+    for n, l in [*((k, [x.args[0] for x in v.all("server")]) for k, v in groups.items()), *(("lb_" + g, c["ups"].get(g, [])) for g in sorted(port_groups(d)))]:
+        own = mine(n[3:] if n.startswith("lb_") else "")
+        if not own:
+            continue
         fs = {x: vip.family(x, d.get("hosts") or {}) for x in l}
         for end, part in ((".v4", [x for x in l if fs[x] == "4"] or l), (".v6", [x for x in l if fs[x] == "6"] or l)) if d.get("same") else (("", l),):
             one = {fs[x] for x in part}                          # nginx has one address for the whole group
@@ -729,6 +734,8 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
          "proxy_protocol": bool(d.get("proxy_protocol")), "tls_backend": bool(d.get("tls_backend")) and proto == "tcp" and kind != "sni", "timeout": str(d.get("timeout") or ""), "connect": str(d.get("connect") or ""),
          "conn": _num(d.get("conn") or 0, 0, 100000, "the number of connections"), "responses": _num(d["responses"], 0, 100000, "the number of answers") if proto == "udp" and d.get("responses") not in (None, "") else ""}
     o.update(_more(d, o, names))
+    if d.get("monitor") and port_servers(o, {}):                 # a group has its own in Load balancing
+        o["monitor"] = monitor.watch(d["monitor"])
     if fam:
         o["family"] = fam
     if vips != [vip.MAIN]:
@@ -737,11 +744,7 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         o["src"] = src
     if d.get("same") and not fam and (kind == "sni" or o.get("group") or o.get("rules") or len(o["servers"]) > 1):
         o["same"] = True
-    if vip.source(vip.read(files), vips, src):                   # nginx asks DNS only when it starts, the answer is kept for choosing the source address
-        ups = vip.upstreams({**files, **out})
-        names_of = {re.sub(r":\d+$", "", s) for s in [*(s["addr"] for s in port_servers({**o, "routes": routes}, {})), *(s for g in port_groups({**o, "routes": routes}) for s in ups.get(g, []))] if s[0] != "[" and not re.fullmatch(r"[\d.]+:\d+", s)}
-        o["hosts"] = {h: vip.resolve(h) for h in sorted(names_of)}
-        o = {k: v for k, v in o.items() if k != "hosts" or v}
+    _hosts(o, {**files, **out}, routes)
     need(o.get("group") or o["servers"] or kind == "sni", "choose a server or a group")
     if o["tls_backend"] and any((d.get("out") or {}).values()):
         x = Node("server", [], [])
@@ -768,6 +771,18 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         out[have[old]["file"]] = None
     out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, c)
     return {p: t for p, t in out.items() if files.get(p) != t}
+
+
+def _hosts(o: dict, files: dict, routes: list, known: dict | None = None) -> None:
+    """nginx asks DNS only when it starts, so versions of IP of servers with a name are kept for choosing the source address."""
+    t, gs, x = vip.read(files), vip.of_groups(files), {**o, "routes": routes}
+    o.pop("hosts", None)
+    if not any(vip.source(t, o.get("vips"), vip.prefer(o.get("src") or "", [g], gs)) for g in ["", *port_groups(x)]):
+        return
+    ups = vip.upstreams(files)
+    l = {re.sub(r":\d+$", "", s) for s in [*(s["addr"] for s in port_servers(x, {})), *(s for g in port_groups(x) for s in ups.get(g, []))] if s[0] != "[" and not re.fullmatch(r"[\d.]+:\d+", s)}
+    if l:
+        o["hosts"] = {h: (known or {}).get(h) or vip.resolve(h) for h in sorted(l)}
 
 
 def _more(d: dict, o: dict, have: set) -> dict:
@@ -814,7 +829,9 @@ def follow(files: dict, ch: dict) -> dict:
         return out
     c = around(f)
     for x in ports(files):                                       # addresses and servers of groups are in texts of ports
-        if not x["edited"] and x["file"] not in ch and x["file"] in f and (x.get("vips") or x.get("src")):
+        if not x["edited"] and x["file"] not in ch and x["file"] in f and (x.get("vips") or x.get("src") or port_groups(x) & ({*c["gsrc"]} | {*vip.of_groups(files)})):
+            if port_groups(x) & {*c["gsrc"]}:
+                _hosts(x, f, x.get("routes") or [], x.get("hosts"))
             t = _port_text(x, c)
             if t != f[x["file"]]:
                 f[x["file"]] = out[x["file"]] = t

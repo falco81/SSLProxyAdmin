@@ -405,7 +405,8 @@ def _loc(n: Node, i: int) -> dict:
          "login": any("zone=req_login" in x.args for x in n.all("limit_req")), "nobuffer": n.get("proxy_buffering") == ["off"],
          "ssl_name": ssl_name(n), "hide": _hides(n), "out": out_tls(n)}
     if n.get("proxy_pass"):
-        o.update(kind="proxy", target=n.get("proxy_pass")[0])
+        from . import monitor                                    # it needs this module first
+        o.update(kind="proxy", target=n.get("proxy_pass")[0], monitor=monitor.read(n))
     elif n.get("return"):
         r = n.get("return")
         if r[0] in ("301", "302", "307", "308") and len(r) > 1:
@@ -680,6 +681,11 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
         if kind == "proxy" and d.get("hide"):
             need(not n.all("sub_filter"), "this path already changes pages with sub_filter, edit it in the file")
             _hide(server, n, path)
+    from . import monitor
+    if kind not in ("proxy", "other"):
+        monitor.put(n, None)
+    elif kind == "proxy" and "monitor" in d:
+        monitor.put(n, d["monitor"])
     order.append(n)
 
 

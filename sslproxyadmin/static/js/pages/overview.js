@@ -1,4 +1,5 @@
 import { logs, wafs, botlog } from "../filter.js";
+import { whose } from "./monitor.js";
 import { html, useState, useEffect, useRef, useLayoutEffect, Ico, Btn, Note, Head, Panel, Seg, Empty, Meter, State, useApi, Chart, Bars, Ip, Names } from "../ui.js";
 import { World } from "../map.js";
 import { ADV } from "./system.js";
@@ -72,7 +73,7 @@ export const Event = ({ e, open }) => html`<button class="ev" onClick=${open}><s
 export function problems(o) {
   const l = [], c = o.cert?.[0]; if (o.nginx !== "active") l.push(["bad", t("nginx is not running, all sites are down."), "/system?tab=services"]);
   if (c) { const d = Math.floor((c.to - Date.now() / 1000) / 86400); if (d < 21) l.push([d < 7 ? "bad" : "warn", c.site ? d < 0 ? t("The certificate of {s} has expired.", { s: c.site }) : t("The certificate of {s} is valid only for {n}.", { s: c.site, n: tn(d, "day") }) : d < 0 ? t("The certificate of the sites has expired.") : t("The certificate of the sites is valid only for {n}.", { n: tn(d, "day") }), "/tls"]); }
-  if (o.monitors?.length) l.push(["bad", t("Servers that fail their checks: {l}", { l: o.monitors.map(x => `${x.addr} (${x.group})`).join(", ") }), "/balance"]);
+  if (o.monitors?.length) l.push(["bad", t("Servers that fail their checks: {l}", { l: o.monitors.map(x => `${x.addr} (${whose(x.group)})`).join(", ") }), "/balance"]);
   if (o.failed?.length) l.push(["bad", t("Failed services: {l}", { l: o.failed.join(", ") }), "/system?tab=services"]);
   if (o.reboot) l.push(["warn", t("A restart of the server is needed to use the new kernel."), "/system?tab=updates"]);
   if (o.selinux === "Permissive" || o.selinux === "Disabled") l.push(["warn", t("SELinux does not protect this server now."), "/system?tab=selinux"]);

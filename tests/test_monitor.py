@@ -255,6 +255,37 @@ def test_tls_settings():
     assert not any(model.out_tls(n).values())
 
 
+def test_one_server():
+    """Monitors of websites and ports: kept in their files, never decide about visitors."""
+    from sslproxyadmin import balance, vip
+    BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stack", "base")
+    f = {os.path.join(r, x).replace(BASE, "/etc/nginx"): open(os.path.join(r, x), encoding="utf-8").read() for r, _, l in os.walk(BASE) for x in l if x.endswith(".conf")}
+    use = lambda ch: [f.pop(k, None) if v is None else f.update({k: v}) for k, v in balance.follow(f, ch).items()]
+    loc = {"mod": "", "path": "/", "kind": "proxy", "target": "https://192.0.2.50"}
+    s = {"names": ["a.example.com"], "enabled": True, "waf": "off", "pl": 0, "geo": {"mode": "off", "countries": []}, "body": "1m", "buffering": True, "timeout": "60s", "locations": [loc]}
+    use(model.site_save(f, None, s)[0])
+    plain = {**f}
+    x = model.sites(f)[-1]
+    assert x["locations"][0].get("monitor") is None
+    x["locations"][0]["monitor"] = {"type": "ping", "interval": 5, "act": True, "manual": True}
+    use(model.site_save(f, x["id"], x)[0])
+    x = model.sites(f)[-1]
+    m = x["locations"][0]["monitor"]
+    assert m["type"] == "ping" and m["act"] is False and not m.get("manual")
+    srv = {"addr": "192.0.2.60:10000", "weight": 1, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0, "backup": False, "down": False}
+    use(balance.port_save(f, None, {"name": "calls", "note": "", "listen": "10000", "proto": "udp", "kind": "plain", "servers": [srv], "routes": [], "access": "any", "countries": [], "nets": [], "enabled": True, "monitor": {"type": "ping"}}, True))
+    p = next(p for p in balance.ports(f) if p["name"] == "calls")
+    assert p["monitor"]["type"] == "ping" and not p["edited"]
+    l = monitor.single(f, [x], [p], vip.read(f))
+    assert [(g["name"], g["servers"][0]["addr"], g["servers"][0]["url"]) for g in l] == [(f"web:{x['id']}:/", "192.0.2.50:443", "https://192.0.2.50"), ("port:" + p["id"], "192.0.2.60:10000", "tcp://192.0.2.60:10000")]
+    use(vip.save(f, None, {"name": "out", "v4": "192.0.2.77"}, [])[0])
+    p["monitor"]["src"] = "out"
+    assert monitor.single(f, [], [p], vip.read(f))[0]["monitor"]["bind"] == {4: "192.0.2.77"}
+    x["locations"][0]["monitor"] = None
+    use(model.site_save(f, x["id"], x)[0])
+    assert f[x["file"]] == plain[x["file"]], f[x["file"]]
+
+
 def _refused(f):
     try:
         f()
