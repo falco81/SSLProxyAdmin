@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 tmp = tempfile.mkdtemp()
 os.environ.update(SPA_DATA=tmp, SPA_KEY=tmp + "/secret.key", SPA_DB=tmp + "/web.db", SPA_STATE=tmp + "/root", SPA_PACKAGE=tmp + "/none")
 os.mkdir(tmp + "/root")
-from sslproxyadmin import agent, model, remote, store, targets, transfer  # noqa: E402
+from sslproxyadmin import agent, balance, model, remote, store, targets, transfer  # noqa: E402
 
 fails = 0
 
@@ -178,6 +178,25 @@ for p, want in (("/var/log/nginx/modsec/audit.log", "log"), ("/var/log/nginx/sho
     ok(f"log: {p}", agent.backup_kind(p) == want)
 for p, want in (("/etc/pam.d/sshd", "system"), ("/etc/shadow", ""), ("/etc/gshadow-", ""), ("/etc/ssh/ssh_host_rsa_key", ""), ("/etc/ssh/ssh_host_rsa_key.pub", "system"), ("/etc/x/../shadow", ""), ("/etc/pki/tls/private/a.key", ""), ("/root/x", "")):
     ok(f"only in an export: {p}", agent.etc_kind(p) == want)
+# files made from groups always match the groups that are here after an import
+app = "server {\n    listen 443 ssl;\n    server_name app.example.com;\n    location / {\n        proxy_pass http://farm;\n    }\n}\n"
+def full(**k):
+    f = {C + "/20-app.conf": app}
+    f.update(balance.pool_save(f, None, {"name": "farm", "servers": [{"addr": "192.0.2.1:80"}, {"addr": "192.0.2.2:80"}], **k}))
+    f.update(balance.follow_sites(f))
+    return f
+rich, plain = full(keep={"type": "addr", "v4": 24, "v6": 64}, fail={"on": ["http_503"]}), full()
+snip = balance.FAILS + "farm.conf"
+ok("groups have their files", balance.KEYS in rich and snip in rich and balance.KEYS not in plain and {transfer.group_of(p, {}, rich) for p in (balance.KEYS, snip, balance.POOLS)} == {"ports"})
+def after(here, take, src):
+    gone, ch = [], {}
+    drop = transfer.fit(here, src, take, gone, ch)
+    f = {**{p: t for p, t in here.items() if p not in gone}, **{p: src[p] for p in take - drop}, **ch}
+    return f, balance.follow_sites(f)
+ok("only the group", after(plain, {balance.POOLS}, rich) == (rich, {}))
+ok("the group without its settings", after(rich, {balance.POOLS}, plain) == (plain, {}))
+f, left = after(plain, {C + "/20-app.conf", snip}, rich)
+ok("only the site", left == {} and snip not in f and "snippets/lb-" not in f[C + "/20-app.conf"])
 shutil.rmtree(tmp)
 print("problems:", fails)
 sys.exit(bool(fails))

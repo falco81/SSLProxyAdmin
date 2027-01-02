@@ -1,4 +1,12 @@
 {
+  "1.21.1": {
+    "en": [
+      "Export and import: when only load balancing or only one site is put back, files that belong to settings of groups (networks for persistence, behaviour on failures) are made to match."
+    ],
+    "cs": [
+      "Export a import: když obnovíš jen rozložení zátěže nebo jen jeden web, soubory patřící k nastavení skupin (sítě pro perzistenci, chování při výpadku) se samy srovnají."
+    ]
+  },
   "1.21.0": {
     "en": [
       "Load balancing: persistence has a time and many more options. A visitor can be recognised by a cookie of the proxy, by the address or its network, by the cookie of the application, by a header, a parameter or a client certificate, and you choose after how long without requests they are forgotten.",

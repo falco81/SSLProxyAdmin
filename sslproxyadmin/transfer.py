@@ -10,7 +10,7 @@ import os
 import re
 import time
 
-from . import agent, balance, model, remote, shield, store, targets
+from . import agent, balance, model, ngx, remote, shield, store, targets
 from .release import number
 from .remote import RemoteError
 from .store import connect, one, rows
@@ -70,7 +70,7 @@ def group_of(p: str, sites: dict, files: dict) -> str:
     m = re.fullmatch(r"/etc/nginx/(?:snippets/mtls-site|conf\.d/04-cert)-(.+)\.conf", p)
     if m and m[1] in sites.values():
         return "site:" + m[1]
-    if p.startswith(balance.STREAM + "/") or p == balance.POOLS:
+    if p.startswith((balance.STREAM + "/", balance.FAILS)) or p in (balance.POOLS, balance.KEYS):
         return "ports"
     if p == model.GEO:
         return "countries"
@@ -167,11 +167,23 @@ def needs(chosen: set, ed: dict, here: dict, paths: set) -> set:
 
 
 def _nodes(t: str) -> list:
-    from . import ngx
     try:
         return ngx.parse(t).block
     except ngx.NgxError:
         return []
+
+
+def fit(here: dict, ed: dict, take: set, gone: list, changed: dict) -> set:
+    """Files made from groups have to match the groups that will be here after the import. Returns those that are not wanted."""
+    after = {**{p: t for p, t in here.items() if p not in gone}, **{p: ed[p] for p in take if p in ed}, **{p: t for p, t in changed.items() if p in ed or p in here}}
+    try:
+        new = balance.follow_sites(after)
+    except ngx.NgxError:                                         # nginx will say what is wrong
+        return set()
+    drop = {p for p, t in new.items() if t is None}
+    gone += [p for p in sorted(drop) if p in here]
+    changed.update({p: t for p, t in new.items() if t is not None})
+    return drop
 
 
 def choose(sid: str, want: list[str], exact: bool) -> dict:
@@ -217,8 +229,9 @@ def choose(sid: str, want: list[str], exact: bool) -> dict:
         for p in (shield.SHIELD, model.SNIP + "/shield.conf"):
             if s and mine_s and p in ng and s in ed.get(p, ""):
                 changed[p] = ed[p].replace(s, mine_s)
+    drop = fit(here, ed, ng | more, gone, changed)
     meta, out = {f["path"]: f for f in man["files"]}, []
-    for p in sorted((paths | more) - set(changed)):
+    for p in sorted((paths | more) - set(changed) - drop):
         out.append({"path": p, "sha": meta[p]["sha"], "mode": meta[p]["mode"], "from": f"{x}/files{p}"})
     os.makedirs(x + "/new", mode=0o700, exist_ok=True)
     for i, (p, t) in enumerate(changed.items()):
