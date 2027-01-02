@@ -3332,5 +3332,14 @@ export const CS = {
   "to {n}": "na {n}",
   "To the address of this server": "Na adresu tohoto serveru",
   "Empty means all its addresses.": "Prázdné znamená všechny jeho adresy.",
+  "Also as {l}": "Také jako {l}",
+  "This is not an IPv{v} address": "Toto není adresa IPv{v}",
+  "The group {g} only holds the two addresses of the service {n}, it balances nothing. The service can lead to them itself and the group is removed.": "Skupina {g} jen drží dvě adresy služby {n}, žádnou zátěž nerozkládá. Služba na ně může vést přímo a skupina se zruší.",
+  "Lead {n} to its servers without a group?": "Vést {n} na její servery bez skupiny?",
+  "Remove the group": "Zrušit skupinu",
+  "this port does not have a group only for its two addresses": "tento port nemá skupinu jen pro své dvě adresy",
+  "Server for IPv4 and for IPv6": "Server pro IPv4 a pro IPv6",
+  "Server for IPv{v} visitors": "Server pro návštěvníky z IPv{v}",
+  "Empty: these visitors go to the other address too.": "Prázdné: i tito návštěvníci půjdou na druhou adresu.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };

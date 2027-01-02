@@ -119,6 +119,17 @@ m = T(name)
 ok("two ports joined into one", "listen 10000 udp" in m and "listen [::]:10000 udp" in m and len([p for p in balance.ports(f) if p["listen"] == "10000"]) == 1 and not any("meet6" in k and "stream" in k for k in f if k != f"/etc/nginx/stream.d/20-{name}.conf"), m)
 v4 = {k: re.findall(r"server ([^;]+);", f["/etc/nginx/stream.d/20-%s.conf" % name]) for k in (1,)}
 ok("each version has its own servers", "$l4_v" in m and "192.0.2.12:10000" in m and "[2001:db8::12]:10000" in m or "$l4_v" in m, m)
+ok("a dual service has no group", not any(g["name"] == name for g in balance.pools(f)) and "upstream l4_%s.v4" % name in m and balance.dual(f) == {}, m)
+use(f, balance.pool_save(f, None, {"name": "duo", "servers": [{"addr": "192.0.2.12:10000"}, {"addr": "[2001:db8::12]:10000"}], "method": ""}))
+put({**next(p for p in balance.ports(f) if p["id"] == name), "group": "duo", "servers": []}, name)
+ok("a group only for two addresses is known", balance.dual(f) == {name: "duo"}, balance.dual(f))
+use(f, balance.port_direct(f, name, False))
+ok("the group can be removed", T(name) == m and not any(g["name"] == "duo" for g in balance.pools(f)), T(name) + m)
+refused("only such a group", balance.port_direct, f, "one", False)
+put({**port("three", "7100", ["192.0.2.60:22", "192.0.2.61:22"]), "same": True})
+ok("two servers of one version are a group", next(p for p in balance.ports(f) if p["id"] == "three").get("group") == "three")
+use(f, balance.port_delete(f, "three"))
+use(f, balance.pool_delete(f, "three"))
 refused("other numbers are not joined", balance.port_join, f, "one", name, False)
 
 # ---- an address changes and disappears

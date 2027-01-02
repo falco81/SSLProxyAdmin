@@ -1,4 +1,18 @@
 {
+  "1.26.1": {
+    "en": [
+      "A dual TCP or UDP service, one server over IPv4 and one over IPv6, keeps both addresses itself and needs no group in Load balancing. A group that only held these two addresses can be removed with one button.",
+      "The form and the wizard of a port that listens on both versions of IP ask for a server for IPv4 visitors and a server for IPv6 visitors.",
+      "Pictures of a dual service show two streams, each with 100 % of its version of IP.",
+      "Addresses in pictures are never divided into more lines. Pictures of websites start at the same height, other names of a website are under them."
+    ],
+    "cs": [
+      "Duální služba TCP nebo UDP, jeden server přes IPv4 a jeden přes IPv6, drží obě adresy sama a skupinu v Rozložení zátěže nepotřebuje. Skupinu, která jen držela tyto dvě adresy, jde zrušit jedním tlačítkem.",
+      "Formulář i průvodce portu, který poslouchá na obou verzích IP, se ptají na server pro návštěvníky z IPv4 a na server pro návštěvníky z IPv6.",
+      "Obrázek duální služby ukazuje dva proudy, každý se 100 % své verze IP.",
+      "Adresy v obrázcích se nikdy nelámou na více řádků. Obrázky webů začínají ve stejné výšce, další jména webu jsou pod nimi."
+    ]
+  },
   "1.26.0": {
     "en": [
       "New page Virtual addresses: add more IPv4 and IPv6 addresses to the server, dual or only one version, and bind websites, ports and checks to them. The address of the server is the default one, everything stays on it after the update.",

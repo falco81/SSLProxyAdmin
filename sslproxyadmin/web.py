@@ -557,7 +557,7 @@ def balance_get(r, d):
             if p["monitor"]:
                 for m in (p["monitor"], *p["monitor"].get("more", [])):
                     m["headers"] = [[k, "…"] for k, _ in m.get("headers", [])]
-    return {"pools": pools, "monitors": agent.call("monitors"), "ports": balance.ports(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
+    return {"pools": pools, "monitors": agent.call("monitors"), "ports": balance.ports(f), "dual": balance.dual(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
 
 
 @route("POST", "/pools", "operator")
@@ -677,6 +677,13 @@ def port_join(r, d):
     ch, name = balance.port_join(f["files"], d["a"], d["b"], agent.call("shield_info")["geo_module"])
     res = change(r, f, ch, f"ports {d['a']} and {d['b']} joined", d)
     return {**res, "name": name, "walls": [] if d.get("dry") or not port_rules(next(p for p in balance.ports(files()["files"]) if p["id"] == name)) else [name]}
+
+
+@route("POST", "/ports/direct", "operator")
+def port_direct(r, d):
+    """A dual service leads to its two addresses itself, without a group of Load balancing."""
+    f = files()
+    return change(r, f, balance.port_direct(f["files"], str(d["id"]), agent.call("shield_info")["geo_module"]), f"port {d['id']} without a group", d)
 
 
 @route("POST", "/ports/open", "admin")

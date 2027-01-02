@@ -704,9 +704,9 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     names, out = {x["name"] for x in pools(files)}, {}
 
     def lead(q, what):
-        """Where a port leads: a group of Load balancing, or one server. More servers become a new group."""
+        """Where a port leads: a group of Load balancing, one server, or one server over IPv4 and one over IPv6. More servers become a new group."""
         g, l = str(q.get("group") or ""), sv(q.get("servers"))
-        if not g and len(l) > 1:
+        if not g and len(l) > 1 and not (q is d and kind != "sni" and d.get("same") and not fam and pair(l)):
             g = next(x for x in [what[:36], *(f"{what[:36]}-{k}" for k in range(2, 99))] if x not in names)
             names.add(g)
             m = str(d.get("method") or "")
@@ -735,7 +735,7 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         o["vips"] = vips
     if src:
         o["src"] = src
-    if d.get("same") and not fam:
+    if d.get("same") and not fam and (kind == "sni" or o.get("group") or o.get("rules") or len(o["servers"]) > 1):
         o["same"] = True
     if vip.source(vip.read(files), vips, src):                   # nginx asks DNS only when it starts, the answer is kept for choosing the source address
         ups = vip.upstreams({**files, **out})
@@ -827,6 +827,31 @@ def follow(files: dict, ch: dict) -> dict:
     return out
 
 
+def pair(l: list[dict]) -> bool:
+    """One server over IPv4 and one over IPv6: a dual service, nothing is balanced."""
+    return len(l) == 2 and {vip.family(s["addr"], {}) for s in l} == {"4", "6"} and not any(s.get("down") or s.get("backup") or s.get("drain") for s in l)
+
+
+def dual(files: dict) -> dict[str, str]:
+    """{port: group}: groups that only hold the two addresses of one dual service."""
+    gs, out = {g["name"]: g for g in pools(files)}, {}
+    for x in ports(files):
+        g = gs.get(x.get("group"))
+        if g and x.get("same") and not x.get("family") and x["kind"] != "sni" and not x["edited"] and not g["used"] and g["ports"] == [x["name"]] and not g["monitor"] and pair(g["servers"]) and not any(r.get("group") == g["name"] for r in x.get("rules") or []):
+            out[x["id"]] = g["name"]
+    return out
+
+
+def port_direct(files: dict, i: str, geo_module: bool) -> dict:
+    """The two addresses move from the group to the port and the group is removed."""
+    g = dual(files).get(i)
+    need(g, "this port does not have a group only for its two addresses")
+    x = next(x for x in ports(files) if x["id"] == i)
+    sv = next(p for p in pools(files) if p["name"] == g)["servers"]
+    out = port_save(files, i, {**x, "group": "", "servers": [{k: s.get(k) for k in ("addr", "weight", "max_fails", "fail_timeout", "max_conns", "down", "backup")} for s in sv]}, geo_module)
+    return {**out, **pool_delete({k: v for k, v in {**files, **out}.items() if v is not None}, g)}
+
+
 def port_join(files: dict, a: str, b: str, geo_module: bool) -> tuple[dict, str]:
     """One port from two that have the same number and protocol, one for IPv4 and one for IPv6."""
     have = {x["id"]: x for x in ports(files)}
@@ -846,6 +871,12 @@ def port_join(files: dict, a: str, b: str, geo_module: bool) -> tuple[dict, str]
         l = [{k: s.get(k) for k in ("addr", "weight", "max_fails", "fail_timeout", "max_conns", "down", "backup")} for s in [*mine(x), *(s for s in mine(y) if s["addr"] not in {q["addr"] for q in mine(x)})]]
         need(all(vip.family(s["addr"], {}) == v for v, p in (("4", x), ("6", y)) for s in mine(p)), "every port must lead to servers of its own version of IP")
         g = groups.get(x.get("group")) or groups.get(y.get("group"))
+        if pair(l) and not (g and g["monitor"]):
+            o.update(group="", servers=l)
+            l = []
+    else:
+        l = []
+    if l:
         free = next(n for n in [name[:36], *(f"{name[:36]}-{k}" for k in range(2, 99))] if n not in groups)
         out.update(pool_save(files, None, {"name": free, "servers": l, "method": g["method"] if g and g["method"] in METHODS else "", "monitor": g and g["monitor"]}))
         o.update(group=free, servers=[])

@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.26.0.tar.gz
-tar xzf sslproxyadmin-1.26.0.tar.gz
-bash sslproxyadmin-1.26.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.26.1.tar.gz
+tar xzf sslproxyadmin-1.26.1.tar.gz
+bash sslproxyadmin-1.26.1/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -112,7 +112,7 @@ Modules of nginx are built on the server, which takes several minutes and ends w
 
 ## Groups of servers and active checks
 
-A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a group from **Load balancing**. One group can serve both. A port with more servers gets a group by itself when it is saved.
+A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a group from **Load balancing**. One group can serve both. A port with more servers gets a group by itself when it is saved. A dual service, one server over IPv4 and one over IPv6, needs no group: the port keeps both addresses and each version of IP uses its own.
 
 nginx alone notices a broken server only when a request of a visitor fails. With **Watch the servers** the application checks every server itself: a page with a method, headers, body, expected codes and text, or a TCP, UDP or ping check. After a chosen number of failures the server is taken out of use, after successes it returns. When all servers fail, all of them stay in use. Every such change loads the configuration of nginx, which closes running UDP connections of published ports.
 
