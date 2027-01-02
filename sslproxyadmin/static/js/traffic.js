@@ -1,5 +1,5 @@
 // Traffic of services right now: one question to the server for everything on the page, numbers, small graphs and a window with the history.
-import { html, useState, useEffect, useRef, Ico, Seg, Layer, Load, useApi } from "./ui.js";
+import { html, useState, useEffect, useRef, Ico, Seg, Layer, Load, useApi, Lay } from "./ui.js";
 import { t, tn, nf, size, dt, ago } from "./i18n.js";
 import { S, api, qs } from "./state.js";
 
@@ -30,6 +30,13 @@ function Spark({ l, now, from }) {
   return html`<svg class="spark" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true"><path class="sd" d=${area("down", max, M - 2)}/><path class="su" d=${area("up", low, M - H + 2)}/><line x1="0" x2=${W} y1=${M} y2=${M}/></svg>`;
 }
 const Arrow = ({ up, n }) => html`<span class=${"ra " + (up ? "up" : "dn")}><${Ico} n=${up ? "arrow-up" : "arrow-down"}/><b class="num">${speed(n)}</b></span>`;
+/** What is shown over the picture in the overview when the mouse is at a service. */
+export function Facts({ x, T }) {
+  const r = T.rate(x.k), n = T.open(x.k), most = T.most(x.k), log = T.log(x.k);
+  return html`<div class="nh"><${Lay} n=${x.lay}/><b>${x.name}</b>${x.more && html`<span class="dim">${x.more}</span>`}</div>${x.bad ? html`<p class="bad">${t("does not answer")}</p>` : x.out ? html`<p class="dim">${t("switched off")}</p>` : x.hp && x.hp.ok < x.hp.all && html`<p class="warn">${t("{n} of {m} work", { n: x.hp.ok, m: x.hp.all })}</p>`}
+    <${Spark} l=${T.line(x.k)} now=${T.now} from=${T.now - WINDOW}/><div class="nx faint"><span>${t("3 minutes ago")}</span><span>${t("now")}</span></div>
+    <dl><dt><i class="key dn"></i>${t("Download")}</dt><dd>${speed(r.down)}</dd><dt><i class="key up"></i>${t("Upload")}</dt><dd>${speed(r.up)}</dd>${!log && T.ok && html`<dt>${t("Connections now")}</dt><dd>${nf(n)}</dd><dt>${t("The most at once")}</dt><dd>${nf(Math.max(most?.[0] || 0, n))}${most && html` <small class="faint">${ago(most[1])}</small>`}</dd>`}${x.day !== undefined && html`<dt>${t("Requests a day")}</dt><dd>${nf(x.day)}</dd>`}</dl>${x.day !== undefined || x.lay === 4 ? html`<p class="small faint">${t("A click shows the history.")}</p>` : ""}`;
+}
 /** Traffic of one service: download, upload, connections and the last three minutes. A click opens the history. */
 export function Live({ k, name, off }) {
   const T = useTraffic(!off), [open, so] = useState(false); if (off) return null;

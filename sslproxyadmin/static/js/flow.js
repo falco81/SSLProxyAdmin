@@ -47,7 +47,7 @@ const DRAW = {
     lamps(c, s, T);
   },
   particles(c, s, T) {
-    for (const r of s.R) { if (r.st === "off") continue; if (!runs(r)) { trace(c, r, .5, r.lone ? 0 : U1(r)); stroke(c, rgba(r.st === "bad" ? C.bad : C.ink3, .8), 2, [2, 8]); } else if (!r.drop) { ribbon(c, r); c.fillStyle = rgba(r.st === "bad" ? C.bad : C.pass, .09); c.fill(); } }
+    for (const r of s.R) { if (r.st === "off") continue; if (!runs(r)) { trace(c, r, .5, r.lone ? 0 : U1(r)); stroke(c, rgba(r.st === "bad" ? C.bad : C.ink3, .8), 2, [2, 8]); } else if (!r.drop) { const u = r.st === "bad" ? U1(r) : 1; ribbon(c, r, 0, u); c.fillStyle = rgba(C.pass, .09); c.fill(); if (u < 1) { ribbon(c, r, u); c.fillStyle = rgba(C.bad, .12); c.fill(); } } }
     s.R.forEach((r, j) => { if (!runs(r)) return; const N = Math.round(lim(r.n / 4, 4, 240)), u1 = U1(r), br = stop(r), A = len(r);
       for (let i = 0; i < N; i++) { const q = j * 997 + i; let u = (rnd(q + .3) + T * (95 + rnd(q) * 70) / Math.max(A, 260)) % 1, dx = 0, dy = 0, col = u > u1 && r.drop ? r.col : C.dot, al = lim(u * 12) * lim((1 - u) * (r.drop ? 4 : 14)); const k = rnd(q + .7), z = 1.3 + rnd(q + 2) * 1.5;
         if (r.st === "bad" && u > br) { const v = (u - br) / (1 - br); u = br; dx = -v * 46 * (.4 + rnd(q + .9)); dy = ((rnd(q + 1.3) - .5) * 60 * v + v * v * 26) * lim(s.H / 90, .2, 1); col = C.bad; al = 1 - v; }

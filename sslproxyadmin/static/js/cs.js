@@ -3370,5 +3370,11 @@ export const CS = {
   "Now": "Teď",
   "No signature of a known attack matched in this time. Scanners are usually stopped earlier by traps and by rules for robots.": "V tomto období nezabrala žádná signatura známého útoku. Skenery obvykle zastaví už pasti a pravidla pro roboty.",
   "Log of robots": "Log robotů",
+  "refused a day": "odmítnuto za den",
+  "{n} requests a day": "{n} požadavků za den",
+  "3 minutes ago": "před 3 minutami",
+  "Requests a day": "Požadavků za den",
+  "A click shows the history.": "Kliknutí ukáže historii.",
+  "now": "nyní",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"] };

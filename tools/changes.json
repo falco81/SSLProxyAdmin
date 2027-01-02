@@ -1,4 +1,18 @@
 {
+  "1.27.1": {
+    "en": [
+      "Overview, Now: the original picture is back, with the layers of protection and the requests they refused. Something always runs in the stream and its ways divide by the traffic of websites and ports.",
+      "Overview: the mouse over a website or a port shows its graph, download, upload and connections. A click opens the history.",
+      "The pictures of websites, ports, groups and virtual addresses are always full and alive, only the shares follow the traffic.",
+      "Websites and ports that are switched off are shown in Now as well."
+    ],
+    "cs": [
+      "Přehled, Nyní: je zpět původní obrázek i s vrstvami ochrany a požadavky, které odmítly. V toku pořád něco běží a jeho cesty se dělí podle provozu webů a portů.",
+      "Přehled: najetí myší na web nebo port ukáže jeho graf, stahování, odesílání a spojení. Kliknutí otevře historii.",
+      "Obrázky webů, portů, skupin a virtuálních adres jsou pořád plné a živé, podle provozu se mění jen podíly.",
+      "V pohledu Nyní jsou vidět i vypnuté weby a porty."
+    ]
+  },
   "1.27.0": {
     "en": [
       "Overview: a new view Now shows the traffic of every website and port at this moment, and the width of its stream follows it.",
