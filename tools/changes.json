@@ -1,4 +1,12 @@
 {
+  "1.22.1": {
+    "en": [
+      "Blocked addresses: an address on this proxy is unblocked by the same bin icon as on the MikroTik router, and both lists look the same."
+    ],
+    "cs": [
+      "Blokované adresy: adresa na této proxy se odblokuje stejnou ikonou koše jako na routeru MikroTik a oba seznamy vypadají stejně."
+    ]
+  },
   "1.22.0": {
     "en": [
       "Flags are back at addresses in Blocked addresses, Always allowed, sign-ins and other lists where they were missing since 1.20.0. An unknown country has a globe instead of a question mark, and an address without a name in DNS says so.",
