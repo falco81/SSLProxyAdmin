@@ -1,4 +1,20 @@
 {
+  "1.37.0": {
+    "en": [
+      "Websites: ready-made filters. Choose from a list what the website refuses, such as hidden files, administration of databases or inner folders of Zabbix and WordPress, and the paths are filled in. Also in both forms for a new website.",
+      "Websites: before saving you can try whether an address would pass or which filter refuses it.",
+      "Blocked addresses: click the reason to see what happened, which rule decided and the records that led to it, with a link to the filtered log. For this proxy and for the router.",
+      "Diffie-Hellman parameters: each website can have its own. Make them in the settings of the website, or choose its websites in Certificates, Encryption. They can have a name, and new ones never replace older ones.",
+      "Windows opened from a list cover the menu on the left too."
+    ],
+    "cs": [
+      "Weby: hotové filtry. Ze seznamu vybereš, co má web odmítat, třeba skryté soubory, správu databází nebo vnitřní složky Zabbixu a WordPressu, a cesty se vyplní samy. Také v obou formulářích pro nový web.",
+      "Weby: ještě před uložením si vyzkoušíš, jestli by adresa prošla, nebo který filtr ji odmítne.",
+      "Blokované adresy: klikni na důvod a uvidíš, co se stalo, které pravidlo rozhodlo a záznamy, které k tomu vedly, s odkazem do vyfiltrovaného logu. Pro tuto proxy i pro router.",
+      "Parametry Diffie-Hellman: každý web může mít vlastní. Vytvoříš je přímo v nastavení webu, nebo jim weby vybereš v Certifikáty, Šifrování. Mohou mít jméno a nové nikdy nepřepíšou starší.",
+      "Okna otevřená ze seznamu překryjí i menu vlevo."
+    ]
+  },
   "1.36.0": {
     "en": [
       "Websites: redirecting from http to https can be turned off for each website, also when it is being made. It is on everywhere, as before.",

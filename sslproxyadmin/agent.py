@@ -1898,6 +1898,13 @@ def op_network_cancel(_):
 # -------------------------------------------------------- long-running jobs
 
 JOBS = STATE + "/jobs"
+def dh_job(bits: int) -> str:
+    """Own parameters never replace other ones, so every website can have different."""
+    n = f"own-{bits}"
+    return (f"umask 022; mkdir -p {balance.DH}; n={n}; i=2; while [ -e {balance.DH}/$n.pem ]; do n={n}-$i; i=$((i+1)); done; "
+            f"openssl dhparam -out {balance.DH}/$n.new {bits} && mv {balance.DH}/$n.new {balance.DH}/$n.pem")
+
+
 JOB = {
     "dnf-all": "dnf -y upgrade",
     "dnf-security": "dnf -y upgrade --security",
@@ -1905,9 +1912,9 @@ JOB = {
     "stack-auto": f"bash {STACK}/stack.sh auto",
     "crs": f"bash {STACK}/stack.sh crs",
     "geoip": f"bash {STACK}/stack.sh geo",
-    "dh-2048": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-2048.new 2048 && mv {balance.DH}/own-2048.new {balance.DH}/own-2048.pem",
-    "dh-3072": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-3072.new 3072 && mv {balance.DH}/own-3072.new {balance.DH}/own-3072.pem",
-    "dh-4096": f"umask 022; mkdir -p {balance.DH}; openssl dhparam -out {balance.DH}/own-4096.new 4096 && mv {balance.DH}/own-4096.new {balance.DH}/own-4096.pem",
+    "dh-2048": dh_job(2048),
+    "dh-3072": dh_job(3072),
+    "dh-4096": dh_job(4096),
 }
 
 
@@ -3574,7 +3581,7 @@ def _feeds_update(only: str) -> dict:
 
 
 def op_dh(a):
-    """name ffdheN: a group of RFC 7919, immediately. delete: a file that nothing uses."""
+    """name ffdheN: a group of RFC 7919, immediately. delete: a file that nothing uses. title: {name, text}, what people call it."""
     f = nginx_files()
     used = balance.dh_used(f)
     os.makedirs(balance.DH, mode=0o755, exist_ok=True)
@@ -3587,12 +3594,16 @@ def op_dh(a):
         need(a["name"] in ("ffdhe2048", "ffdhe3072", "ffdhe4096"), "wrong name of parameters")
         _, t = run("openssl", "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:" + a["name"], ok=True)
         write(f"{balance.DH}/{a['name']}.pem", t, 0o644)
+    if a.get("title"):
+        n = str(a["title"].get("name"))
+        need(re.fullmatch(r"[a-z0-9-]{1,40}", n) and os.path.isfile(f"{balance.DH}/{n}.pem"), "these parameters do not exist")
+        write(f"{balance.DH}/{n}.pem", certfile.titled(read(f"{balance.DH}/{n}.pem"), str(a["title"].get("text") or "")), 0o644)
     out = []
     for p in sorted(glob.glob(balance.DH + "/*.pem")):
         n = os.path.basename(p)[:-4]
         code, t = run("openssl", "dhparam", "-in", p, "-noout", "-text")
         m = re.search(r"(\d+) bit|ffdhe(\d+)", t)
-        out.append({"name": n, "bits": int(m.group(1) or m.group(2)) if m else 0, "at": int(os.path.getmtime(p)), "used": used.get(n, []), "ok": not code})
+        out.append({"name": n, "title": certfile.title(read(p)), "bits": int(m.group(1) or m.group(2)) if m else 0, "at": int(os.path.getmtime(p)), "used": used.get(n, []), "ok": not code})
     return {"list": out}
 
 

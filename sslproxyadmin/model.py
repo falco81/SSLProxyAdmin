@@ -667,7 +667,8 @@ def _apply_loc(server: Node, n: Node | None, d: dict, order: list):
     need(path and not re.search(r"[\s;{}\"'\x00-\x1f]", path) if mod in ("", "=", "^~") else path and "\n" not in path and len(path) < 500, f"wrong path {path}")
     need(path.startswith("/") or mod in ("~", "~*"), "a path starts with /")
     if n is None:
-        n = server.add("location", *([mod] if mod else []), path, block=[], after=["location"])
+        # a ready-made filter goes first: of patterns nginx takes the first one that fits
+        n = server.add("location", *([mod] if mod else []), path, block=[], **({"before": ["location"]} if d.get("first") and server.all("location") else {"after": ["location"]}))
     else:
         n.set(*([mod] if mod else []), path)
     kind, hid = d.get("kind"), _hides(n)

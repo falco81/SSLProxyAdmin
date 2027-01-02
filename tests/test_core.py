@@ -94,6 +94,32 @@ def test_http_to_https():
     assert b[path] == f[path] and names(b) == names(f)
 
 
+def test_ready_filters():
+    f = fixture()
+    f = use(f, model.site_save(f, None, {"names": ["app.example.com"], "locations": [{"mod": "~", "path": r"\.php$", "kind": "proxy", "target": "https://192.0.2.5"}, {"path": "/", "kind": "proxy", "target": "https://192.0.2.5"}]})[0])
+    s = next(s for s in model.sites(f) if s["id"] == "app")
+    x = {"mod": "~*", "path": r"^/(?:setup\.php|(?:conf|app)(?:/|$))", "kind": "return", "code": "404", "first": True}
+    g = use(f, model.site_save(f, "app", {**s, "locations": [*s["locations"], x]})[0])
+    l = next(s for s in model.sites(g) if s["id"] == "app")["locations"]
+    assert [y["path"] for y in l] == [x["path"], r"\.php$", "/"] and l[0]["code"] == "404"         # before the pattern that would take it
+    s = next(s for s in model.sites(g) if s["id"] == "app")
+    assert model.site_save(g, "app", s)[0] == {}
+    assert use(g, model.site_save(g, "app", {**s, "locations": s["locations"][1:]})[0])[s["file"]].split() == f[s["file"]].split()
+
+
+def test_dh_of_sites():
+    f = fixture()
+    for n in ("a1", "b1", "c1"):
+        f = use(f, model.site_save(f, None, {"names": [n + ".example.com"], "locations": [{"path": "/", "kind": "proxy", "target": "https://192.0.2.5"}]})[0])
+    of = lambda g: {s["id"]: s["tls"]["dh"][len(balance.DH) + 1:-4] for s in model.sites(g) if s["id"] in ("a1", "b1", "c1")}
+    g = use(f, balance.dh_sites(f, "own-2048", ["a1", "b1"]))
+    g = use(g, balance.dh_sites(g, "own-2048-2", ["c1", "b1"]))
+    assert of(g) == {"a1": "own-2048", "b1": "own-2048-2", "c1": "own-2048-2"}
+    g = use(g, balance.dh_sites(g, "own-2048-2", []))
+    assert of(g) == {"a1": "own-2048", "b1": "", "c1": ""} and balance.dh_sites(g, "own-2048", ["a1"]) == {}
+    assert refuses(balance.dh_sites, g, "../x", ["a1"]) and refuses(balance.dh_sites, g, "x", ["nobody"]) and refuses(balance.dh_sites, g, "", [])
+
+
 def test_times_in_log():
     line = '192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0000] "GET /a?b=1 HTTP/2.0" 200 10 "-" "curl/8 ut=9" TLSv1.3 rt=0.500 up=192.0.2.9:80, 192.0.2.8:80 us=502, 200 sh= id=ab12-cd34-ef56'
     r = collect.parse_access(line)

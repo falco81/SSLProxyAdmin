@@ -1,0 +1,32 @@
+// Why an address is blocked: the rule that decided and the records of the log that led to it.
+import { html, useState, Ico, Layer, Empty, State, Ip, A, useApi } from "../ui.js";
+import { t, te, nf, dt } from "../i18n.js";
+import { api, qs } from "../state.js";
+import { logs, wafs } from "../filter.js";
+import { RequestBox, Cut } from "./logs.js";
+
+/** Reasons of automatic blocks on this proxy are kept as texts. */
+const NOTES = [[/^\d+ attacks$/, "waf"], [/^opened a trap$/, "trap"], [/^pretends to be a search engine$/, "fake"], [/missing pages$/, "missing"], [/over a limit$/, "limit"], [/requests of a robot$/, "bot"], [/sign-ins before websites$/, "login"]];
+/** What to look for in which log. */
+const FIND = { waf: ["waf", "result:blocked"], ips: ["waf", "result:blocked"], trap: ["access", "result:bots"], bot: ["access", "result:bots"], fake: ["access", ""], noname: ["access", "result:other"], missing: ["access", "status:404"], limit: ["access", "result:limited"], country: ["access", "result:geo"], auth: ["access", "status:401"], login: ["sign", "result:fail"], hand: ["access", ""] };
+const SAYS = () => ({ waf: t("The WAF refused its requests as attacks."), ips: t("Its requests looked like attacks on particular products."), trap: t("It opened a path that no page links to and only scanners try."), bot: t("It is a robot that kept coming although it was refused."), fake: t("It called itself a search engine, but DNS says that the address belongs to somebody else."),
+  noname: t("It came to the address of the server, or asked for a name that is not here."), missing: t("It was looking for pages that do not exist."), limit: t("It sent more requests than the limits allow."), country: t("It kept knocking although its country or address is refused."), auth: t("Websites answered it that it is not signed in."), login: t("It was guessing names, passwords or codes on the sign-in page."), hand: t("A person blocked it. Below is what it did in the day before that.") });
+/** A record of a list as this page needs it. ban: automatic blocking on this proxy, modules: settings of the router. */
+export const ofProxy = (x, ban) => { const auto = x.by === "auto", k = auto && NOTES.find(n => n[0].test(x.note || ""))?.[1] || "hand"; return { net: x.net || x.ip, at: x.at || x.t, until: x.until, why: x.note ? auto ? te(x.note) : x.note : t("no note"), by: auto ? "" : x.by, k, n: auto ? parseInt(x.note) || 1 : 0, min: ban?.minutes || 10 }; };
+export const ofRouter = (x, modules, why) => ({ net: x.net, at: x.at, until: x.until, why, by: x.by, k: FIND[x.module] ? x.module : "hand", n: x.module === "hand" ? 0 : x.hits, min: modules?.[x.module]?.minutes || 10, site: x.site, times: x.times });
+
+/** The reason in a list; it opens the details. */
+export function Why({ x, children }) {
+  const [o, so] = useState(false);
+  return html`<button type="button" class="lk whyb" title=${t("What happened")} onClick=${() => so(true)}><span>${children}</span><${Ico} n="chevron-right"/></button>${o && html`<${Details} x=${x} close=${() => so(false)}/>`}`;
+}
+function Details({ x, close }) {
+  const [log, cond] = FIND[x.k], hand = x.k === "hand", from = x.at - (hand ? 86400 : x.min * 60 + 90), to = x.at + 5, a = x.net.replace(/\/(32|128)$/, ""), q = ["address:" + a, cond].filter(Boolean).join(" "), W = { from, to }, [row, sr] = useState(null), [all, sa] = useState(false);
+  const s = useApi(async () => { const p = { q, ...W, limit: 200 }; if (log === "waf") { const r = await api("/waf/events" + qs(p)); return { ...r, rows: r.events }; } return log === "sign" ? api("/signins" + qs(p)) : api("/log" + qs({ kind: "access", ...p })); }, [q, from]);
+  const link = (w, c) => log === "waf" ? wafs(w, c) : logs(w, c, log === "sign" ? { kind: "sign" } : {}), flt = c => logs({ from: x.at - 86400, to: x.at + 86400 }, c), time = v => dt(v, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const line = r => log === "waf" ? [r.method, r.site, r.uri, r.rules.filter(y => y.msg && !/Anomaly Score/.test(y.msg)).slice(0, 2).map(y => y.msg).join(", "), r.code || 403] : log === "sign" ? ["", r.site, r.user || t("without a name"), "", ""] : [r.method, r.site || r.host, r.uri, "", r.status];
+  return html`<${Layer} title=${t("Why it is blocked")} width=${1040} cls="whyl" close=${close} foot=${html`<span class="grow"></span><${A} icon="search" href=${logs({ from: x.at - 86400, to: x.at + 86400 }, "address:" + a)}>${t("Everything from this address")}</${A}><${A} kind="primary" icon="scroll-text" href=${link(W, q)}>${t("Open in the log")}</${A}>`}><div class="stack">
+    <section class="whyh"><span class="wi"><${Ico} n=${hand ? "user" : "ban"}/></span><div class="grow"><${Ip} a=${a}/><p><b>${x.why}</b></p><p class="dim">${SAYS()[x.k]}</p></div></section>
+    <dl class="kv"><dt>${t("Blocked")}</dt><dd>${time(x.at)}${x.by && `, ${x.by}`}${x.times > 1 && `, ${t("{n}. time", { n: x.times })}`}</dd>${x.until != null && html`<dt>${t("Until")}</dt><dd>${x.until ? time(x.until) : t("forever")}</dd>`}${!hand && html`<dt>${t("Rule")}</dt><dd>${x.n > 1 ? t("{n}× within {m} minutes", { n: nf(x.n), m: nf(x.min) }) : t("at once, the first time is enough")}</dd>`}${x.site && html`<dt>${t("Last on the website")}</dt><dd class="any">${x.site}</dd>`}</dl>
+    <h3>${hand ? t("What it did before that") : t("What led to it")}</h3><${Cut} s=${s}/><${State} s=${s}>${d => d.rows.length ? html`<div class="evs">${d.rows.slice(0, all ? 200 : 40).map((r, i) => { const [m, site, u, msg, c] = line(r), I = html`<span class="num dim">${time(r.t)}</span><span class=${"tag " + (log === "access" && c < 400 ? "" : "bad")}>${c || t("refused")}</span><span class="wev"><span class="mono any"><b>${m}</b> <span class="faint">${site}</span> ${u.slice(0, 600)}</span>${msg && html`<small>${msg}</small>`}</span>`; return log === "access" ? html`<button type="button" key=${i} onClick=${() => sr(r)}>${I}</button>` : log === "waf" ? html`<a key=${i} href=${"/waf" + qs({ tab: "log", q, ...W, event: r.id })}>${I}</a>` : html`<div key=${i}>${I}</div>`; })}</div>${!all && d.rows.length > 40 && html`<button type="button" class="lk" onClick=${() => sa(true)}>${t("Show all {n}", { n: nf(d.rows.length) })}</button>`}` : html`<${Empty}>${hand ? t("The address sent nothing in that day.") : t("These records are no longer in the log, or came a little earlier. Look at everything from this address.")}</${Empty}>`}</${State}></div></${Layer}>${row && html`<${RequestBox} r=${row} flt=${flt} close=${() => sr(null)}/>`}`;
+}

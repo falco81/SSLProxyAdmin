@@ -902,12 +902,15 @@ def dh_get(r, d):
 
 @route("POST", "/dh", "admin")
 def dh_post(r, d):
-    """name: makes a standard group. delete: removes. use: for all sites (empty switches them off)."""
+    """name: makes a standard group. delete: removes. use: for all sites (empty switches them off). sites: exactly these sites have `of`. title: a name for people."""
+    if "sites" in d:
+        f = files()
+        return change(r, f, balance.dh_sites(f["files"], str(d.get("of") or ""), d["sites"]), "Diffie-Hellman parameters", d)
     if "use" in d:
         f = files()
         return change(r, f, balance.dh_set(f["files"], d["use"]), "Diffie-Hellman parameters", d)
-    r.audit("dh", d.get("name") or d.get("delete"))
-    return agent.call("dh", **{k: d[k] for k in ("name", "delete") if k in d})
+    r.audit("dh", d.get("name") or d.get("delete") or (d.get("title") or {}).get("name"))
+    return agent.call("dh", **{k: d[k] for k in ("name", "delete", "title") if k in d})
 
 
 # ----------------------------------------------------- everything about nginx

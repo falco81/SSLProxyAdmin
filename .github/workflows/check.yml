@@ -30,6 +30,7 @@ jobs:
       - run: python tests/test_traffic.py
       - run: python tests/test_routes.py
       - run: node tests/net.mjs
+      - run: node tests/filters.mjs
       - run: python tools/check_i18n.py
       - name: Signed release matches the source and no private key is in the repository
         run: python tools/release.py check

@@ -29,7 +29,7 @@
 - **Blocked and allowed addresses**: an allowed address passes from any country, has no limits and is never blocked.
 - **Checks security of sites** and explains and fixes what is missing: headers, cookies, hidden files, methods, TLS.
 - **Lets in only chosen countries**, for all sites or differently for each one, on a map.
-- **Everything about nginx.** A form for the whole server, the structure of any file with a catalogue of all 589 directives, and plain text. Diffie-Hellman parameters too.
+- **Everything about nginx.** A form for the whole server, the structure of any file with a catalogue of all 589 directives, and plain text. Diffie-Hellman parameters too, also different ones for each website.
 - **The whole server.** Firewall, certificates, services, updates, SSH, network, SELinux, kernel settings, logs. It watches the load and says when the machine needs more resources.
 - **Backups.** Scheduled locked backups of everything to SFTP, SCP, SMB, FTPS, FTP or a folder, with retention, tests and restore on an empty server.
 - **Nothing breaks.** Each change is tried by nginx on a copy and shown as a difference before it is used. Every change can be taken back, including edits made by hand. Changes of the firewall and the network go back by themselves when they are not confirmed.
@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.36.0.tar.gz
-tar xzf sslproxyadmin-1.36.0.tar.gz
-bash sslproxyadmin-1.36.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.37.0.tar.gz
+tar xzf sslproxyadmin-1.37.0.tar.gz
+bash sslproxyadmin-1.37.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -111,6 +111,16 @@ Settings, accounts, statistics and the configuration of nginx stay.
 | looking for updates of the system, nginx and the WAF | every 12 hours | 6 or 12 hours, day, week, off |
 
 Modules of nginx are built on the server, which takes several minutes and ends with a restart of nginx. It happens only when something newer exists, and the previous state comes back when nginx does not start. A `crs-setup.conf` edited by hand stays. Timers of systemd are changed by a drop-in `sslproxyadmin.conf`, a schedule made by hand stays until you save another one here.
+
+## Ready-made filters
+
+In the settings of a website, **Where requests go, Ready-made filters** opens a list of what usually has no business on the internet: hidden files and backups, state pages of servers, phpMyAdmin, consoles of Java, and inner folders
+of Zabbix, WordPress, Nextcloud, Roundcube, Joomla, Drupal, Exchange and Keycloak. Turn a filter on and its path is filled in. Filters for the application that the name of the website suggests come first. At the bottom you can try an address
+and see whether it would pass. Filters are ordinary `location` blocks in the file of the website, before its other paths, and nothing is changed on the server behind. The recommended ones are already chosen for a new website.
+
+## Why an address is blocked
+
+Click the reason in **Blocked addresses**, on this proxy, on the router or in the log. You see the rule that decided and the records that led to it, and you can open the same records in the log with the filter filled in.
 
 ## Groups of servers and active checks
 
@@ -258,6 +268,8 @@ All sites use one common certificate until you choose another one for a site. **
 **Revoked certificates** are not checked until you turn it on at the authority. The proxy then downloads its lists (CRL) on a schedule, verifies who signed them, and nginx refuses everybody who is in them, on websites and on ports; a connection remembered from before the revocation is refused too. Every certificate of the authority, the root as well, needs its own list: an `http://` or `https://` address, an `ldap:///` address read through a connected directory, or a file that you upload. Missing addresses are looked for when the form opens: in certificates that people used on websites with the sign-in, beside the lists of the other certificates of the authority, and among lists published in the connected Active Directory. An address can also be read from a smart card (the form offers a website that asks for the card) or from a file of a certificate. Whatever is found is used only when the authority signed it. The check is turned on only when all of them are valid. Choose what happens when a list is outdated and no new one comes: everybody is refused (default), or the check stops until there is one. A warning appears before that. Delta lists are not supported by nginx, so a revocation applies from the next full list.
 
 Certificates that are links to files of another program, for example an ACME client, are only shown here.
+
+Diffie-Hellman parameters can be different for each website. Make them right in its settings under **Certificate and encryption**, or in **Certificates, Encryption**, where **Websites** chooses who uses them.
 
 ## Export and import
 

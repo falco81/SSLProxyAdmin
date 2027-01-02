@@ -2,11 +2,12 @@
 //   SPA_URL=https://proxy.example.com SPA_PASSWORD=... node tests/pages.js        (needs Playwright; SPA_LOCALE=cs-CZ for the Czech texts)
 // SPA_IP=127.0.0.1 sends the name to another address, SPA_PART=1/3 opens only a third of the pages, SPA_VERBOSE=1 lists them, SPA_WIDTH=1000 makes the window narrower.
 const { chromium } = require("playwright");
+let at = "sign-in";
 (async () => {
   const { SPA_URL: B, SPA_PASSWORD: pw, SPA_USER: user = "admin", SPA_IP: ip, SPA_LOCALE: locale = "en-US", SPA_PART: part = "1/1", SPA_WIDTH: width = 1300 } = process.env, host = new URL(B).hostname, [n, of] = part.split("/").map(Number);
   const b = await chromium.launch({ args: ip ? [`--host-resolver-rules=MAP ${host} ${ip}`] : [], proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: host } : undefined });
   const p = await (await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: +width, height: 850 }, locale })).newPage(); p.setDefaultTimeout(8000);
-  let at = "sign-in", views = 0, bad = 0; const fail = m => { bad++; console.log(`FAILED  ${at}: ${m}`); };
+  let views = 0, bad = 0; const fail = m => { bad++; console.log(`FAILED  ${at}: ${m}`); };
   p.on("pageerror", e => fail(e.message)); p.on("console", m => m.type() === "error" && !/status of (401|4\d\d)/.test(m.text()) && fail(m.text())); p.on("response", r => r.status() >= 400 && r.status() !== 401 && fail(`${r.status()} ${r.url()}`));
   await p.goto(B); await p.fill("input[type=password]", pw); await p.fill("input[autocomplete=username]", user); await p.keyboard.press("Enter"); await p.waitForSelector("aside nav a", { state: "attached" }); await p.waitForTimeout(600);
   // Every search field suggests: fields after Ctrl+Space, values after a name of a field.
@@ -65,6 +66,14 @@ const { chromium } = require("playwright");
       at = u + " > certificates"; const c = p.locator(".choice button, .choice label").filter({ hasText: /Only allowed certificates|Jen povolené certifikáty/ }); if (await c.count()) { await c.first().click(); await p.waitForTimeout(300); await p.locator(".sgb input").first().click(); await p.waitForTimeout(500); await wide(); await p.keyboard.press("Escape"); }
       await p.locator("button").filter({ hasText: /^(Open the list|Otevřít seznam)$/ }).click(); await p.waitForTimeout(600); await look(); if (!await p.locator(".crt-full .pager").count()) fail("the list of certificates did not open"); await p.locator("[data-layer] .oh button").first().click();
     }
+    if (u === "/blocked") for (const v of ["", "?tab=mikrotik"]) {        // why an address is blocked
+      at = u + v + " why"; await p.goto(B + u + v); await p.waitForTimeout(500); const b = p.locator(".whyb"); if (await b.count()) { await b.first().click(); await p.waitForTimeout(900); views++; await wide(); await overlaps(); if (!await p.locator("[data-layer].whyl .evs, [data-layer].whyl .empty").count()) fail("no records and no explanation"); await p.locator("[data-layer] .oh button").first().click(); }
+    }
+    if (/^\/sites\/[^/]+$/.test(u) && await p.getByRole("button", { name: /^(Ready-made filters|Hotové filtry)$/ }).count()) {       // the gallery of filters, nothing is saved
+      at = u + " > filters"; await p.getByRole("button", { name: /^(Ready-made filters|Hotové filtry)$/ }).click(); await p.waitForTimeout(300); await look(); const n0 = await p.locator(".flt input").count(), c = p.locator(".flt").filter({ hasText: "/Dockerfile" }).locator("input"), on = await c.isChecked(), rows = await p.locator(".fltr").count();
+      if (n0 < 20) fail("filters are missing"); await c.click({ force: true }); await p.locator(".flt-try input").fill("/Dockerfile"); await p.waitForTimeout(100); if (!on && !await p.locator(".flt-try p.bad").count()) fail("the tried address was not refused");
+      await p.locator("[data-layer] .of button").last().click(); await p.waitForTimeout(150); if (await p.locator(".fltr").count() !== rows + (on ? -1 : 1)) fail("the filter is not in the list of paths"); await look();
+    }
     if (u === "/waf") {                                          // the example from the guide for developers is imported, nothing is saved
       at = u + " > API"; await p.goto(B + "/waf?tab=api"); await p.waitForTimeout(600); await look(); const guide = await p.evaluate(() => fetch("/static/data/api-guide.md").then(r => r.text()));
       const [c] = await Promise.all([p.waitForEvent("filechooser"), p.locator("main button:has-text('OpenAPI'), main .btn.primary").first().click()]); await c.setFiles({ name: "openapi.json", mimeType: "application/json", buffer: Buffer.from(guide.match(/```json\n([\s\S]*?)```/)[1]) }); await p.waitForTimeout(700); await look(); if (await p.locator("[data-layer] .eps li").count() !== 5) fail("paths of the example were not read"); await p.locator("[data-layer] .oh button").first().click();
@@ -86,4 +95,4 @@ const { chromium } = require("playwright");
     }
   }
   console.log(`${views} views, ${bad} problems`); await b.close(); process.exit(bad ? 1 : 0);
-})().catch(e => { console.log(e.message); process.exit(1); });
+})().catch(e => { console.log(at, e.message); process.exit(1); });

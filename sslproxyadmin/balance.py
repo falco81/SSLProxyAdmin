@@ -952,6 +952,21 @@ def dh_set(files: dict, name: str, site: str | None = None) -> dict:
     return {p: t for p, t in out.items() if files.get(p) != t}
 
 
+def dh_sites(files: dict, name: str, sites) -> dict:
+    """Exactly these sites have parameters `name` of their own; those that had them before go back to the common ones."""
+    need(name and isinstance(sites, list), "wrong name of parameters")
+    f, out = dict(files), {}
+    all_ = {s["id"]: s for s in model.sites(files) if not s["admin"]}
+    need(set(sites) <= set(all_), "the site does not exist any more")
+    for i, s in all_.items():
+        has = s["tls"]["dh"] == f"{DH}/{name}.pem"
+        if (i in sites) != has:
+            ch = dh_set(f, name if i in sites else "", i)
+            f.update(ch)
+            out.update(ch)
+    return out
+
+
 def dh_used(files: dict) -> dict:
     o: dict = {}
     for p, t in files.items():
