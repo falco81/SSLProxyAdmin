@@ -3,7 +3,7 @@ import { FIELDS, Find, When, fromLog, useText, older, when, get, put, logs } fro
 import { quote } from "../query.js";
 import { Figure, Columns, Rail } from "./logs.js";
 import { html, useState, useEffect, useRef, useMemo, Ico, Btn, A, Note, Head, Tabs, Field, In, Num, Sel, Seg, Switch, Choice, Panel, Empty, useBusy, toast, confirm, Ip, Names, List, Mark, Pager, usePages, State, useApi, Layer, fail } from "../ui.js";
-import { Chain, pickCa } from "./certs.js";
+import { Chain, pickCa, SiteCa } from "./certs.js";
 import { useVips, vipName } from "./vips.js";
 import { t, nf, dt, ago, dur } from "../i18n.js";
 import { api, can, go, qs } from "../state.js";
@@ -43,7 +43,7 @@ const keepIn = (l, v, f) => l.some(x => +x[0] === +v) ? l : [...l, [v, f(v)]].so
 export const STEPS = () => [["dir", t("Password"), t("Name and password from the directory.")], ["otp_dir", t("Code, then password"), t("The password page appears only after a right code.")], ["otp", t("Only a code"), t("Name and a one-time code, without a password.")]];
 const BOX = ({ bare, acts, children }) => bare ? children : html`<${Panel} title=${t("Sign-in of visitors")} acts=${acts}>${children}</${Panel}>`;
 /** Sign-in in the settings of a website. */
-export function SignIn({ f, up, bare }) {
+export function SignIn({ f, up, bare, certs }) {
   const w = useWays(), v = { ...SIGN, ...f.signin }, set = o => up({ signin: { ...v, ...o } }), W = w.data, [more, sm] = useState(false), [fr, sfr] = useState(null), [nt, snt] = useState(null), otp = v.steps !== "dir", dir = v.steps !== "otp" || !!v.dir;
   const pick = o => { const n = { ...v, ...o }; if (n.steps !== "dir" && !n.otp) n.otp = W?.otps[0]?.id || ""; if (n.steps !== "otp" && !n.dir) n.dir = W?.dirs[0]?.id || ""; if (n.steps === "dir") { n.otp = ""; if (n.cert === "all") n.cert = "password"; } if (!n.dir) Object.assign(n, { groups: [], cert: "" }); return n; };
   const cert = c => up({ signin: pick({ cert: c }), ...(c ? { mtls: true, links: false, cert: { ...f.cert, ...(!f.mtls && c !== "same" ? { scope: "ask" } : {}) } } : {}) }), none = f.cert?.scope === "ask", ready = W && (W.dirs.length || W.otps.length);
@@ -58,8 +58,9 @@ export function SignIn({ f, up, bare }) {
     ${v.steps === "otp_dir" && html`<${Field} label=${t("Name for the password")}><${Choice} v=${v.switch} set=${x => set({ switch: x })} opts=${[[false, t("Only the one from the code"), t("The person sees who they are and enters just the password.")], [true, t("Can be another account"), t("For example an administrator with own code and a separate account. Anybody with a right code can then try the password of any account.")]]}/></${Field}>`}
     ${dir && v.dir && html`<${Groups} key=${v.dir} id=${v.dir} v=${v.groups} set=${groups => set({ groups })} hint=${W.dirs.find(x => x.id === v.dir)?.groups.length ? t("In addition to groups of the connector: {l}.", { l: W.dirs.find(x => x.id === v.dir).groups.join(", ") }) : ""}/>
     <div class="stack-s"><h3>${t("Certificate of the person")}</h3><${Choice} v=${v.cert} set=${cert} opts=${C}/>
+    ${v.cert && certs && html`<${SiteCa} v=${{ ca: "", ...f.tls }} set=${o => up({ tls: { ...f.tls, ...o } })} c=${certs}/>`}
     ${v.cert && html`<div class="grid2"><${Field} label=${t("The person is found by")} hint=${t("What the certificate carries.")}><${Sel} v=${v.map} set=${x => set({ map: x })} opts=${[["upn", t("Sign-in name (UPN), usual in Active Directory")], ["mail", t("E-mail address")], ["name", t("Name of the certificate (CN)")]]}/></${Field}>${v.cert !== "same" && html`<${Field} label=${t("Who has no certificate")}><${Seg} label=${t("Who has no certificate")} v=${none} set=${x => up({ cert: { ...f.cert, scope: x ? "ask" : "all" } })} opts=${[[true, t("Signs in by name")], [false, t("Does not get in")]]}/></${Field}>`}</div>
-    <${Switch} v=${v.strong} set=${x => set({ strong: x })} label=${t("Only certificates tied to the account")} hint=${t("They carry the identifier of the account (SID), domain controllers add it since 2022. A certificate with another SID is always refused.")}/><p class="small dim">${t("The authority and other rules of certificates are in the sections Access and Client certificates.")}</p>`}</div>`}
+    <${Switch} v=${v.strong} set=${x => set({ strong: x })} label=${t("Only certificates tied to the account")} hint=${t("They carry the identifier of the account (SID), domain controllers add it since 2022. A certificate with another SID is always refused.")}/>`}</div>`}
     <button type="button" class="lk fold" aria-expanded=${String(more)} onClick=${() => sm(!more)}><${Ico} n=${more ? "chevron-down" : "chevron-right"}/>${t("More settings")}</button>
     ${more && html`<div class="stack"><div class="grid2"><${Field} label=${t("Signs out after no activity for")}><${Sel} v=${v.idle} set=${x => set({ idle: +x })} opts=${keepIn(IDLE(), v.idle, m => dur(m * 60))}/></${Field}><${Field} label=${t("Sign in again at the latest after")}><${Sel} v=${v.max} set=${x => set({ max: +x })} opts=${keepIn(MAX(), v.max, h => dur(h * 3600))}/></${Field}></div>
       <${Switch} v=${v.bind} set=${x => set({ bind: x })} label=${t("Only from the same address")} hint=${t("A change of the address means signing in again. Phones change it often.")}/>

@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.2.tar.gz
-tar xzf sslproxyadmin-1.30.2.tar.gz
-bash sslproxyadmin-1.30.2/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.3.tar.gz
+tar xzf sslproxyadmin-1.30.3.tar.gz
+bash sslproxyadmin-1.30.3/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
