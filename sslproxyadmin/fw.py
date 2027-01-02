@@ -11,12 +11,13 @@ class FwError(Exception):
 
 
 PORTS = re.compile(r"\d{1,5}(:\d{1,5})?(,\d{1,5}(:\d{1,5})?){0,14}")
+KEYS = ("action", "proto", "ports", "source", "dest", "comment")
 EMPTY = "*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n"
 
 
 def rule(line: str) -> dict:
     """{action, proto, ports, source, comment} of a simple rule, or {raw} with a description of a special one."""
-    r = {"raw": line, "simple": False, "action": "", "proto": "", "ports": "", "source": "", "comment": "", "what": ""}
+    r = {"raw": line, "simple": False, "action": "", "proto": "", "ports": "", "source": "", "dest": "", "comment": "", "what": ""}
     try:
         a = shlex.split(line)[2:]
     except ValueError:
@@ -27,6 +28,8 @@ def rule(line: str) -> dict:
         i += 2
         if k == "-s":
             r["source"] = v
+        elif k == "-d":
+            r["dest"] = v
         elif k == "-p":
             r["proto"] = v
         elif k in ("--dport", "--dports"):
@@ -48,7 +51,7 @@ def rule(line: str) -> dict:
         else:
             other += [k, v]
     t = " ".join(other)
-    if not other and r["action"] in ("ACCEPT", "DROP", "REJECT") and (r["ports"] or r["source"] or r["proto"]):
+    if not other and r["action"] in ("ACCEPT", "DROP", "REJECT") and (r["ports"] or r["source"] or r["proto"]) and "!" not in a:
         r["simple"] = True
     elif "ESTABLISHED" in t:
         r["what"] = "established"
@@ -79,6 +82,14 @@ def line(r: dict, v6: bool) -> str:
         if (n.version == 6) != v6:
             raise FwError(f"{n} belongs to the other version of IP")
         out.append(f"-s {n}")
+    if r.get("dest"):
+        try:
+            n = ipaddress.ip_network(str(r["dest"]).strip(), strict=False)
+        except ValueError:
+            raise FwError(f"{r['dest']} is not an address or a network") from None
+        if (n.version == 6) != v6:
+            raise FwError(f"{n} belongs to the other version of IP")
+        out.append(f"-d {n}")
     if ports:
         if not PORTS.fullmatch(ports) or any(not 0 < int(p) < 65536 for p in re.split("[,:]", ports)):
             raise FwError("ports are numbers, for example 443 or 80,443 or 5000:5010")
@@ -111,7 +122,7 @@ def write(text: str, rules: list, v6: bool) -> str:
     for r in rules:
         if r.get("simple"):
             old = r.get("raw")
-            if old in have and {k: rule(old)[k] for k in ("action", "proto", "ports", "source", "comment")} == {k: r.get(k) or "" for k in ("action", "proto", "ports", "source", "comment")}:
+            if old in have and {k: rule(old)[k] for k in KEYS} == {k: r.get(k) or "" for k in KEYS}:
                 new.append(old)
             else:
                 new.append(line(r, v6))
@@ -129,8 +140,8 @@ def write(text: str, rules: list, v6: bool) -> str:
     return "\n".join([*head, *new, *(x for x in l[first:] if not x.startswith("-A INPUT "))]) + "\n"
 
 
-def for_port(text: str, v: int, note: str, proto: str | None, listen: str | None, nets: list[str]) -> list | None:
-    """Rules with the ones a published port needs, found again by their comment. None when nothing has to change; no networks remove them."""
+def for_port(text: str, v: int, note: str, proto: str | None, listen: str | None, nets: list[str], dests=("",)) -> list | None:
+    """Rules with the ones a published port needs, found again by their comment. None when nothing has to change; no networks remove them. dests: addresses of this server, empty for all."""
     rules = read(text)["rules"]
     mine = [r for r in rules if r["simple"] and r["comment"] == note]
     # for everybody an address is tried that nobody has, so that only rules for everybody match
@@ -138,17 +149,18 @@ def for_port(text: str, v: int, note: str, proto: str | None, listen: str | None
     first = {n: str(ipaddress.ip_network(n, strict=False)[1 if "/" in n and not n.endswith(("/32", "/128")) else 0]) if n else "198.51.100.1" if v == 4 else "2001:db8:ffff::1" for n in want}
     want = [n for n in want if not ipaddress.ip_address(first[n]).is_loopback]
     ports = (listen or "").replace("-", ":")
-    if not mine and all(passes(text, first[n], int(p), proto) for n in want for p in ports.split(":")):
+    if not mine and all(passes(text, first[n], int(p), proto, d) for n in want for d in dests for p in re.split("[:,]", ports)):
         return None
-    if [(r["source"] and str(ipaddress.ip_network(r["source"], strict=False)), r["proto"], r["ports"], r["action"]) for r in mine] == [(n and str(ipaddress.ip_network(n, strict=False)), proto, ports, "ACCEPT") for n in want]:
+    net = lambda a: a and str(ipaddress.ip_network(a, strict=False))
+    if [(net(r["source"]), net(r["dest"]), r["proto"], r["ports"], r["action"]) for r in mine] == [(net(n), net(d), proto, ports, "ACCEPT") for d in dests for n in want]:
         return None
     rest = [r for r in rules if r not in mine]
     at = next((i for i, x in enumerate(rest) if x["simple"] and x["action"] != "ACCEPT"), len(rest))
-    return [*rest[:at], *({"simple": True, "action": "ACCEPT", "proto": proto, "ports": ports, "source": n, "comment": note} for n in want), *rest[at:]]
+    return [*rest[:at], *({"simple": True, "action": "ACCEPT", "proto": proto, "ports": ports, "source": n, "dest": d, "comment": note} for d in dests for n in want), *rest[at:]]
 
 
-def passes(text: str, ip: str, port: int, proto="tcp") -> bool:
-    """Would a new TCP connection from this address get through? Only for warnings."""
+def passes(text: str, ip: str, port: int, proto="tcp", dest="") -> bool:
+    """Would a new connection from this address get through? dest: one address of this server, empty for any of them."""
     try:
         a = ipaddress.ip_address(ip)
     except ValueError:
@@ -160,6 +172,8 @@ def passes(text: str, ip: str, port: int, proto="tcp") -> bool:
                 return True
             continue
         if r["source"] and a not in ipaddress.ip_network(r["source"], strict=False):
+            continue
+        if r["dest"] and (not dest or ipaddress.ip_address(dest) not in ipaddress.ip_network(r["dest"], strict=False)):
             continue
         if r["proto"] not in ("", proto):
             continue

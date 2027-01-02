@@ -184,6 +184,9 @@ fi
 
 say "4/6 Services"
 install -m 644 "$SRC"/deploy/sslproxyadmin-*.service /etc/systemd/system/
+if [ -f /etc/systemd/system/sslproxy-addresses.service ]; then # made by uninstall.sh, the application keeps the addresses again
+  systemctl disable sslproxy-addresses 2>/dev/null || true; rm -f /etc/systemd/system/sslproxy-addresses.service
+fi
 if command -v restorecon >/dev/null; then restorecon -RF $APP $STATE /usr/local/sbin/sslproxyadmin /etc/systemd/system/sslproxyadmin-*.service || true; fi
 systemctl daemon-reload
 systemctl enable sslproxyadmin-agent sslproxyadmin-web sslproxyadmin-guard >> "$LOG" 2>&1

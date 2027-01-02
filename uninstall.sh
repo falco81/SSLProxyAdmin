@@ -16,9 +16,23 @@ open(p, "w").write(t)
 P
   if nginx -t 2>/dev/null; then systemctl reload nginx; else cp -p /root/15-admin.conf.removed $C; echo "nginx refused the change, $C stays"; fi
 fi
+V=/var/lib/sslproxyadmin/root/vips.json U=/etc/systemd/system/sslproxy-addresses.service
+if [ -s $V ] && [ "$(cat $V)" != "{}" ]; then # nginx keeps using the virtual addresses, so a small service adds them from now on
+  python3 - $V > $U <<'P'
+import ipaddress, json, re, sys
+print("[Unit]\nDescription=Virtual addresses of nginx\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes")
+for a, d in json.load(open(sys.argv[1])).items():
+    a = ipaddress.ip_address(a)
+    if re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", d):
+        print(f"ExecStart=/usr/sbin/ip addr replace {a}/{a.max_prefixlen} dev {d}" + (" preferred_lft 0" if a.version == 6 else ""))
+print("\n[Install]\nWantedBy=multi-user.target")
+P
+  ADDRESSES=1
+fi
 systemctl disable --now sslproxyadmin-web sslproxyadmin-agent sslproxyadmin-guard 2>/dev/null || true
 rm -f /etc/systemd/system/sslproxyadmin-{agent,web,guard,update}.service /usr/local/sbin/sslproxyadmin
 systemctl daemon-reload
+if [ -n "${ADDRESSES:-}" ]; then systemctl enable --now sslproxy-addresses 2>/dev/null && echo "The virtual addresses stay, sslproxy-addresses.service adds them."; fi
 rm -rf /opt/sslproxyadmin
 if [ -n "$PURGE" ]; then rm -rf /var/lib/sslproxyadmin; userdel sslproxyadmin 2>/dev/null || true; fi
 echo "SSLProxyAdmin was removed."

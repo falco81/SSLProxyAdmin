@@ -35,7 +35,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield
+from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -178,6 +178,26 @@ def prepare(changes: dict, now: dict | None = None) -> None:
     if changes.get(shield.SHIELD):
         arrange(shield.read(changes)["feeds"], shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])
     selinux_ports({**(now or {}), **changes})
+    if changes.get(vip.FILE) or vip.FILE in (now or {}):
+        vipnet.nonlocal_bind()                                   # nginx opens the addresses already when it tries the configuration
+
+
+def moved(now: dict, ch: dict) -> dict:
+    """Ports that go from all addresses to chosen ones or back. nginx cannot open a new socket while the old one is there, so these ports are closed first."""
+    def wide(files):
+        out: dict = {}
+        for p, t in files.items():
+            if p.startswith(balance.STREAM + "/20-") and p.endswith(".conf"):
+                for m in re.finditer(r"(?m)^[ \t]*listen\s+([^;{}#]+);", t or ""):
+                    a = m[1].split()
+                    h, port = vip.split(a[0])
+                    if "udp" not in a:
+                        for n in balance.port_list(port):
+                            out.setdefault((n, ":" in h), {}).setdefault(h in vip.ANY, set()).add(p)
+        return out
+    old, new = wide(now), wide({**now, **ch})
+    gone = {p for k, v in old.items() if k in new and (True in v) != (True in new[k]) for l in v.values() for p in l}
+    return {p: None for p in gone}
 
 
 def listens(files: dict) -> set:
@@ -356,18 +376,27 @@ def op_apply(a):
         if a.get("dry"):
             return {**out, "ok": True}
         before = {p: now.get(p) for p in ch}
-        put_files(ch)
+        first = moved(now, ch) if any(p.startswith(balance.STREAM + "/") for p in ch) else {}
+        before.update({p: now.get(p) for p in first})
         try:
+            if first:
+                put_files(first)
+                nginx_reload()
+                time.sleep(1)                                    # old processes may still hold the sockets for a moment
+                put_files({p: now[p] for p in first if p not in ch})
+            put_files(ch)
             nginx_reload()
         except AgentError as e:
             put_files(before)
             with contextlib.suppress(AgentError):
                 nginx_reload()
             return {**out, "ok": False, "error": str(e), "restored": True}
-        out["id"] = remember(before, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
+        out["id"] = remember({p: before[p] for p in ch}, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
         if COL and model.BLOCK in ch:
             with contextlib.suppress(OSError, ValueError, sqlite3.Error):
                 COL.blocks_changed(model.block_read(now), model.block_read(ch), str(a.get("user", ""))[:80])
+        if VIPS and vip.FILE in ch:
+            VIPS.step(True)
         if ROUTER and {model.BLOCK, model.GEO} & set(ch):        # an allowed address leaves the router at once
             with contextlib.suppress(OSError, ValueError, sqlite3.Error):
                 ROUTER.tidy()
@@ -425,6 +454,45 @@ def watch_monitors():
         time.sleep(1)
 
 
+VIPS: vipnet.Keeper | None = None
+
+
+def op_vips(_):
+    return VIPS.show()
+
+
+def op_vip_try(a):
+    """Adds a new address for a while. It stays only when it is saved, so an address that cuts somebody off disappears by itself."""
+    f = quick_files()
+    x, busy = vip.clean(f, a.get("old") or None, a["vip"]), {}
+    client = str(a.get("client") or "")
+    if client:
+        busy[client] = "you"
+    for p in balance.pools(f):
+        busy.update({s["addr"].rpartition(":")[0].strip("[]"): p["name"] for s in p["servers"]})
+    for p in balance.ports(f):
+        busy.update({s["addr"].rpartition(":")[0].strip("[]"): p["name"] for s in balance.port_servers(p, {}) if s.get("addr")})
+    for s in model.sites(f):
+        busy.update({(urlsplit(l["target"]).hostname or ""): s["names"][0] for l in s["locations"] if l["kind"] == "proxy"})
+    return {"addresses": VIPS.attempt(x, busy)}
+
+
+def leaves(a: dict, f: dict | None = None) -> dict:
+    """The source addresses for a test of servers, the same as nginx would have with these settings."""
+    s = a.get("source")
+    if not isinstance(s, dict):
+        return {}
+    f = f or quick_files()
+    g = str(s.get("group") or "")
+    if g and not s.get("src"):
+        return vip.bind(vip.of_group(f, g, used_ports(f)))
+    return vip.bind(vip.source(vip.read(f), s.get("vips") if isinstance(s.get("vips"), list) else None, str(s.get("src") or "")))
+
+
+def used_ports(f: dict) -> list:
+    return [{**p, "uses": balance.port_groups(p)} for p in balance.ports(f)]
+
+
 def op_monitors(_):
     return MONITORS.show()
 
@@ -445,6 +513,7 @@ def op_monitor_test(a):
     l = list(dict.fromkeys(balance.server_addr(s) for s in a["servers"] if str(s).strip()))[:20]
     need(l, "a group needs at least one server")
     with ThreadPoolExecutor(8) as ex:
+        m["bind"] = leaves(a)
         return {"servers": [{"addr": s, **r} for s, r in zip(l, ex.map(lambda s: monitor.check(s, m), l))]}
 
 
@@ -1343,7 +1412,7 @@ def op_network(_):
             f = ("ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns", "ipv4.dns-search", "ipv6.method", "ipv6.addresses", "ipv6.gateway", "ipv6.dns")
             v = run("nmcli", "-e", "no", "-g", ",".join(f), "con", "show", n)[1].split("\n")
             con[dev] = {"name": n, **dict(zip(f, v))}
-    return {"links": links, "con": con, "routes": run("ip", "route")[1].splitlines() + run("ip", "-6", "route")[1].splitlines(), "dns": re.findall(r"^nameserver\s+(\S+)", read("/etc/resolv.conf"), re.M), "pending": net_state(),
+    return {"links": links, "con": con, "routes": run("ip", "route")[1].splitlines() + run("ip", "-6", "route")[1].splitlines(), "dns": re.findall(r"^nameserver\s+(\S+)", read("/etc/resolv.conf"), re.M), "pending": net_state(), "vips": sorted(vip.addresses(vip.read({vip.FILE: read(vip.FILE)}))),
             "listen": [l.split() for l in run("ss", "-Hltunp")[1].splitlines()]}
 
 
@@ -2355,11 +2424,11 @@ def op_ping(_):
     return {"version": __version__}
 
 
-def probe(url: str) -> dict:
+def probe(url: str, bind: dict | None = None) -> dict:
     u = urlsplit(url)
     port, t = u.port or (443 if u.scheme == "https" else 80), time.time()                     # tcp:// always has a port
     try:
-        s = socket.create_connection((u.hostname, port), 4)
+        s = backtest.connect((u.hostname, port), 4, bind)
         if u.scheme == "https":
             c = ssl.create_default_context()
             c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
@@ -2372,7 +2441,7 @@ def probe(url: str) -> dict:
 
 def op_probe(a):
     u = str(a["url"])
-    return probe("tcp://" + balance.server_addr(u[6:]) if u.startswith("tcp://") else model._target(u))
+    return probe("tcp://" + balance.server_addr(u[6:]) if u.startswith("tcp://") else model._target(u), leaves(a))
 
 
 def op_port_test(a):
@@ -2382,7 +2451,7 @@ def op_port_test(a):
     l = list(dict.fromkeys(balance.server_addr(balance.with_port(s, port if port.isdigit() else "")) for s in (a.get("servers") or [])[:backtest.MOST]))
     need(l, "a group needs at least one server")
     need(not name or model.NAME.fullmatch(name), f"{name} is not a host name")
-    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "out": backend_cert(a.get("out")), "name": name.replace("*", "www", 1), "info": lambda pem: (cert_info(pem) or [{}])[0]})
+    return backtest.ports(l, {"proto": proto, "tls": bool(a.get("tls")) and proto == "tcp", "pp": bool(a.get("pp")), "out": backend_cert(a.get("out")), "name": name.replace("*", "www", 1), "bind": leaves(a), "info": lambda pem: (cert_info(pem) or [{}])[0]})
 
 
 def backend_cert(o) -> dict:
@@ -2408,7 +2477,7 @@ def op_backend_test(a):
     ca = site["ca"] if site and os.path.isfile(site["ca"]) else model.CA_BUNDLE
     m = re.search(r"(?m)^\s*proxy_buffer_size\s+(\d+)([kKmM]?);", f.get(model.SNIP + "/proxy.conf", ""))
     group = next((p for p in balance.pools(f) if p["name"] == urlsplit(u).hostname), None)
-    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "verify": bool(a.get("verify")), "ca": ca, "out": backend_cert(a.get("out")), "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
+    return backtest.run(u, {"host": host, "name": name or site and site["ssl_name"] or host, "bind": leaves(a, f), "verify": bool(a.get("verify")), "ca": ca, "out": backend_cert(a.get("out")), "path": path, "uri": backtest.uri(u, loc, mod, path), "agent": f"SSLProxyAdmin/{__version__}",
                             "buffer": int(m[1]) * {"": 1, "k": 1024, "m": 1 << 20}[m[2].lower()] if m else 4096, "info": lambda pem: (cert_info(pem) or [{}])[0]},
                         [s["addr"] for s in group["servers"] if not s["down"]] if group else None)
 
@@ -2668,6 +2737,20 @@ def watch_logs():
         time.sleep(2)
 
 
+def sources(f: dict, groups: dict) -> dict:
+    """{server: source addresses} for servers that one service with its own address asks."""
+    t, out = vip.read(f), {}
+    if not t["l"]:
+        return {}
+    l = [({re.sub(r"^https?://([^/]+).*", r"\1", x["target"]) for x in s["locations"] if x["kind"] == "proxy"}, vip.source(t, s["vips"], s["source"])) for s in model.sites(f) if s["enabled"] and not s["admin"]]
+    l += [({s["addr"] for s in balance.port_servers(p, {}) if s.get("addr")} | balance.port_groups(p), vip.source(t, p.get("vips"), p.get("src") or "")) for p in balance.ports(f) if p["enabled"]]
+    for to, v in l:
+        for h in to:
+            for a in [s["addr"] for s in groups[h]["servers"]] if h in groups else [h]:
+                out.setdefault(a, []).append(vip.bind(v))
+    return {a: b[0] for a, b in out.items() if b[0] and all(x == b[0] for x in b)}
+
+
 def watch_server():
     while True:
         try:
@@ -2679,8 +2762,9 @@ def watch_server():
                 want |= {u.split("://")[0] + "://" + s["addr"] for s in groups[u.split("://")[1]]["servers"] if not s["down"]}
             want |= {"tcp://" + s["addr"] for p in groups.values() if not p["used"] and not p["ports"] for s in p["servers"] if not s["down"]}
             want |= {"tcp://" + s["addr"] for p in balance.ports(f) if p["enabled"] and p["proto"] == "tcp" for s in balance.port_servers(p, groups) if not s.get("down")}
+            out = sources(f, groups)
             for u in want:
-                backends[u] = probe(u)
+                backends[u] = probe(u, out.get(u.split("://")[1]))
             for u in [u for u in backends if u not in want]:
                 backends.pop(u, None)
             outside()
@@ -2750,7 +2834,7 @@ def call(op: str, _timeout=330, **args):
 
 
 def main():
-    global COL, ROUTER
+    global COL, ROUTER, VIPS
     for d in (STATE, HIST, JOBS):
         os.makedirs(d, mode=0o700, exist_ok=True)
     lock = open(STATE + "/lock", "w")
@@ -2769,7 +2853,8 @@ def main():
     srv = Server(SOCK, Handler)
     os.chown(SOCK, 0, u.pw_gid)
     os.chmod(SOCK, 0o660)
-    for f in (watch_logs, watch_server, watch_monitors, ROUTER.run):
+    VIPS = vipnet.Keeper(quick_files, STATE + "/vips.json")
+    for f in (watch_logs, watch_server, watch_monitors, ROUTER.run, VIPS.run):
         threading.Thread(target=f, daemon=True).start()
     srv.serve_forever()
 

@@ -22,6 +22,7 @@ jobs:
       - run: python tests/test_monitor.py
       - run: python tests/test_clientcert.py
       - run: python tests/test_mikrotik.py
+      - run: python tests/test_vip.py
       - run: python tests/test_routes.py
       - run: node tests/net.mjs
       - run: python tools/check_i18n.py
@@ -31,3 +32,10 @@ jobs:
       - name: JavaScript syntax
         run: |
           for f in $(find sslproxyadmin/static/js -name '*.js'); do node --input-type=module --check < "$f" || exit 1; done
+  addresses:                                                     # virtual addresses on a real card with real nginx, IPv4 and IPv6
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nginx-core libnginx-mod-stream && sudo systemctl stop nginx
+      - run: sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+      - run: sudo python3 tests/test_vip.py --real

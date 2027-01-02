@@ -1,4 +1,22 @@
 {
+  "1.26.0": {
+    "en": [
+      "New page Virtual addresses: add more IPv4 and IPv6 addresses to the server, dual or only one version, and bind websites, ports and checks to them. The address of the server is the default one, everything stays on it after the update.",
+      "A new address is checked for a conflict in the network and added on trial. If the browser lost the server, the address would disappear by itself.",
+      "Servers are asked from the address that the service listens on. Another source can be chosen at websites, ports and checks of groups, and tests use it too.",
+      "The firewall opens only the chosen address and follows its changes. Rules of the firewall can have an address of this server.",
+      "One port can lead IPv4 visitors to IPv4 servers and IPv6 visitors to IPv6 servers. Two ports divided by the version of IP can be joined with one button.",
+      "Wizards of websites, ports and groups ask for the address."
+    ],
+    "cs": [
+      "Nová stránka Virtuální adresy: přidej serveru další adresy IPv4 a IPv6, duální i jen jednu verzi, a navaž na ně weby, porty a kontroly. Adresa serveru je výchozí a po aktualizaci na ní všechno zůstane.",
+      "U nové adresy se ověří, že ji v síti nikdo nemá, a přidá se na zkoušku. Kdyby prohlížeč ztratil server, adresa sama zmizí.",
+      "Serverů se proxy ptá z adresy, na které služba poslouchá. U webů, portů a kontrol skupin jde vybrat jiná a používají ji i testy.",
+      "Firewall otevře jen vybranou adresu a řídí se jejími změnami. Pravidla firewallu mohou mít adresu tohoto serveru.",
+      "Jeden port může vést návštěvníky z IPv4 na servery s IPv4 a z IPv6 na servery s IPv6. Dva porty rozdělené podle verze IP jde spojit jedním tlačítkem.",
+      "Průvodci webů, portů a skupin se na adresu zeptají."
+    ]
+  },
   "1.25.1": {
     "en": [
       "Websites show the same picture as ports: where the requests go, which server answers and which does not. Groups show all their servers.",

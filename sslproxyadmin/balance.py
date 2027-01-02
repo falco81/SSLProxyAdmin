@@ -5,7 +5,7 @@ import ipaddress
 import json
 import re
 
-from . import delivery, model, monitor
+from . import delivery, model, monitor, vip
 from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
 from .ngx import Node, dump, parse
 
@@ -282,9 +282,11 @@ def again_text(name: str, o: dict) -> str:
     return t + "".join(f"{n} {v};\n" for n, v in (("proxy_next_upstream_tries", o["tries"]), ("proxy_next_upstream_timeout", o["time"]), ("proxy_connect_timeout", o["connect"]), ("proxy_read_timeout", o["read"])) if v)
 
 
-def follow_sites(f: dict) -> dict:
-    """Files that belong to groups: parts of addresses for persistence, and what paths of sites do when a server of their group fails."""
-    out = delivery.follow(f)
+def follow_sites(f: dict, was: dict | None = None) -> dict:
+    """Files that belong to groups: parts of addresses for persistence, and what paths of sites do when a server of their group fails. `was`: virtual addresses before the change."""
+    out = vip.follow(f, was or vip.read(f))
+    f = {**f, **out}
+    out.update(delivery.follow(f))
     if any("proxy_cache " in t and re.search(r"^\s*proxy_cache\s+spa;", t, re.M) for p, t in f.items() if p.startswith(CONF + "/")) and delivery.CACHE not in f:
         out[delivery.CACHE] = delivery.cache_text()
     if DEFAULT in f:
@@ -437,7 +439,7 @@ def pool_delete(files: dict, name: str) -> dict:
 LOG = "log_format  l4  '$remote_addr [$l4_cc] [$time_local] $server_port $protocol $status $bytes_sent $bytes_received $session_time up=$upstream_addr';"
 
 
-def stream_common(files: dict, geo_module: bool) -> str:
+def stream_common(files: dict, geo_module: bool, split=False) -> str:
     """Shared part of published ports: own networks, countries and blocked addresses are the same as for sites."""
     g = model.geo_read(files)
     geo = files.get(GEO, "")
@@ -451,31 +453,36 @@ def stream_common(files: dict, geo_module: bool) -> str:
     t += (nets.group(0) if nets else "geo $trusted_net { default 0; }") + "\n"
     t += "map $l4_cc $l4_cc_ok {" + (cc.group(1) if cc and geo_module else " default 0; ") + "}\n"
     t += f"include {model.BLOCK};\n" if model.BLOCK in files else "geo $blocked_ip { default 0; }\nmap $trusted_net $pass_net { default $trusted_net; }\n"
-    return t + f"""limit_conn_zone $binary_remote_addr zone=l4_conn:10m;
+    return t + f"""{"map $remote_addr $l4_v { ~: .v6; default .v4; }" + chr(10) if split else ""}limit_conn_zone $binary_remote_addr zone=l4_conn:10m;
 {LOG}
 access_log  /var/log/nginx/stream.log  l4;
 upstream l4_refuse {{ server 127.0.0.1:{REFUSE}; }}
-server {{ listen 127.0.0.1:{REFUSE}; return ""; access_log off; }}
+{"".join(f"upstream l4_refuse.v{v} {{ server 127.0.0.1:{REFUSE}; }}" + chr(10) for v in (4, 6)) if split else ""}server {{ listen 127.0.0.1:{REFUSE}; return ""; access_log off; }}
 server {{ listen 127.0.0.1:{REFUSE} udp; return ""; access_log off; }}
 """
 
 
 def ports(files: dict) -> list[dict]:
     """Everything is kept in the first line of the file, the rest is made from it."""
-    out = []
+    out, c = [], around(files)
     for p in sorted(files):
         m = re.fullmatch(re.escape(STREAM) + r"/20-([\w-]+)\.conf(\.off)?", p)
         j = re.match(r"#@ (\{.*\})\n", files[p]) if m else None
         if j:
             d = json.loads(j.group(1))
-            d.update(id=m.group(1), file=p, enabled=not m.group(2), edited=_port_text(d, "listen [::]" in files.get(DEFAULT, "")) != files[p])
+            d.update(id=m.group(1), file=p, enabled=not m.group(2), edited=_port_text(d, c) != files[p])
             out.append(d)
     return out
 
 
 PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "out", "timeout", "connect", "conn", "responses", "cert",
-             "tls", "accept", "up", "down", "alive", "half", "tries", "tries_time", "requests", "verify", "verify_name", "nolog", "buffer", "rules")
+             "tls", "accept", "up", "down", "alive", "half", "tries", "tries_time", "requests", "verify", "verify_name", "nolog", "buffer", "rules", "vips", "src", "same", "hosts")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
+
+
+def around(files: dict) -> dict:
+    """What text of ports depends on besides their own settings."""
+    return {"v6": "listen [::]" in files.get(DEFAULT, ""), "vips": vip.read(files), "ups": vip.upstreams(files) if any(k in t[:t.find("\n")] for p, t in files.items() if p.startswith(STREAM + "/") for k in ('"src"', '"vips"')) else {}}
 
 
 def port_groups(d: dict) -> set:
@@ -490,8 +497,8 @@ def port_servers(d: dict, groups: dict) -> list[dict]:
 
 def stream_groups(files: dict) -> str | None:
     """Ports cannot see groups of sites, so nginx gets a copy of those that ports use."""
-    use = set().union(*[port_groups(x) for x in ports(files)])
-    t = ""
+    ps = ports(files)
+    use, both, t = set().union(*[port_groups(x) for x in ps]), set().union(*[port_groups(x) for x in ps if x.get("same")]), ""
     for g in pools(files) if use else []:
         if g["name"] in use:
             n = Node("upstream", ["lb_" + g["name"]], [], "\n")
@@ -505,10 +512,34 @@ def stream_groups(files: dict) -> str | None:
                 n.add(*how)
             _members(n, [{**s, "down": s["down"] or s["drain"], "drain": False} for s in g["servers"]], m, {s["addr"]: k for s in g["servers"] for k in NOTES if s[k]})
             t += n.text() + "\n"
+            if g["name"] in both:
+                t += "".join(x.text() + "\n" for x in halves(n))
     return "# GROUPS OF SERVERS FOR PUBLISHED PORTS - made by SSLProxyAdmin from conf.d, changes made here are lost\n" + net_maps(t) + t if t else None
 
 
-def _port_text(d: dict, v6: bool) -> str:
+def halves(n: Node) -> list[Node]:
+    """The same group twice: only its IPv4 servers and only its IPv6 ones. A version without servers gets all of them."""
+    out = []
+    for v in ("4", "6"):
+        x = parse(n.text()).block[0]
+        x.pre, x.tail, name = "\n", "\n", f"{n.args[0]}.v{v}"
+        x.set(name)
+        if x.get("zone"):
+            x.all("zone")[0].set(name, *x.get("zone")[1:])
+        sv = x.all("server")
+        mine = [s for s in sv if vip.family(s.args[0], {}) == v]
+        for s in sv if mine else []:
+            if s not in mine:
+                x.drop(s)
+        if mine and all("backup" in s.args for s in mine):       # nobody is left to stand in for
+            for s in mine:
+                s.set(*(a for a in s.args if a != "backup"))
+        out.append(x)
+    return out
+
+
+def _port_text(d: dict, c: dict) -> str:
+    v6 = c["v6"]
     i = "l4_" + re.sub(r"[^a-z0-9]", "_", d["name"])
     sl = lambda l: "".join(x.text() for x in l)
     groups: dict = {}
@@ -545,11 +576,24 @@ def _port_text(d: dict, v6: bool) -> str:
     if a == "nets":
         maps += f"\ngeo ${i}_net {{\n    default                      0;\n" + "".join(f"    {n:<28} 1;\n" for n in d["nets"]) + "}"
     var = {"own": "$trusted_net", "same": "$pass_net$l4_cc_ok", "allow": f"$pass_net${i}_cc", "block": f"$pass_net${i}_cc", "nets": f"${i}_net", "any": "1"}[a]
+    target += "$l4_v" if d.get("same") else ""
     maps += f"\nmap \"$blocked_ip:{var}\" ${i}_go {{\n    default     l4_refuse;\n    \"~^.:.*1\"  {target};\n}}"
+    own = vip.source(c["vips"], d.get("vips"), d.get("src") or "")
+    leave = {}
+    for n, l in [*((k, [x.args[0] for x in v.all("server")]) for k, v in groups.items()), *(("lb_" + g, c["ups"].get(g, [])) for g in sorted(port_groups(d)))] if own else []:
+        fs = {x: vip.family(x, d.get("hosts") or {}) for x in l}
+        for end, part in ((".v4", [x for x in l if fs[x] == "4"] or l), (".v6", [x for x in l if fs[x] == "6"] or l)) if d.get("same") else (("", l),):
+            one = {fs[x] for x in part}                          # nginx has one address for the whole group
+            if len(one) == 1 and one <= {"4", "6"} and own["v" + next(iter(one))]:
+                leave[n + end] = own["v" + one.pop()]
+    if leave:
+        maps += f"\nmap ${i}_go ${i}_from {{\n    default  \"\";\n" + "".join(f"    {k}  {a};\n" for k, a in leave.items()) + "}"
     u = d["proto"] == "udp"
     s = Node("server", [], [], "\n")
     s.tail = "\n"
-    for addr in {"4": [""], "6": ["[::]:"]}.get(d.get("family") or "", ["", *(["[::]:"] if v6 else [])]):
+    tab, fam = vip.table(c["vips"]), d.get("family") or ""
+    at = [a for i in d.get("vips") or [vip.MAIN] if i == vip.MAIN or i in tab for a in vip.hosts(i, tab.get(i), v6, fam)]
+    for addr in dict.fromkeys(at or vip.hosts(vip.MAIN, None, v6, fam)):
         s.add("listen", addr + d["listen"], *(["udp"] if u else []), *(["ssl"] if d["kind"] == "tls" else []), *(["reuseport"] if u else []), *(["proxy_protocol"] if d.get("accept") else []), *(["so_keepalive=on"] if d.get("alive") and not u else []))
     for n in d.get("accept") or []:
         s.add("set_real_ip_from", n)
@@ -600,7 +644,11 @@ def _port_text(d: dict, v6: bool) -> str:
         s.add("access_log", "off")
     if u and d.get("responses") not in (None, ""):
         s.add("proxy_responses", d["responses"])
+    if leave:
+        s.add("proxy_bind", f"${i}_from")
     s.add("proxy_pass", f"${i}_go")
+    if d.get("same"):
+        groups.update({n.args[0]: n for g in list(groups.values()) for n in halves(g)})
     return t + sl(groups.values()) + maps + s.text() + "\n"
 
 
@@ -629,11 +677,19 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         need(proto == "udp" or p not in port_list(l), f"port {p} is used by {who}")
     fam = str(d.get("family") or "")
     need(fam in ("", "4", "6"), "choose IPv4, IPv6 or both")
+    vips = vip.chosen(files, d.get("vips"))
+    tab, src = vip.table(vip.read(files)), str(d.get("src") or "")
+    need(src in ("", "system") or src in tab, "choose a virtual address from the list")
+    places = lambda q: {(i, h[:1] == "[") for i in q.get("vips") or [vip.MAIN] for h in vip.hosts(i, tab.get(i), True, q.get("family") or "")}
+    need(places({"vips": vips, "family": fam}), f"none of the chosen addresses has IPv{fam}")
     half = None                                                  # a port for both that leaves one version to the new one
     for x in have.values():
-        if x["id"] == old or x["proto"] != proto or not set(port_list(x["listen"])) & set(port_list(l)) or fam and x.get("family") and x["family"] != fam:
+        if x["id"] == old or x["proto"] != proto or not set(port_list(x["listen"])) & set(port_list(l)):
             continue
-        need(fam and not x.get("family") and x["listen"] == l and d.get("split"), f"the port is already published as {x['name']}")
+        if not places(x) & places({"vips": vips, "family": fam}):
+            need(proto == "udp" or not (d.get("alive") or x.get("alive")) or vip.MAIN not in [*vips, *(x.get("vips") or [vip.MAIN])] or fam and x.get("family") and fam != x["family"], f"checks of idle connections do not work when {x['name']} has the same port on another address")
+            continue
+        need(fam and not x.get("family") and x["listen"] == l and d.get("split") and (x.get("vips") or [vip.MAIN]) == vips, f"the port is already published as {x['name']}")
         need(not x["edited"], f"the file of the port {x['name']} was changed by hand, save that port first")
         half = {**x, "family": "4" if fam == "6" else "6"}
     a = d.get("access") or "own"
@@ -675,6 +731,17 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     o.update(_more(d, o, names))
     if fam:
         o["family"] = fam
+    if vips != [vip.MAIN]:
+        o["vips"] = vips
+    if src:
+        o["src"] = src
+    if d.get("same") and not fam:
+        o["same"] = True
+    if vip.source(vip.read(files), vips, src):                   # nginx asks DNS only when it starts, the answer is kept for choosing the source address
+        ups = vip.upstreams({**files, **out})
+        names_of = {re.sub(r":\d+$", "", s) for s in [*(s["addr"] for s in port_servers({**o, "routes": routes}, {})), *(s for g in port_groups({**o, "routes": routes}) for s in ups.get(g, []))] if s[0] != "[" and not re.fullmatch(r"[\d.]+:\d+", s)}
+        o["hosts"] = {h: vip.resolve(h) for h in sorted(names_of)}
+        o = {k: v for k, v in o.items() if k != "hosts" or v}
     need(o.get("group") or o["servers"] or kind == "sni", "choose a server or a group")
     if o["tls_backend"] and any((d.get("out") or {}).values()):
         x = Node("server", [], [])
@@ -692,11 +759,14 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         if any(x.values()):
             o["tls"] = {k: v for k, v in x.items() if v}
     out.update(stream_base(files, geo_module))
+    if o.get("same") and "$l4_v" not in out[SCOMMON]:
+        out[SCOMMON] = stream_common(files, geo_module, True)
+    c = {**around({**files, **out}), "ups": vip.upstreams({**files, **out})}
     if half:
-        out[half["file"]] = _port_text(half, "listen [::]" in files.get(DEFAULT, ""))
+        out[half["file"]] = _port_text(half, c)
     if old and have[old]["file"]:
         out[have[old]["file"]] = None
-    out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, "listen [::]" in files.get(DEFAULT, ""))
+    out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, c)
     return {p: t for p, t in out.items() if files.get(p) != t}
 
 
@@ -718,7 +788,7 @@ def _more(d: dict, o: dict, have: set) -> dict:
 
 def stream_base(files: dict, geo_module: bool) -> dict:
     """The block stream in nginx.conf and the shared part."""
-    out = {SCOMMON: stream_common(files, geo_module)}
+    out = {SCOMMON: stream_common(files, geo_module, "$l4_v" in files.get(SCOMMON, ""))}
     root = parse(files[MAIN])
     s = _find(root, "stream")
     if not s:
@@ -739,15 +809,63 @@ def stream_base(files: dict, geo_module: bool) -> dict:
 def follow(files: dict, ch: dict) -> dict:
     """Published ports use the same networks, countries and certificate as sites: they change together."""
     f = {k: v for k, v in {**files, **ch}.items() if v is not None}
-    out = {**ch, **follow_sites(f)}
+    out = {**ch, **follow_sites(f, vip.read(files))}
     if SCOMMON not in f:
         return out
-    new = stream_common(f, "geoip2 " in f[SCOMMON])
+    c = around(f)
+    for x in ports(files):                                       # addresses and servers of groups are in texts of ports
+        if not x["edited"] and x["file"] not in ch and x["file"] in f and (x.get("vips") or x.get("src")):
+            t = _port_text(x, c)
+            if t != f[x["file"]]:
+                f[x["file"]] = out[x["file"]] = t
+    new = stream_common(f, "geoip2 " in f[SCOMMON], "$l4_v" in f[SCOMMON])
     if new != f[SCOMMON]:
         out[SCOMMON] = new
     new = stream_groups(f)
     if new != f.get(GROUPS):
         out[GROUPS] = new
+    return out
+
+
+def port_join(files: dict, a: str, b: str, geo_module: bool) -> tuple[dict, str]:
+    """One port from two that have the same number and protocol, one for IPv4 and one for IPv6."""
+    have = {x["id"]: x for x in ports(files)}
+    need(a in have and b in have, "this port does not exist any more")
+    x, y = sorted((have[a], have[b]), key=lambda p: p.get("family") or "")
+    need((x.get("family"), y.get("family")) == ("4", "6") and x["listen"] == y["listen"] and x["proto"] == y["proto"] and x["enabled"] and y["enabled"] and not x["edited"] and not y["edited"], "only two ports with the same number can be joined, one for IPv4 and one for IPv6")
+    same = lambda p: {k: v for k, v in p.items() if k in PORT_KEYS and k not in ("name", "note", "family", "servers", "group", "nets", "access", "hosts", "same") and v not in (None, "", [], {}, False)}
+    need(same(x) == same(y) and x["access"] == y["access"] and not x["routes"], "the two ports have different settings, make them the same first")
+    name = re.sub(r"-?(ip)?v?4$", "", x["name"]) or x["name"]
+    if name in have and name not in (a, b):
+        name = x["name"]
+    out, groups = {}, {g["name"]: g for g in pools(files)}
+    mine = lambda p: groups[p["group"]]["servers"] if p.get("group") in groups else p["servers"]
+    need(all(not p.get("group") or p["group"] in groups for p in (x, y)), "this group does not exist any more")
+    o = {**{k: v for k, v in x.items() if k in PORT_KEYS}, "name": name, "note": x["note"] or y["note"], "family": "", "same": True, "enabled": True, "nets": [*x["nets"], *(n for n in y["nets"] if n not in x["nets"])]}
+    if x.get("group") != y.get("group") or not x.get("group"):   # servers of both, each version of IP uses its own
+        l = [{k: s.get(k) for k in ("addr", "weight", "max_fails", "fail_timeout", "max_conns", "down", "backup")} for s in [*mine(x), *(s for s in mine(y) if s["addr"] not in {q["addr"] for q in mine(x)})]]
+        need(all(vip.family(s["addr"], {}) == v for v, p in (("4", x), ("6", y)) for s in mine(p)), "every port must lead to servers of its own version of IP")
+        g = groups.get(x.get("group")) or groups.get(y.get("group"))
+        free = next(n for n in [name[:36], *(f"{name[:36]}-{k}" for k in range(2, 99))] if n not in groups)
+        out.update(pool_save(files, None, {"name": free, "servers": l, "method": g["method"] if g and g["method"] in METHODS else "", "monitor": g and g["monitor"]}))
+        o.update(group=free, servers=[])
+    rest = {p: t for p, t in files.items() if p not in (x["file"], y["file"])}
+    out.update(port_save({**rest, **out}, None, o, geo_module))
+    out.update({p: None for p in (x["file"], y["file"]) if p not in out})
+    return out, name
+
+
+def adopt(new: dict, files: dict, theirs: dict) -> dict:
+    """Services from another server without the virtual addresses that they used there."""
+    t = vip.read(theirs)
+    if not t["l"] or vip.FILE in new:
+        return {}
+    out, have, c = vip.adopt({**new, vip.FILE: files.get(vip.FILE, ""), DEFAULT: files.get(DEFAULT, "")}, t), vip.table(vip.read(files)), around(files)
+    for x in ports(new):
+        if {*x.get("vips", []), x.get("src") or "system"} - {vip.MAIN, "system", *have}:
+            x["vips"] = [i for i in x.get("vips", []) if i in have or i == vip.MAIN] or [vip.MAIN]
+            x["src"] = x.get("src") if x.get("src") in have else ""
+            out[x["file"]] = _port_text({k: v for k, v in x.items() if k in PORT_KEYS and v is not None and not (k == "vips" and v == [vip.MAIN] or k == "src" and not v)}, c)
     return out
 
 

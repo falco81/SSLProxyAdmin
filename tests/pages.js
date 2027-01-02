@@ -38,6 +38,10 @@ const { chromium } = require("playwright");
     for (let i = 0; i < k; i++) { at = `${u} > ${await tabs.nth(i).textContent()}`; await tabs.nth(i).click(); await p.waitForTimeout(350); await look(); await pinned(); }
     if (u === "/blocked") for (const v of ["", "&view=what"]) { at = `${u}?tab=mikrotik${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
     if (u === "/blocked") for (const v of ["what", "log"]) { at = `${u}?view=${v}`; await p.goto(B + at); await p.waitForTimeout(450); await look(); }
+    if (u === "/vips" && await p.locator("main .head button").count()) {      // both forms of a new address and the one of an existing address, nothing is saved
+      const D = "[data-layer] "; for (let k = 0; k < 2; k++) { await p.locator("main .head button").nth(k).click(); await p.waitForTimeout(250); const c = p.locator(D + ".choice button, " + D + ".seg button"); for (let i = 0; i < await c.count(); i++) { at = `${u} > new ${k + 1}, choice ${i + 1}`; await c.nth(i).click(); await p.waitForTimeout(60); await look(); } await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(150); }
+      if (await p.locator("main .vcard .ph button").count()) { at = u + " > edit"; await p.locator("main .vcard .ph button").first().click(); await p.waitForTimeout(250); await look(); await p.locator(D + ".oh button").first().click(); }
+    }
     if (u === "/balance") {                                      // the form of a new group: every tab with every choice, nothing is saved
       await p.locator(".head button").first().click(); const D = "[data-layer] ", T = p.locator(D + "[role=tab]");
       for (let i = 0; i < await T.count(); i++) { await T.nth(i).click(); const c = p.locator(D + ".choice button, " + D + "label.sw input"); for (let k = 0; k < Math.min(await c.count(), 24); k++) { at = `${u} > new group, ${i + 1}, choice ${k + 1}`; views++; await c.nth(k).click({ force: true }); await p.waitForTimeout(40); if (!await T.count()) return fail("the form disappeared"); } }

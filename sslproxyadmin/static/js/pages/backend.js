@@ -47,7 +47,7 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
   const now = useRef(path); now.current = path;
   const run = async (path = now.current) => {
     const my = ++n.current; sb(true); se(""); so(false);
-    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify, out: l.out || {} }); if (my === n.current) sr(x); }
+    try { const x = await api("/backend/test", { url: l.target, host: host(site), path, loc: l.path, mod: l.mod, name: l.ssl_name || "", verify: !!site.verify, out: l.out || {}, source: { vips: site.vips, src: site.source } }); if (my === n.current) sr(x); }
     catch (e) { if (my === n.current) { sr(null); se(e.message); } }
     if (my === n.current) sb(false);
   };

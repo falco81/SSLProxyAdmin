@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.25.1.tar.gz
-tar xzf sslproxyadmin-1.25.1.tar.gz
-bash sslproxyadmin-1.25.1/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.26.0.tar.gz
+tar xzf sslproxyadmin-1.26.0.tar.gz
+bash sslproxyadmin-1.26.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -129,6 +129,20 @@ A server can have up to six checks and work when all of them, or at least a chos
 The memory of visitors belongs to nginx on this server. It survives a reload of the configuration, not a restart of nginx. Published ports have no such memory in nginx: for them the server is calculated from the address, without a time. nginx also cannot start a returned server slowly or keep requests in a queue when all servers are full.
 
 What nginx has no directive for is a comment in the group in `/etc/nginx/conf.d/05-pools.conf`: settings of checks and the order of servers. Settings of failures are written to `/etc/nginx/snippets/lb-NAME.conf`, which paths leading to the group include; a path with its own `proxy_next_upstream` or timeouts keeps them. Changes made by checks are listed in Load balancing and not in the history.
+
+
+## Virtual addresses
+
+**Virtual addresses** adds more IPv4 and IPv6 addresses to the server and binds websites, ports and checks to them. An address can be dual, IPv4 only or IPv6 only, and its services listen accordingly. The address of the server itself is the *default address*. It is always there, and everything uses it until you choose another one.
+
+- A new address is first checked for a conflict in the network and added on trial for 90 seconds. It is saved only when the browser still reaches the server, otherwise it disappears by itself. It must be outside the range of DHCP.
+- Requests to servers leave from the address that the service listens on. Another address, or the one chosen by the system, can be set at the service. Checks of a group can have their own address too.
+- **IPv4 visitors to IPv4 servers, IPv6 to IPv6** makes one service of two. Two ports that were divided by the version of IP can be joined with one button.
+- The firewall opens only the address of the service, on trial like every other change. Rules follow when the address changes.
+- Services of the default address listen on all addresses of the server. A website on it is not answered on other virtual addresses, a port is, unless the same port is published on that address separately.
+- Ports 80 and 443 TCP belong to websites on all addresses. When servers of one path have both IPv4 and IPv6 addresses, nginx can have only one source for them, so the system chooses it.
+
+The list is in comments of `/etc/nginx/conf.d/02-vips.conf`, so it is in the history, backups and exports. The root helper adds the addresses to network cards next to what NetworkManager manages and returns them after a restart. After `uninstall.sh` a small service `sslproxy-addresses` keeps them.
 
 ### How websites and ports deliver
 

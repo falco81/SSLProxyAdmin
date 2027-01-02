@@ -14,11 +14,12 @@ import { Settings, Account, prefs } from "./pages/settings.js";
 import { Balance, Ports } from "./pages/balance.js";
 import { Secure, Bots } from "./pages/shield.js";
 import { Nginx } from "./pages/nginx.js";
+import { Vips } from "./pages/vips.js";
 onSudo(askPassword);
-const NAV = () => [[null, [["/", "house", t("Overview")], ["/sites", "waypoints", t("Websites"), 7], ["/ports", "plug-zap", t("TCP/UDP ports"), 4], ["/balance", "route", t("Load balancing")], ["/logs", "scroll-text", t("Logs")]]],
+const NAV = () => [[null, [["/", "house", t("Overview")], ["/sites", "waypoints", t("Websites"), 7], ["/ports", "plug-zap", t("TCP/UDP ports"), 4], ["/balance", "route", t("Load balancing")], ["/vips", "map-pin", t("Virtual addresses")], ["/logs", "scroll-text", t("Logs")]]],
   [t("Protection"), [["/secure", "shield-check", t("Security of sites")], ["/waf", "shield-alert", t("WAF and IPS")], ["/bots", "fingerprint", t("Robots and AI")], ["/geoip", "globe", t("Countries")], ["/blocked", "ban", t("Blocked addresses")], ["/limits", "gauge", t("Limits")], can("operator") && ["/firewall", "brick-wall", t("Firewall")]]],
   [t("Server"), [["/tls", "badge-check", t("Certificates")], can("operator") && ["/nginx", "server-cog", "nginx"], ["/system", "server", t("Server")], can("operator") && ["/history", "history", t("History")], can("admin") && ["/settings", "settings", t("Settings")]]]];
-const PAGES = { sites: Sites, waf: Waf, geoip: GeoIP, blocked: Blocked, limits: Limits, tls: Tls, firewall: Firewall, logs: Logs, files: Files, history: History, system: System, settings: Settings, account: Account, balance: Balance, ports: Ports, secure: Secure, bots: Bots, nginx: Nginx };
+const PAGES = { sites: Sites, waf: Waf, geoip: GeoIP, blocked: Blocked, limits: Limits, tls: Tls, firewall: Firewall, logs: Logs, files: Files, history: History, system: System, settings: Settings, account: Account, balance: Balance, ports: Ports, vips: Vips, secure: Secure, bots: Bots, nginx: Nginx };
 function Page() {
   const { p, q } = loc(); if (!p.length) return html`<${Overview}/>`; if (p[0] === "sites" && p[1]) return html`<${Site} key=${p[1]} id=${p[1]}/>`; const X = PAGES[p[0]];
   return X ? html`<${X} q=${q}/>` : html`<${Empty}><h1>${t("This page does not exist")}</h1><${A} href="/">${t("Overview")}</${A}></${Empty}>`;

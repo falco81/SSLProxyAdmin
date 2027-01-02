@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer
+from . import __version__, agent, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -424,13 +424,13 @@ def site_save(r, d):
     f = files()
     own_cert(d["site"])
     ch, sid = model.site_save(f["files"], d.get("id"), d["site"])
-    return {**change(r, f, ch, f"site {d['site']['names'][0]}", d), "site": sid}
+    return {**change(r, f, ch, f"site {d['site']['names'][0]}", d), "site": sid, "walls": web_walls(d)}
 
 
 @route("POST", "/sites/{id}/delete", "operator")
 def site_delete(r, d):
     f = files()
-    return change(r, f, model.site_delete(f["files"], r.q["id"]), f"site {r.q['id']} deleted", d)
+    return {**change(r, f, model.site_delete(f["files"], r.q["id"]), f"site {r.q['id']} deleted", d), "walls": web_walls(d)}
 
 
 @route("GET", "/files", "operator")
@@ -568,17 +568,29 @@ def pool_save(r, d):
     return change(r, f, ch, "group " + (f"{d['delete']} deleted" if d.get("delete") else d["pool"]["name"]), d)
 
 
-def port_rules(p: dict | None, name: str = "") -> dict:
+def port_rules(p: dict | None, name: str = "", before: dict | None = None) -> dict:
     """{v4, v6}: rules of the firewall with what a published port needs; empty when nothing has to change. Without a port its rules are removed."""
     st, out = agent.call("fw"), {}
+    for k, l in (before or {}).items():                          # several ports in one change
+        st[k]["text"] = fw.write(st[k]["text"], l, k == "v6")
     nets = {"own": [x["net"] for x in model.geo_read(files()["files"])["trusted"]], "nets": p.get("nets") or []}.get(p["access"], [""]) if p else []
     others = [x for x in balance.ports(files()["files"]) if x["enabled"] and x["id"] != (p["id"] if p else name)]
+    tab, known = vip.table(vip.read(files()["files"])), {x["id"] for x in balance.ports(files()["files"])} | {QUIC} | {p["id"] if p else name}
     for v in (4, 6):
-        q = p if p and p.get("family") in (None, "", str(v)) else None
+        # a virtual address opens only itself; services of the default one listen on all addresses
+        ids = (p.get("vips") or [vip.MAIN]) if p and p.get("family") in (None, "", str(v)) else []
+        dests = [""] if vip.MAIN in ids else [tab[i][f"v{v}"] for i in ids if i in tab and tab[i][f"v{v}"]]
+        q = p if dests else None
         if not q and any(r["simple"] and r["comment"] == f"published port {p['id'] if p else name}" and any(r["proto"] == x["proto"] and r["ports"] == x["listen"].replace("-", ":") and x.get("family") in (None, "", str(v)) for x in others)
                          for r in fw.read(st[f"v{v}"]["text"])["rules"]):
             continue                                             # another published port uses this rule now
-        new = fw.for_port(st[f"v{v}"]["text"], v, f"published port {p['id'] if p else name}", q and q["proto"], q and q["listen"], nets if q else [])
+        text, rules = st[f"v{v}"]["text"], None
+        lost = [r for r in fw.read(text)["rules"] if r["simple"] and r["comment"].startswith("published port ") and r["comment"][15:] not in known and (r["proto"], r["ports"]) == (p["proto"], p["listen"].replace("-", ":"))] if q else []
+        if lost:                                                 # left by a port that has another name now, so they belong to this one
+            rules = [{**r, "comment": f"published port {p['id']}"} if r in lost else r for r in fw.read(text)["rules"]]
+            text = fw.write(text, rules, v == 6)
+        new = fw.for_port(text, v, f"published port {p['id'] if p else name}", q and q["proto"], q and q["listen"], nets if q else [], dests)
+        new = rules if new is None else new
         if new is not None:
             out[f"v{v}"] = new
     return out
@@ -598,18 +610,89 @@ def port_save(r, d):
 
 
 QUIC = "HTTP/3"                                                 # sites need it, so it is not among published ports
+WEB = "websites on "                                            # the same for a virtual address of sites
+
+
+def special(i: str) -> dict | None:
+    """Ports that sites need and that are not among published ones."""
+    l = [s for s in model.sites(files()["files"]) if s["enabled"]]
+    if i == QUIC:
+        return {"id": QUIC, "proto": "udp", "listen": "443", "access": "any"} if any(s["deliver"]["http3"] for s in l) else None
+    v = i[len(WEB):].partition(" ")[0]
+    l = [s for s in l if v in s["vips"]]
+    if i.endswith(" udp"):
+        l = [s for s in l if s["deliver"]["http3"]]
+        return {"id": i, "proto": "udp", "listen": "443", "access": "any", "vips": [v]} if l else None
+    return {"id": i, "proto": "tcp", "listen": "80,443", "access": "any", "vips": [v]} if l else None
+
+
+def walls(ids) -> list[str]:
+    """What has to change in the firewall so that it lets through exactly what listens on these virtual addresses."""
+    l, out = balance.ports(files()["files"]), []
+    for i in ids:
+        out += [x["id"] for x in l if x["enabled"] and i in (x.get("vips") or []) and x["id"] not in out and port_rules(x)]
+        out += [n for n in (WEB + i, WEB + i + " udp") if port_rules(special(n), n)]
+    return out
+
+
+def web_walls(d) -> list[str]:
+    """The same for all virtual addresses after a change of a site."""
+    return [] if d.get("dry") else [x for x in walls([x["id"] for x in vip.read(files()["files"])["l"]]) if x.startswith(WEB)]
+
+
+@route("GET", "/vips")
+def vips(r, d):
+    """Virtual addresses, their state and what uses them. The default one is the address of the server."""
+    f = files()["files"]
+    s, ps, t = agent.call("vips"), balance.ports(f), vip.read(f)
+    u = vip.users(f, ps)
+    one = lambda x: {**x, "used": u.get(x["id"], [])}
+    m = s["main"]
+    return {"l": [one({"id": vip.MAIN, "name": "", "note": "", "v4": m["v4"], "v6": m["v6"] if "listen [::]" in f.get(model.DEFAULT, "") else "", "dev": "", "state": {a: {"state": "up", "dev": m["dev"]} for a in (m["v4"], m["v6"]) if a}}),
+                  *(one({**x, "state": {a: s["state"].get(a, {"state": "wait"}) for a in (x["v4"], x["v6"]) if a}}) for x in t["l"])], "cards": s["cards"]}
+
+
+@route("POST", "/vips/try", "admin")
+def vip_try(r, d):
+    """First step: the address is added for a while. When this browser still gets here, the second step saves it."""
+    return agent.call("vip_try", vip=d["vip"], old=d.get("old"), client=r.ip)
+
+
+@route("POST", "/vips", "admin")
+def vip_save(r, d):
+    f = files()
+    ps = balance.ports(f["files"])
+    if d.get("delete"):
+        x = vip.table(vip.read(f["files"])).get(d["delete"])
+        ch, i = vip.delete(f["files"], d["delete"], ps), d["delete"]
+        return {**change(r, f, ch, f"virtual address {x['name']} deleted", d), "walls": [] if d.get("dry") else walls([i])}
+    ch, i = vip.save(f["files"], d.get("old"), d["vip"], ps)
+    return {**change(r, f, ch, f"virtual address {d['vip']['name']}", d), "id": i, "walls": [] if d.get("dry") else walls([i])}
+
+
+@route("POST", "/ports/join", "operator")
+def port_join(r, d):
+    """Two ports that differ only in the version of IP become one service; each version still leads to its own servers."""
+    f = files()
+    ch, name = balance.port_join(f["files"], d["a"], d["b"], agent.call("shield_info")["geo_module"])
+    res = change(r, f, ch, f"ports {d['a']} and {d['b']} joined", d)
+    return {**res, "name": name, "walls": [] if d.get("dry") or not port_rules(next(p for p in balance.ports(files()["files"]) if p["id"] == name)) else [name]}
 
 
 @route("POST", "/ports/open", "admin")
 def port_firewall(r, d):
     """Lets a published port through the firewall, on trial like every other change of it."""
-    p = next((p for p in balance.ports(files()["files"]) if p["id"] == d["id"]), None) if d["id"] != QUIC else {"id": QUIC, "proto": "udp", "listen": "443", "access": "any"} if any(s["deliver"]["http3"] and s["enabled"] for s in model.sites(files()["files"])) else None
-    if not p and not d.get("close"):
-        raise ApiError("this port does not exist any more", 404)
-    a = port_rules(p, str(d["id"]))
+    ids, a = [str(i) for i in d["id"]][:50] if isinstance(d["id"], list) else [str(d["id"])], {}
+    for i in ids:
+        p = special(i) if i == QUIC or i.startswith(WEB) else next((p for p in balance.ports(files()["files"]) if p["id"] == i), None)
+        if not p and not d.get("close") and not isinstance(d["id"], list):
+            raise ApiError("this port does not exist any more", 404)
+        new = port_rules(p, i, a)
+        a.update(new)
+        if new:
+            r.audit("firewall", f"port {p['listen']}/{p['proto']}" if p else f"port {i} closed")
     if not a:
         return {"changed": []}
-    r.audit("firewall", f"port {p['listen']}/{p['proto']}" if p else f"port {d['id']} closed")
     return agent.call("fw_apply", **a, user=r.name, client=r.ip, dry=bool(d.get("dry")))
 
 
@@ -759,7 +842,7 @@ def publish(r, d):
             raise ApiError("own networks are not set, add them in Countries")
     put(balance.guard_write(cur, sid, g))
     res = change(r, f, {p: t for p, t in ch.items() if f["files"].get(p) != t}, f"site {s['names'][0]}", d)
-    return {**res, "site": sid}
+    return {**res, "site": sid, "walls": web_walls(d)}
 
 
 @route("GET", "/dh")
@@ -929,11 +1012,11 @@ proxy("POST", "/mikrotik/do", "mikrotik_do", "admin", keys=("what",), note="mikr
 proxy("POST", "/mikrotik/ban", "mikrotik_ban", "admin", keys=("net", "hours", "note", "remove"), note="mikrotik")
 proxy("GET", "/geo/lookup", "geo_lookup", keys=("ip",))
 proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geoip.key")
-proxy("POST", "/probe", "probe", "operator", keys=("url",))
-proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify", "out"))
-proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "monitor"))
+proxy("POST", "/probe", "probe", "operator", keys=("url", "source",))
+proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "source", "host", "path", "loc", "mod", "name", "verify", "out"))
+proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "source", "monitor"))
 proxy("POST", "/monitors/back", "monitor_back", "operator", keys=("group", "addr"), note="server returned to its group")
-proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name", "out"))
+proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "source", "proto", "port", "tls", "pp", "name", "out"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")

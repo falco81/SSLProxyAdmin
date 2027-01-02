@@ -183,6 +183,9 @@ def fit(here: dict, ed: dict, take: set, gone: list, changed: dict) -> set:
     """Files made from groups have to match the groups that will be here after the import. Returns those that are not wanted."""
     after = {**{p: t for p, t in here.items() if p not in gone}, **{p: ed[p] for p in take if p in ed}, **{p: t for p, t in changed.items() if p in ed or p in here}}
     try:
+        alone = balance.adopt({p: t for p, t in after.items() if p in take or p in changed}, after, ed)
+        after.update(alone)                                      # services that come without their virtual addresses use the main one
+        changed.update(alone)
         new = balance.follow_sites(after)
     except ngx.NgxError:                                         # nginx will say what is wrong
         return set()

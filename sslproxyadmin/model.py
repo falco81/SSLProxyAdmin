@@ -423,7 +423,8 @@ def _path(files: dict, slug: str, s: Node, n: Node, i: int) -> dict:
 
 
 def sites(files: dict) -> list[dict]:
-    g, out = geo_read(files), []
+    from . import vip
+    g, out, va = geo_read(files), [], vip.read(files)
     for path in sorted(files):
         if not re.fullmatch(re.escape(CONF) + r"/[\w.-]+\.conf(\.off)?", path):
             continue
@@ -446,7 +447,8 @@ def sites(files: dict) -> list[dict]:
                         "locations": [_path(files, slug, s, n, k) for k, n in enumerate(s.all("location")) if not delivery.is_mirror(n)], "deliver": delivery.site_read(files, s), "mtls": bool(_asks(s)), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
-                        "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
+                        "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0],
+                        "vips": vip.of_site(s, va) or [vip.MAIN], "source": va["src"].get(slug, ""), "leaves": sorted({(n.get("proxy_bind") or [""])[0] for n in s.all("location") if n.get("proxy_pass")})})
     return out
 
 
@@ -751,6 +753,14 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
         if files.get("/etc/nginx/" + which) != t:
             out["/etc/nginx/" + which] = t
     site_tls_write(files, s, own)
+    from . import vip                                            # it needs this module first
+    t, now = vip.read(files), vip.read(files)
+    was = vip.of_site(s, t)
+    ids = vip.chosen(files, d["vips"]) if d.get("vips") is not None else was
+    if ids and ids != was:
+        vip.put_site(s, ids, t, now, "listen [::]" in files.get(DEFAULT, ""))
+    if d.get("source") is not None:
+        out.update(vip.set_source(files, slug, str(d["source"])))
     if d.get("mtls") and inc:
         if inc[0].args != [which]:
             inc[0].set(which)
