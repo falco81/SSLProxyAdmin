@@ -1096,7 +1096,13 @@ def op_overview(_):
     return {"live": live, "advice": [x for x in advisor.get("list", []) if x["level"] > 1], "load": os.getloadavg(), "cpus": os.cpu_count(), "uptime": float(read("/proc/uptime", "0").split()[0]), "mem": {"total": m["MemTotal"], "free": m["MemAvailable"]},
             "disk": {"total": st.f_blocks * st.f_frsize, "free": st.f_bavail * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}, "host": socket.gethostname(), "os": (re.search(r'PRETTY_NAME="(.*?)"', read("/etc/os-release")) or ["", "Linux"])[1],
             "kernel": os.uname().release, "monitors": [{"group": g, "addr": s, "since": x["since"]} for g, l in MONITORS.show()["state"].items() for s, x in l.items() if x["ok"] is False], "backends": backends, "cert": c, "nginx": run("systemctl", "is-active", "nginx")[1].strip(), "stub": stub(), "updates": jload(STATE + "/updates.json", {}), "reboot": need_reboot(),
-            "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
+            "fw": {k: v for k, v in fw_state().items() if k == "until"}, "blocked": len(model.block_read({model.BLOCK: read(model.BLOCK)})), "routed": routed(), "failed": failed_units(), "selinux": run("getenforce")[1].strip()}
+
+
+def routed() -> int | None:
+    """Addresses in the list on the router, None when it is not used."""
+    with contextlib.suppress(Exception):
+        return ROUTER.count() if ROUTER and (config().get("mikrotik") or {}).get("host") else None
 
 
 def failed_units() -> list[str]:
@@ -2550,6 +2556,20 @@ def tree_rss(name: str) -> list[int]:
     return [int(l.split()[0]) * 1024 for l in run("ps", "-C", name, "-o", "rss=,args=")[1].splitlines() if l.split() and "master" not in l]
 
 
+def real_memory(name: str) -> int:
+    """Memory that processes of a program really take together. What they share is counted once."""
+    n = 0
+    for p in run("ps", "-C", name, "-o", "pid=")[1].split():
+        with contextlib.suppress(OSError):
+            n += sum(int(x) for x in re.findall(r"(?m)^Pss:\s+(\d+)", read(f"/proc/{int(p)}/smaps_rollup", ""))) * 1024
+    return n
+
+
+def memory_need(used: int, nginx: int) -> int:
+    """What the machine needs: what it uses now, the second copy of nginx during a reload and a small reserve."""
+    return max(2 << 30, used + nginx + (300 << 20))
+
+
 def op_advice(a):
     """Compares load of the last days with what the machine has and what is switched on. Each item: id, level 0-3, values for the text, and a setting that solves it."""
     if not a.get("now") and time.time() - advisor["at"] < 600:
@@ -2566,8 +2586,7 @@ def op_advice(a):
     o = balance.options_read(f)["values"]
     workers = cpus if o["worker_processes"] in ("", "auto") else int(o["worker_processes"])
     ips, sh = shield.ips_read(f), shield.read(f)
-    # a reload runs old and new processes side by side, a build of nginx needs its own memory
-    ram = (.9 * gb + .3 * gb + each * workers * 2.2 + (1.5 * gb)) if each else 4 * gb
+    ram = memory_need(m["MemTotal"] - m["MemAvailable"], real_memory("nginx"))
     st = os.statvfs("/")
     free, total = st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
     logs = sum(os.path.getsize(p) for p in glob.glob(collect.LOGS + "/**/*", recursive=True) if os.path.isfile(p))

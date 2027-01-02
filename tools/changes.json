@@ -1,4 +1,20 @@
 {
+  "1.25.1": {
+    "en": [
+      "Websites show the same picture as ports: where the requests go, which server answers and which does not. Groups show all their servers.",
+      "A switched-off site or port has its own look: an empty dotted line and the word \"switched off\", in Overview too. A broken server is red.",
+      "The menu shows both numbers of blocked addresses: on this proxy and on the MikroTik router.",
+      "The share of a server stays on the line of its address also with IPv6.",
+      "The advice to add memory counted memory shared by processes of nginx many times. Now it counts what is really used."
+    ],
+    "cs": [
+      "Weby mají stejný obrázek jako porty: kam požadavky jdou, který server odpovídá a který ne. U skupin jsou vidět všechny servery.",
+      "Vypnutý web nebo port má vlastní vzhled: prázdnou tečkovanou čáru a slovo „vypnuto“, i v Přehledu. Nefunkční server je červený.",
+      "Menu ukazuje obě čísla blokovaných adres: na této proxy a na routeru MikroTik.",
+      "Podíl serveru zůstává na řádku s adresou i u IPv6.",
+      "Rada přidat paměť počítala paměť sdílenou procesy nginx mnohokrát. Teď počítá, co se opravdu používá."
+    ]
+  },
   "1.25.0": {
     "en": [
       "The picture of requests is animated anew and has six looks: stream, particles (the default), metro, optical fibres, conveyor and pulse. Choose one in Settings, Appearance; each shows itself there, also with a server that is down. It is used in Overview, at TCP/UDP ports, load balancing, in wizards and at blocked addresses.",

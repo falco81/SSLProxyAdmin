@@ -35,6 +35,13 @@ def use(f, ch):
     return {k: v for k, v in {**f, **ch}.items() if v is not None}
 
 
+def test_memory_need():
+    gb = 1 << 30
+    assert agent.memory_need(int(1.5 * gb), int(1.1 * gb)) < 3 * gb      # a machine with 7.5 GB and 6 GB free gets no warning
+    assert agent.memory_need(5 * gb, 4 * gb) > 9 * gb
+    assert agent.memory_need(0, 0) == 2 * gb
+
+
 def test_parser():
     for p, t in fixture().items():
         if "/waf/" not in p:
@@ -695,8 +702,13 @@ def test_names():
                 break
             time.sleep(.02)
         assert names.among(o) == {"192.0.2.7": "web-7.example.com", "2001:db8::1": "v6.example.org"}
-        with store.connect() as c:
-            assert store.one(c, "SELECT name FROM names WHERE ip='192.0.2.7'")["name"] == "web-7.example.com"
+        for _ in range(250):                                                        # written a moment after it is known
+            with store.connect() as c:
+                x = store.one(c, "SELECT name FROM names WHERE ip='192.0.2.7'")
+            if x:
+                break
+            time.sleep(.02)
+        assert x["name"] == "web-7.example.com"
     finally:
         socket.gethostbyaddr = old
         store.DB = db

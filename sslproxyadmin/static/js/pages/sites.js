@@ -4,7 +4,8 @@ import { Countries } from "./geoip.js";
 import { SiteTls, SiteCa } from "./certs.js";
 import { OutTls } from "./outtls.js";
 import { ClientCert } from "./clientcert.js";
-import { PickGroup, openPort } from "./balance.js";
+import { PickGroup, Split, openPort } from "./balance.js";
+import { known } from "../flow.js";
 import { PathMore, Speed, Headers, Memory } from "./delivery.js";
 import { BackendTest } from "./backend.js";
 import { t, tn, nf } from "../i18n.js";
@@ -13,13 +14,22 @@ const clone = x => JSON.parse(JSON.stringify(x));
 export const WAF = () => ({ on: t("WAF blocks"), detect: t("WAF only records"), off: t("WAF is off") });
 const wk = { on: "good", detect: "warn", off: "bad" };
 export function Sites({ start = "" }) {
-  const [make, sm] = useState(start), c = useApi(() => api("/certs").catch(() => null)), s = useApi(() => api("/sites")), o = useApi(() => api("/overview"), [], 20000);
+  const [make, sm] = useState(start), c = useApi(() => api("/certs").catch(() => null)), s = useApi(() => api("/sites")), o = useApi(() => api("/overview"), [], 10000), pl = useApi(() => api("/balance"), [], 10000);
   const done = ok => { sm(""); start ? go("/sites") : ok && s.reload(true); };
   return html`<${Head} lay=${7} title=${t("Websites")} sub=${t("Everything published through this proxy.")}><${New} easy=${() => sm("easy")} adv=${() => sm("adv")}/></${Head}>${make && can("operator") && s.data && !c.loading && (make === "easy" ? html`<${SiteWizard} d=${s.data} certs=${c.data?.list} close=${done}/>` : html`<${Publish} d=${s.data} certs=${c.data?.list} close=${done}/>`)}
-  <${State} s=${s}>${d => html`<div class="sites">${d.sites.map(x => { const up = x.locations.filter(l => l.kind === "proxy"), tg = [...new Set(up.map(l => l.target))], b = o.data?.backends || {}, down = tg.filter(u => b[(u.match(/^https?:\/\/[^/]+/) || [])[0]]?.ok === false);
-    return html`<a class=${"site" + (x.enabled ? "" : " off")} href=${x.admin ? "/settings?tab=access" : "/sites/" + x.id} key=${x.id}><div class="stack-s"><h2>${x.names[0]}</h2>${x.names.length > 1 && html`<span class="dim small any">${x.names.slice(1).join(", ")}</span>`}</div>
-      <div class="stack-s to">${x.admin ? html`<span style="font-family:var(--text)">${t("This administration")}</span>` : tg.length ? tg.slice(0, 3).map(u => html`<span class="row"><span class=${"dot " + (down.includes(u) ? "bad" : b[(u.match(/^https?:\/\/[^/]+/) || [])[0]] ? "good" : "")} title=${down.includes(u) ? t("does not answer") : ""}></span><span class="any"><span class="ipa">${u}</span><${Ptr} ip=${u}/></span></span>`) : html`<span>${t("no backend")}</span>`}</div>
-      <div class="tags">${x.enabled ? html`${x.admin ? html`<span class="tag good"><${Ico} n="lock"/>${t("Own networks only")}</span>` : html`<span class=${"tag " + wk[x.waf]}>${WAF()[x.waf]}</span><span class=${"tag " + (x.geo.mode === "off" ? "warn" : "good")}><${Ico} n="globe"/>${x.geo.mode === "inherit" ? (d.geo.mode === "allow" ? d.geo.countries.join(" ") : t("all except {l}", { l: d.geo.countries.join(" ") || "…" })) : x.geo.mode === "off" ? t("whole world") : x.geo.mode === "allow" ? x.geo.countries.join(" ") : t("all except {l}", { l: x.geo.countries.join(" ") })}</span>${x.mtls && html`<span class="tag info"><${Ico} n="fingerprint"/>${x.cert.scope === "ask" ? t("Client certificate if there is one") : x.cert.scope === "only" ? t("Client certificate for some paths") : t("Client certificate")}</span>`}`}` : html`<span class="tag">${t("Switched off")}</span>`}</div></a>`; })}</div>`}</${State}>`;
+  <${State} s=${s}>${d => html`<div class="two sitegrid">${d.sites.map(x => html`<${Card} key=${x.id} x=${x} d=${d} o=${o.data} pools=${pl.data?.pools}/>`)}</div>`}</${State}>`;
+}
+/** One website: where its requests go and whether the servers answer. */
+function Card({ x, d, o, pools }) {
+  const url = new Map(), l = [], via = [], b = o?.backends || {}, down = o?.nginx && o.nginx !== "active";
+  for (const u of new Set(x.locations.filter(l => l.kind === "proxy").map(l => l.target))) {
+    const [base, host] = u.match(/^https?:\/\/([^/]+)/i) || []; if (!host) continue; const g = pools?.find(p => p.name === host.replace(/:\d+$/, ""));
+    if (g) via.push(u), g.servers.forEach(s => url.has(s.addr) || (url.set(s.addr, () => known(s.addr)), l.push(s)));
+    else { url.set(u, () => b[base] || null); l.push({ addr: u }); }
+  }
+  return html`<a class=${"panel sitecard" + (x.enabled ? "" : " offp")} href=${x.admin ? "/settings?tab=access" : "/sites/" + x.id}><div class="ph"><h2 class="any">${x.names[0]}</h2>${!x.enabled && html`<span class="tag">${t("Switched off")}</span>`}${x.locations.some(l => l.kind === "proxy" && pools?.some(p => p.name === l.target.match(/^https?:\/\/([^/:]+)/i)?.[1])) && html`<span class="tag"><${Ico} n="route"/>${t("Group")}</span>`}</div><div class="pb stack">${x.names.length > 1 && html`<p class="dim small any">${x.names.slice(1).join(", ")}</p>`}${via.map(u => html`<p class="mono small any">${u}</p>`)}
+    ${x.admin ? html`<${Split} servers=${[{ addr: t("This administration") }]} state=${() => ({ ok: !down })}/>` : l.length ? html`<${Split} servers=${l} off=${!x.enabled} state=${a => down ? { ok: false } : url.get(a)?.()}/>` : html`<p class="dim">${t("no backend")}</p>`}
+    ${x.enabled && html`<div class="tags">${x.admin ? html`<span class="tag good"><${Ico} n="lock"/>${t("Own networks only")}</span>` : html`<span class=${"tag " + wk[x.waf]}>${WAF()[x.waf]}</span><span class=${"tag " + (x.geo.mode === "off" ? "warn" : "good")}><${Ico} n="globe"/>${x.geo.mode === "inherit" ? (d.geo.mode === "allow" ? d.geo.countries.join(" ") : t("all except {l}", { l: d.geo.countries.join(" ") || "…" })) : x.geo.mode === "off" ? t("whole world") : x.geo.mode === "allow" ? x.geo.countries.join(" ") : t("all except {l}", { l: x.geo.countries.join(" ") })}</span>${x.mtls && html`<span class="tag info"><${Ico} n="fingerprint"/>${x.cert.scope === "ask" ? t("Client certificate if there is one") : x.cert.scope === "only" ? t("Client certificate for some paths") : t("Client certificate")}</span>`}`}</div>`}</div></a>`;
 }
 const EMPTY = { names: [""], enabled: true, locations: [{ mod: "", path: "/", kind: "proxy", target: "https://", code: "" }], mtls: false, links: false, waf: "on", pl: 0, geo: { mode: "inherit", countries: [] }, body: "100m", buffering: true, timeout: "120s", verify: false };
 import { Publish } from "./publish.js";
