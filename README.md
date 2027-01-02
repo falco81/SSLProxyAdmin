@@ -9,7 +9,7 @@
 
 ## What it does
 
-- **Publishes sites.** A wizard asks for the name, the servers, who may enter and what kind of application it is, and sets everything else by good practice. Every site is redirected from http to https.
+- **Publishes sites.** A wizard asks for the name, the servers, who may enter and what kind of application it is, and sets everything else by good practice. Every site is redirected from http to https; it can be turned off for one site, and its name then does not answer on port 80.
 - **Balances load** among groups of servers for websites (L7) and ports (L4): in turn, by load, by address or page, with weights, backup servers, maintenance and cookies that keep a visitor on one server.
 - **Checks servers of groups** actively: a request with a chosen method, headers and body, expected codes and text, or a TCP, UDP or ping check. A broken server is taken out of use and returns by itself.
 - **Tests a backend** with a real request, step by step from the name to the page, explains why visitors would get error 502 and offers a repair.
@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.35.0.tar.gz
-tar xzf sslproxyadmin-1.35.0.tar.gz
-bash sslproxyadmin-1.35.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.36.0.tar.gz
+tar xzf sslproxyadmin-1.36.0.tar.gz
+bash sslproxyadmin-1.36.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.

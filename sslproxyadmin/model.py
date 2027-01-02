@@ -423,6 +423,22 @@ def _path(files: dict, slug: str, s: Node, n: Node, i: int) -> dict:
     return o
 
 
+PLAIN = re.compile(r"\n[ \t]*#@ http off[ \t]*(?=\n)")           # a site without the way from http to https
+
+
+def _http(s: Node) -> bool:
+    return not any(PLAIN.search(n.pre) for n in s.all("server_name"))
+
+
+def _http_write(s: Node, on: bool) -> None:
+    for n in s.all("server_name"):
+        n.pre = PLAIN.sub("", n.pre)
+    if not on:
+        n = s.all("server_name")[0]
+        i = n.pre.rfind("\n")
+        n.pre = n.pre[:i] + "\n" + s.indent() + "#@ http off" + (n.pre[i:] if i >= 0 else "\n" + s.indent())
+
+
 def sites(files: dict) -> list[dict]:
     from . import vip
     g, out, va = geo_read(files), [], vip.read(files)
@@ -444,7 +460,7 @@ def sites(files: dict) -> list[dict]:
             w = waf_site(files, slug) if rules else {"mode": "off", "pl": 0, "exceptions": []}
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
-            out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
+            out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN, "http": _http(s),
                         "locations": [_path(files, slug, s, n, k) for k, n in enumerate(s.all("location")) if not delivery.is_mirror(n)], "deliver": delivery.site_read(files, s), "mtls": bool(_asks(s)), "signin": login.of_site(files, s, slug), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
@@ -757,6 +773,8 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     root = parse(f[path])
     s = [n for n in root.block if n.name == "server"][idx]
     s.put("server_name", *names)
+    if d.get("http") is not None and bool(d["http"]) != _http(s):
+        _http_write(s, bool(d["http"]))
     # client certificate: must be before site-common, nginx does not mind, people do
     inc, own = _asks(s), d.get("tls") if isinstance(d.get("tls"), dict) else {}
     ca = str(own.get("ca") if own.get("ca") is not None else site_tls(files, s)["ca"])
@@ -904,8 +922,8 @@ def site_delete(files: dict, sid: str) -> dict:
 
 
 def redirects(files: dict) -> dict:
-    """Every switched-on site is redirected from http to https. The administration has its own redirect in 15-admin.conf, only for own networks."""
-    names = [n for s in sites(files) if s["enabled"] and not s["admin"] for n in s["names"]] or ["none.invalid"]
+    """Every switched-on site is redirected from http to https, unless it has this turned off; then port 80 closes the connection as for an unknown name. The administration has its own redirect in 15-admin.conf, only for own networks."""
+    names = [n for s in sites(files) if s["enabled"] and not s["admin"] and s["http"] for n in s["names"]] or ["none.invalid"]
     root = parse(files.get(DEFAULT, ""))
     for s in root.block:
         ls = _listens(s) if s.name == "server" else []

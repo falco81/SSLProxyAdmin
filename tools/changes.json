@@ -1,4 +1,14 @@
 {
+  "1.36.0": {
+    "en": [
+      "Websites: redirecting from http to https can be turned off for each website, also when it is being made. It is on everywhere, as before.",
+      "Websites: settings of a website show at the top which certificate visitors get and whether it is the default one."
+    ],
+    "cs": [
+      "Weby: přesměrování z http na https jde u každého webu vypnout, i při jeho zakládání. Všude je zapnuté jako dosud.",
+      "Weby: nastavení webu hned nahoře ukazuje, jaký certifikát dostanou návštěvníci a jestli je to ten výchozí."
+    ]
+  },
   "1.35.0": {
     "en": [
       "Client certificates of a website have their own large window: details of each, search, filters by state, sorting and pages, also for thousands. They can be allowed, blocked and deleted one by one, many at once or all. Deleting clears only the list.",

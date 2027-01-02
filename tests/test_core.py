@@ -78,6 +78,22 @@ def test_sites():
         assert refuses(model.site_save, f, None, {**new, "locations": [{"path": bad, "kind": "return", "code": "404"}]}), bad
 
 
+def test_http_to_https():
+    f = fixture()
+    f = use(f, model.site_save(f, None, {"names": ["app.example.com", "www.example.com"], "locations": [{"path": "/", "kind": "proxy", "target": "https://192.0.2.5"}]})[0])
+    of = lambda g: next(s for s in model.sites(g) if s["id"] == "app")
+    path, names = of(f)["file"], lambda g: {n for s in model.parse(g[model.DEFAULT]).all("server") for n in s.get("server_name")}
+    assert all(s["http"] for s in model.sites(f)) and {"app.example.com", "www.example.com"} <= names(f)
+    g = use(f, model.site_save(f, "app", {**of(f), "http": False})[0])
+    assert not of(g)["http"] and "    #@ http off\n    server_name" in g[path] and names(f) - names(g) == {"app.example.com", "www.example.com"}
+    s = {k: v for k, v in of(g).items() if k != "http"}
+    assert model.site_save(g, "app", s)[0] == {} and model.site_save(g, "app", of(g))[0] == {}          # not named, not changed
+    other = next(s for s in model.sites(g) if s["id"] != "app" and not s["admin"])
+    assert "app.example.com" not in names(use(g, model.site_save(g, other["id"], {**other, "enabled": False})[0]))      # a change of another site does not turn it on
+    b = use(g, model.site_save(g, "app", {**of(g), "http": True})[0])
+    assert b[path] == f[path] and names(b) == names(f)
+
+
 def test_times_in_log():
     line = '192.0.2.1 [CZ] - - [01/Jan/2027:10:00:00 +0000] "GET /a?b=1 HTTP/2.0" 200 10 "-" "curl/8 ut=9" TLSv1.3 rt=0.500 up=192.0.2.9:80, 192.0.2.8:80 us=502, 200 sh= id=ab12-cd34-ef56'
     r = collect.parse_access(line)

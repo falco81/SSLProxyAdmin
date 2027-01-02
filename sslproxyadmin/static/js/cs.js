@@ -4020,5 +4020,16 @@ export const CS = {
   "Allow all that are right": "Povolit všechny správné",
   "Find a certificate and allow it": "Najít certifikát a povolit ho",
   "Allow at least one certificate, otherwise the website cannot be saved.": "Povol aspoň jeden certifikát, jinak web nepůjde uložit.",
+  "Send visitors from http to https": "Přesměrovat návštěvníky z http na https",
+  "Without it an address typed with http:// does not answer. The site itself is never shown without encryption.": "Bez toho adresa napsaná s http:// neodpoví. Samotný web se bez šifrování neukáže nikdy.",
+  "An address typed with http:// does not answer": "Adresa napsaná s http:// neodpoví",
+  "only https": "jen https",
+  "Only when the server asks the proxy for a client certificate. Visitors do not see it, theirs is in Certificate and encryption.": "Jen když server chce po proxy klientský certifikát. Návštěvníci ho nevidí, ten jejich je v části Certifikát a šifrování.",
+  "default for all sites": "výchozí pro všechny weby",
+  "This site has its own certificate": "Web má vlastní certifikát",
+  "Default certificate, the site has no own": "Výchozí certifikát, web nemá vlastní",
+  "This site has no certificate of its own, so it uses the default one for all sites.": "Web nemá vlastní certifikát, proto používá výchozí pro všechny weby.",
+  "Default: {n}": "Výchozí: {n}",
+  "Certificate for visitors": "Certifikát pro návštěvníky",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"], signature: ["signatura", "signatury", "signatur"], list: ["seznam", "seznamy", "seznamů"] };
