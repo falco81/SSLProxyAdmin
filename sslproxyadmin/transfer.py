@@ -10,7 +10,7 @@ import os
 import re
 import time
 
-from . import agent, balance, model, ngx, remote, shield, store, targets
+from . import agent, balance, delivery, model, ngx, remote, shield, store, targets
 from .release import number
 from .remote import RemoteError
 from .store import connect, one, rows
@@ -160,6 +160,12 @@ def needs(chosen: set, ed: dict, here: dict, paths: set) -> set:
             for m in re.findall(r"proxy_pass\s+\w+://([\w.-]+)", t):
                 if m in groups and not any(re.search(rf"\bupstream\s+{re.escape(m)}\b", h) for h in here.values()):
                     add.add(groups[m])
+            if "$to_" in t and p.startswith(model.CONF + "/"):
+                add.add(delivery.routes_file(model.slug_of(p)))
+            if re.search(r"^\s*proxy_cache\s+spa;", t, re.M):
+                add.add(delivery.CACHE)
+            if delivery.routes_slug(p):
+                add |= {groups[m] for m in re.findall(r'"(?:to|group)": "([\w.-]+)"', t) if m in groups and not any(re.search(rf"\bupstream\s+{re.escape(m)}\b", h) for h in here.values())}
         add = {p for p in add if p in paths and p not in here and p not in chosen and p not in more}
         if not add:
             return more

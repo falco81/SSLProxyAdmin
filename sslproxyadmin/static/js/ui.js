@@ -30,7 +30,7 @@ export function CC({ c, ip, state = "" }) {
   return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : html`<${Ico} n="globe"/>`}</span>`;
 }
 /** An address: the flag, the address and under it its whole name. Children follow the address on the first line. */
-export const Ip = ({ a, c, q, none, flag = true, children }) => html`<span class=${"ipx" + (flag ? "" : " nf")}>${flag && html`<${CC} c=${c} ip=${bareIp(a) || a}/>`}<span class="ipt"><span class="mono ipa">${q ? html`<${Mark} s=${a} q=${q}/>` : a}</span>${children}</span><${Ptr} ip=${a} none=${none}/></span>`;
+export const Ip = ({ a, c, q, flag = true, children }) => html`<span class=${"ipx" + (flag ? "" : " nf")}>${flag && html`<${CC} c=${c} ip=${bareIp(a) || a}/>`}<span class="ipt"><span class=${"mono ipa" + (String(a).length > 34 ? " long" : "")}>${q ? html`<${Mark} s=${a} q=${q}/>` : a}</span>${children}</span><${Ptr} ip=${a}/></span>`;
 let uid = 0;
 export function Field({ label, hint, children }) {
   const [id] = useState(() => "f" + ++uid), ch = [children].flat().filter(Boolean)[0]; if (ch?.props) { ch.props.id ??= id; if (hint) ch.props["aria-describedby"] = id + "h"; }

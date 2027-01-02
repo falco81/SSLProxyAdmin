@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.23.0.tar.gz
-tar xzf sslproxyadmin-1.23.0.tar.gz
-bash sslproxyadmin-1.23.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.24.0.tar.gz
+tar xzf sslproxyadmin-1.24.0.tar.gz
+bash sslproxyadmin-1.24.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -129,6 +129,19 @@ A server can have up to six checks and work when all of them, or at least a chos
 The memory of visitors belongs to nginx on this server. It survives a reload of the configuration, not a restart of nginx. Published ports have no such memory in nginx: for them the server is calculated from the address, without a time. nginx also cannot start a returned server slowly or keep requests in a queue when all servers are full.
 
 What nginx has no directive for is a comment in the group in `/etc/nginx/conf.d/05-pools.conf`: settings of checks and the order of servers. Settings of failures are written to `/etc/nginx/snippets/lb-NAME.conf`, which paths leading to the group include; a path with its own `proxy_next_upstream` or timeouts keeps them. Changes made by checks are listed in Load balancing and not in the history.
+
+### How websites and ports deliver
+
+| | Website (L7) | TCP/UDP port (L4) |
+|---|---|---|
+| Visitors | HTTP/2, **HTTP/3** (UDP 443 is offered to the firewall), compression, times for slow visitors | own certificate, versions of TLS, ciphers, ALPN and client certificates when TLS ends here |
+| Rules to another group | share of visitors, country, network, browser, language, cookie, header, parameter, kind of request | share of visitors, country, network |
+| Limits | size of uploads, speed of downloads, times for each path | speed both ways, connections from one address, packets of a session |
+| To the server | host name, real address, own headers, HTTP/1.0 to HTTP/2, copies of requests to another group | verification of its certificate, PROXY protocol sent and accepted |
+| Memory of answers | scripts, styles and fonts, or everything public; old answers help when the server fails | |
+
+Answers are remembered in `/var/cache/nginx/spa`. Requests with a sign-in are never answered from memory; those with a cookie get only scripts, styles and fonts from it, and an answer that the server marks as private is not kept.
+Rules of a site are in `/etc/nginx/conf.d/11-to-SITE.conf` and its own headers for the server in `/etc/nginx/snippets/proxy-SITE.conf`, made from `proxy.conf`.
 
 ## Encryption with servers
 

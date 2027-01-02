@@ -29,6 +29,13 @@ const { chromium } = require("playwright");
       await p.locator(".head button").first().click(); const D = "[data-layer] ", T = p.locator(D + "[role=tab]");
       for (let i = 0; i < await T.count(); i++) { await T.nth(i).click(); const c = p.locator(D + ".choice button, " + D + "label.sw input"); for (let k = 0; k < Math.min(await c.count(), 24); k++) { at = `${u} > new group, ${i + 1}, choice ${k + 1}`; views++; await c.nth(k).click({ force: true }); await p.waitForTimeout(40); if (!await T.count()) return fail("the form disappeared"); } }
     }
+    if (u === "/sites" || u === "/ports") {                      // the advanced form of a new site and a new port, with everything unfolded
+      await p.locator(".head button").first().click(); await p.waitForTimeout(400); const D = "[data-layer] ", add = p.locator(D + "details.outt .btn.s:has(svg)");
+      const open = () => p.evaluate(() => document.querySelectorAll("[data-layer] details").forEach(x => { x.open = true; })); await open();
+      if (u === "/ports") { await p.locator(D + ".choice button").nth(1).click(); await open(); }
+      for (let k = 0; k < Math.min(await add.count(), 3); k++) { at = `${u} > new, button ${k + 1}`; views++; await add.nth(k).click(); await p.waitForTimeout(60); await p.keyboard.press("Escape"); if (!await p.locator(D + "details.outt").count()) { await p.locator(".head button").first().click(); await p.waitForTimeout(300); await open(); } }
+      const c = p.locator(D + "details.outt .choice button, " + D + "details.outt label.sw input, " + D + ".spd input"), n = Math.min(await c.count(), 30); for (let k = 0; k < n; k++) { at = `${u} > new, choice ${k + 1}`; views++; if (k < await c.count() && await c.nth(k).isEnabled()) await c.nth(k).click({ force: true }); await p.waitForTimeout(30); if (!await p.locator(D + "details.outt").count()) return fail("the form disappeared"); }
+    }
   }
   console.log(`${views} views, ${bad} problems`); await b.close(); process.exit(bad ? 1 : 0);
 })().catch(e => { console.log(e.message); process.exit(1); });

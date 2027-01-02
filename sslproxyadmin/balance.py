@@ -5,7 +5,7 @@ import ipaddress
 import json
 import re
 
-from . import model, monitor
+from . import delivery, model, monitor
 from .model import CONF, DEFAULT, ETC, GEO, NAME, ModelError, _find, _num, need, network, note
 from .ngx import Node, dump, parse
 
@@ -284,7 +284,12 @@ def again_text(name: str, o: dict) -> str:
 
 def follow_sites(f: dict) -> dict:
     """Files that belong to groups: parts of addresses for persistence, and what paths of sites do when a server of their group fails."""
-    out, gs = {}, pools(f)
+    out = delivery.follow(f)
+    if any("proxy_cache " in t and re.search(r"^\s*proxy_cache\s+spa;", t, re.M) for p, t in f.items() if p.startswith(CONF + "/")) and delivery.CACHE not in f:
+        out[delivery.CACHE] = delivery.cache_text()
+    if DEFAULT in f:
+        out.update(delivery.quic(f, DEFAULT))
+    gs = pools(f)
     t = net_maps("".join(v for p, v in f.items() if p.startswith(CONF + "/") and p != KEYS and "$lb_net_" in v))
     t = "# PARTS OF ADDRESSES for persistence of groups - made by SSLProxyAdmin, changes made here are lost\n" + t if t else None
     if t != f.get(KEYS):
@@ -300,7 +305,7 @@ def follow_sites(f: dict) -> dict:
         root = parse(v)
         for srv in root.all("server"):
             for n in srv.all("location"):
-                m = re.match(r"https?://([^/:;$]+)", (n.get("proxy_pass") or [""])[0])
+                m = re.match(r"https?://([^/:;$]+)", delivery.base(f, model.slug_of(p), (n.get("proxy_pass") or [""])[0]))
                 q = f"{FAILS}{m[1]}.conf" if m else ""
                 own = any(n.all(k) for k in AGAIN_NAMES) or any(x.args == ["snippets/proxy.conf"] for x in n.all("include"))
                 want = short(q) if q in texts and not own else None
@@ -315,10 +320,15 @@ def follow_sites(f: dict) -> dict:
     return out
 
 
+def _elsewhere(more) -> set:
+    """Groups that get a part of visitors or copies of requests."""
+    return {r["group"] for r in (more or {}).get("rules") or []} | {(more or {}).get("mirror")} - {"", None}
+
+
 def pools(files: dict) -> list[dict]:
     out, ps = [], ports(files)
     for p in sorted(files):
-        if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p]:
+        if not p.startswith(CONF + "/") or not p.endswith(".conf") or "upstream" not in files[p] or delivery.routes_slug(p):
             continue
         for n in parse(files[p]).block:
             if n.name == "upstream":
@@ -333,7 +343,7 @@ def pools(files: dict) -> list[dict]:
                     fail = {}
                 out.append({"name": n.args[0], "file": p, "method": _method(n), "key": _key(n), "servers": sv, "least": int(x.get("least") or 0), "keep": keep, "fail": fail,
                             "keepalive": int(one("keepalive") or 0), "ka_idle": one("keepalive_timeout"), "ka_time": one("keepalive_time"), "ka_requests": int(one("keepalive_requests") or 0),
-                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)], "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
+                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)], "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) or n.args[0] in _elsewhere(l.get("more")) for l in s["locations"])]})
     return out
 
 
@@ -402,13 +412,14 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
     if old and old != name:                                      # sites that use it follow the new name
         for f, t in files.items():
             if f.startswith(CONF) and f != p:
-                x = re.sub(r"(https?://)" + re.escape(old) + r"(?=[/;\s])", r"\1" + name, t)
+                x = re.sub(r"(https?://)" + re.escape(old) + r"(?=[/;\s$])", r"\1" + name, t)
                 if x != t:
                     out[f] = x
             elif f.startswith(STREAM + "/20-"):
                 x = re.sub(r"\blb_" + re.escape(old) + r"(?![\w-])", "lb_" + name, t.replace(f'"group": "{old}"', f'"group": "{name}"'))
                 if x != t:
                     out[f] = x
+        out.update(delivery.routes_rename({**files, **out}, old, name))
     return {f: t for f, t in out.items() if files.get(f) != t}
 
 
@@ -462,18 +473,19 @@ def ports(files: dict) -> list[dict]:
     return out
 
 
-PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "out", "timeout", "connect", "conn", "responses", "cert")
+PORT_KEYS = ("name", "note", "listen", "proto", "family", "kind", "group", "servers", "method", "routes", "access", "countries", "nets", "proxy_protocol", "tls_backend", "out", "timeout", "connect", "conn", "responses", "cert",
+             "tls", "accept", "up", "down", "alive", "half", "tries", "tries_time", "requests", "verify", "verify_name", "nolog", "buffer", "rules")
 ACCESS = ("own", "same", "allow", "block", "any", "nets")
 
 
 def port_groups(d: dict) -> set:
     """Names of groups from Load balancing that a port leads to."""
-    return {x["group"] for x in [d, *d.get("routes", [])] if x.get("group")}
+    return {x["group"] for x in [d, *d.get("routes", []), *(d.get("rules") or [])] if x.get("group")}
 
 
 def port_servers(d: dict, groups: dict) -> list[dict]:
     """All servers behind a port, its own and those of its groups."""
-    return [s for x in [d, *d.get("routes", [])] for s in (groups.get(x["group"], {}).get("servers", []) if x.get("group") else x.get("servers") or [])]
+    return [s for x in [d, *d.get("routes", []), *(d.get("rules") or [])] for s in (groups.get(x["group"], {}).get("servers", []) if x.get("group") else x.get("servers") or [])]
 
 
 def stream_groups(files: dict) -> str | None:
@@ -523,6 +535,9 @@ def _port_text(d: dict, v6: bool) -> str:
             maps += "".join(f"    {n:<30} {'lb_' + r['group'] if r.get('group') else f'{i}_{k + 1}'};\n" for n in r["names"])
         maps += "}"
         target = f"${i}_to"
+    if d.get("rules"):
+        maps += "\n" + delivery.rules_text(f"{i}_who", d["rules"], target, True).rstrip("\n")
+        target = f"${i}_who"
     a = d["access"]
     if a in ("allow", "block"):
         ok = a == "allow"
@@ -535,12 +550,24 @@ def _port_text(d: dict, v6: bool) -> str:
     s = Node("server", [], [], "\n")
     s.tail = "\n"
     for addr in {"4": [""], "6": ["[::]:"]}.get(d.get("family") or "", ["", *(["[::]:"] if v6 else [])]):
-        s.add("listen", addr + d["listen"], *(["udp"] if u else []), *(["ssl"] if d["kind"] == "tls" else []), *(["reuseport"] if u else []))
+        s.add("listen", addr + d["listen"], *(["udp"] if u else []), *(["ssl"] if d["kind"] == "tls" else []), *(["reuseport"] if u else []), *(["proxy_protocol"] if d.get("accept") else []), *(["so_keepalive=on"] if d.get("alive") and not u else []))
+    for n in d.get("accept") or []:
+        s.add("set_real_ip_from", n)
     if d["kind"] == "tls":
         s.add("ssl_certificate", d["cert"][0])
         s.add("ssl_certificate_key", d["cert"][1])
-        s.add("ssl_protocols", "TLSv1.2", "TLSv1.3")
-        s.add("ssl_session_cache", "shared:L4TLS:5m")
+        o = d.get("tls") or {}
+        s.add("ssl_protocols", *(o.get("protocols") or "TLSv1.2 TLSv1.3").split())
+        if o.get("ciphers"):
+            s.add("ssl_ciphers", o["ciphers"])
+            s.add("ssl_prefer_server_ciphers", "on")
+        if o.get("alpn"):
+            s.add("ssl_alpn", *o["alpn"].split())
+        if o.get("ca"):
+            s.add("ssl_client_certificate", o["ca"])
+            s.add("ssl_verify_client", "on")
+            s.add("ssl_verify_depth", 3)
+        s.add("ssl_session_cache", f"shared:{i}:1m" if (d.get("tls") or {}).get("ca") else "shared:L4TLS:5m")
     if d["kind"] == "sni":
         s.add("ssl_preread", "on")
     if d.get("conn"):
@@ -552,8 +579,25 @@ def _port_text(d: dict, v6: bool) -> str:
         for k, v in (d.get("out") or {}).items():
             if v:
                 s.add(model.OUT_TLS[k], *v.split())
+        if d.get("verify"):
+            s.add("proxy_ssl_verify", "on")
+            s.add("proxy_ssl_verify_depth", 3)
+            s.add("proxy_ssl_trusted_certificate", model.CA_BUNDLE)
+        if d.get("verify_name"):
+            s.add("proxy_ssl_name", d["verify_name"])
+            s.add("proxy_ssl_server_name", "on")
     if d.get("proxy_protocol"):
         s.add("proxy_protocol", "on")
+    for k, n in (("up", "proxy_upload_rate"), ("down", "proxy_download_rate"), ("tries_time", "proxy_next_upstream_timeout"), ("buffer", "proxy_buffer_size"), ("requests", "proxy_requests")):
+        if d.get(k):
+            s.add(n, d[k])
+    if d.get("tries"):
+        s.add("proxy_next_upstream", "off") if d["tries"] == 1 else s.add("proxy_next_upstream_tries", d["tries"])
+    for k, n in (("alive", "proxy_socket_keepalive"), ("half", "proxy_half_close")):
+        if d.get(k):
+            s.add(n, "on")
+    if d.get("nolog"):
+        s.add("access_log", "off")
     if u and d.get("responses") not in (None, ""):
         s.add("proxy_responses", d["responses"])
     s.add("proxy_pass", f"${i}_go")
@@ -580,6 +624,7 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     proto, kind = d.get("proto"), d.get("kind") or "plain"
     need(proto in ("tcp", "udp"), "choose TCP or UDP for a port")
     need(kind in ("plain", "tls", "sni") and (proto == "tcp" or kind == "plain"), "TLS works only with TCP")
+    need(proto == "tcp" or 443 not in port_list(l) or not any(s["deliver"]["http3"] for s in model.sites(files)), "port 443 is used by HTTP/3 of websites")
     for p, who in TAKEN.items():
         need(proto == "udp" or p not in port_list(l), f"port {p} is used by {who}")
     fam = str(d.get("family") or "")
@@ -627,6 +672,7 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
     o = {"name": name, "note": note(d.get("note")), "listen": l, "proto": proto, "kind": kind, **lead(d, name), "method": "", "routes": routes, "access": a, "countries": cs, "nets": nets,
          "proxy_protocol": bool(d.get("proxy_protocol")), "tls_backend": bool(d.get("tls_backend")) and proto == "tcp" and kind != "sni", "timeout": str(d.get("timeout") or ""), "connect": str(d.get("connect") or ""),
          "conn": _num(d.get("conn") or 0, 0, 100000, "the number of connections"), "responses": _num(d["responses"], 0, 100000, "the number of answers") if proto == "udp" and d.get("responses") not in (None, "") else ""}
+    o.update(_more(d, o, names))
     if fam:
         o["family"] = fam
     need(o.get("group") or o["servers"] or kind == "sni", "choose a server or a group")
@@ -635,8 +681,16 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         model.out_tls_write(x, d["out"], "")
         o["out"] = {k: v for k, v in model.out_tls(x).items() if v}
     if kind == "tls":
-        t = model.tls_read(files)
-        o["cert"] = [t["cert"], t["key"]]
+        t, own = model.tls_read(files), d.get("tls") if isinstance(d.get("tls"), dict) else {}
+        x = {k: str(own.get(k) or "").strip() for k in ("cert", "key", "protocols", "ciphers", "alpn", "ca")}
+        need(all(not x[k] or model.CERT_FILE.fullmatch(x[k]) for k in ("cert", "key")) and bool(x["cert"]) == bool(x["key"]), "choose a certificate from the list")
+        need(x["protocols"] in model.PROTOCOLS, "unknown versions of TLS")
+        need(not x["ciphers"] or re.fullmatch(r"[A-Za-z0-9:+!@_-]{5,2000}", x["ciphers"]), "wrong list of ciphers")
+        need(re.fullmatch(r"([a-z0-9./-]{1,30}( [a-z0-9./-]{1,30}){0,9})?", x["alpn"]), "names of protocols are divided by spaces, for example h2 http/1.1")
+        need(not x["ca"] or model.CA_FILE.fullmatch(x["ca"]), "choose an authority from the list")
+        o["cert"] = [x["cert"] or t["cert"], x["key"] or t["key"]]
+        if any(x.values()):
+            o["tls"] = {k: v for k, v in x.items() if v}
     out.update(stream_base(files, geo_module))
     if half:
         out[half["file"]] = _port_text(half, "listen [::]" in files.get(DEFAULT, ""))
@@ -644,6 +698,22 @@ def port_save(files: dict, old: str | None, d: dict, geo_module: bool) -> dict:
         out[have[old]["file"]] = None
     out[f"{STREAM}/20-{name}.conf" + ("" if d.get("enabled", True) else ".off")] = _port_text(o, "listen [::]" in files.get(DEFAULT, ""))
     return {p: t for p, t in out.items() if files.get(p) != t}
+
+
+def _more(d: dict, o: dict, have: set) -> dict:
+    """Settings that most ports do not need. Only those that are used are kept."""
+    tcp = o["proto"] == "tcp"
+    x = {k: delivery._size(d.get(k)) for k in ("up", "down", "buffer")}
+    x["accept"] = [network(a) for a in d.get("accept") or [] if str(a).strip()] if tcp else []
+    x.update({k: bool(d.get(k)) for k in ("alive", "nolog")}, half=bool(d.get("half")) and tcp, tries=_num(d.get("tries") or 0, 0, 100, "the number of servers"), tries_time=delivery._time(d.get("tries_time")))
+    x["requests"] = 0 if tcp else _num(d.get("requests") or 0, 0, 100000, "the number of packets")
+    if o["tls_backend"]:
+        x["verify"], x["verify_name"] = bool(d.get("verify")), str(d.get("verify_name") or "").strip().lower()
+        need(not x["verify_name"] or NAME.fullmatch(x["verify_name"]) and "*" not in x["verify_name"], f"{x['verify_name']} is not a host name")
+        need(not x["verify"] or x["verify_name"], "enter the name that is in the certificate of the server")
+    x["rules"] = delivery.rules_clean(d.get("rules"), have, True)
+    need(not x["rules"] or o["kind"] != "sni", "rules cannot be used together with choosing by name")
+    return {k: v for k, v in x.items() if v}
 
 
 def stream_base(files: dict, geo_module: bool) -> dict:

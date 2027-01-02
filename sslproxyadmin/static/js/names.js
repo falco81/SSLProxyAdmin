@@ -1,6 +1,7 @@
 // Names of addresses from DNS. Known ones come with the data, the rest appears a moment later; nothing waits for them.
 import { html, useState, useEffect } from "../vendor/preact-htm.js";
 import { parse } from "./net.js";
+import { t as tr } from "./i18n.js";
 const N = new Map(), subs = new Map(), tries = new Map(); let timer = null, want = new Set();
 const V4 = String.raw`(?<![\w.-])(?:\d{1,3}\.){3}\d{1,3}(?![\w-]|\.\d|\/(?!32\b|\/))`, V6 = String.raw`(?<![\w:.-])(?:[\da-f]{0,4}:){2,7}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})(?![\w:]|\/(?!128\b))`, ADDR = new RegExp(V4 + "|" + V6, "gi");
 const LOOP = /^(127\.|0\.0\.0\.0$|::1?$)/;
@@ -16,7 +17,7 @@ export function learn(o) { for (const [ip, n] of Object.entries(o)) if (n !== nu
 async function look() {
   timer = null; const l = [...want].filter(x => !N.has(x) && subs.has(x)).slice(0, 200); want = new Set([...want].filter(x => !l.includes(x) && !N.has(x) && subs.has(x))); if (!l.length) return;
   try { const r = await fetch("/api/names?ips=" + encodeURIComponent(l.join(","))); if (!r.ok) return; learn((await r.json()).ptr); } catch { return; }
-  let t = 0; l.forEach(x => { if (N.has(x)) return; const n = (tries.get(x) || 0) + 1; tries.set(x, n); if (n < 7) { want.add(x); t = Math.max(t, n); } });
+  let t = 0; l.forEach(x => { if (N.has(x)) return; const n = (tries.get(x) || 0) + 1; tries.set(x, n); if (n < 7) { want.add(x); t = Math.max(t, n); } else subs.get(x)?.forEach(f => f()); });
   if (want.size && !timer) timer = setTimeout(look, 250 * 2 ** Math.max(0, t - 1));
 }
 /** The registered domain is the part that says whose the machine is. */
@@ -33,15 +34,17 @@ export function usePtrs(l) {
 }
 /** The name is never shortened. When it does not fit, it continues on the next line after a dot. */
 const whole = n => { const [a, b] = parts(n), w = x => x.split(/(?<=\.)/).flatMap((y, i) => i ? [html`<wbr/>`, y] : [y]); return html`${a && html`<i>${w(a)}</i><wbr/>`}<b>${w(b)}</b>`; };
-/** Name of an address on its own line, nothing when it has none. */
-export function Ptr({ ip, none = "" }) {
-  const a = bareIp(ip), n = usePtrs([a])(a);
-  return n ? html`<span class="ptr">${whole(n)}</span>` : none && n === "" ? html`<span class="ptr">${none}</span>` : null;
+/** The line under an address: its name, or why there is none. It is always there, so rows have the same height. */
+const line = (a, n) => n ? whole(n) : html`<i class="no">${n === "" || (tries.get(a) || 0) >= 7 ? tr("no name in DNS") : "\u00a0"}</i>`;
+/** Name of an address on its own line. Nothing for a name of a server, it has one already. */
+export function Ptr({ ip }) {
+  const a = bareIp(ip), n = usePtrs([a])(a), s = String(ip || "").trim().replace(/^\w+:\/\//, "").replace(/^\[([^\]]*)\].*$/, "$1");
+  return a ? html`<span class="ptr">${line(a, n)}</span>` : /^[\da-f:.]+\/\d+$/i.test(s) ? html`<span class="ptr"><i class="no">${tr("whole network")}</i></span>` : LOOP.test(s.replace(/^([\d.]+):\d+$/, "$1")) ? html`<span class="ptr"><i class="no">${tr("this server")}</i></span>` : null;
 }
 /** Names of all addresses in a text or a field. One address alone is not repeated. */
 export function Names({ s }) {
-  const l = ipsIn(s), g = usePtrs(l), has = l.filter(a => g(a)), one = l.length === 1 && bareIp(s) === l[0];
-  return has.length ? html`<span class=${"ptrs" + (one ? "" : " many")}>${has.map(a => html`<span class="ptr" key=${a}>${!one && html`<span class="mono">${a}</span>`}${whole(g(a))}</span>`)}</span>` : null;
+  const l = ipsIn(s), g = usePtrs(l), one = l.length === 1 && bareIp(s) === l[0];
+  return l.length ? html`<span class=${"ptrs" + (one ? "" : " many")}>${l.map(a => html`<span class="ptr" key=${a}>${!one && html`<span class="mono">${a}</span>`}${line(a, g(a))}</span>`)}</span>` : null;
 }
 /** The name divided into lines for a drawing, where text does not wrap. */
 export function lines(n, max = 34) { const out = [""]; for (const x of (n || "").split(/(?<=[.-])/)) for (const y of x.match(new RegExp(`.{1,${max}}`, "g")) || []) out[out.length - 1].length + y.length > max ? out.push(y) : out[out.length - 1] += y; return out.filter(Boolean); }

@@ -11,7 +11,7 @@ import time
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from sslproxyadmin import agent, balance, collect, fw, guard, model, ngx, shield  # noqa: E402
+from sslproxyadmin import delivery, agent, balance, collect, fw, guard, model, ngx, shield  # noqa: E402
 
 
 def fixture():
@@ -149,6 +149,8 @@ def test_firewall_of_ports():
     done = fw.write(t, own, False)
     assert f(done, ["192.168.0.0/16"]) is None and last(f(done, [""], "1000-1005")) == [("", "1000:1005")]      # the old rule is replaced
     gone = fw.for_port(done, 4, "published port mail", None, None, [])
+    h3 = fw.read(fw.write(t, fw.for_port(t, 4, "published port HTTP/3", "udp", "443", [""]), False))["rules"]
+    assert [(r["proto"], r["ports"], r["action"]) for r in h3 if r["comment"] == "published port HTTP/3"] == [("udp", "443", "ACCEPT")]
     assert not last(gone) and len(gone) == 3 and fw.for_port(t, 4, "published port mail", None, None, []) is None
 
 
@@ -762,6 +764,77 @@ def test_block_log():
         assert sum(y["stop"] for y in r["series"]) == 2 and sum(y["pass"] for y in r["series"]) == 2
         assert [y["act"] for y in c.blocks(q="person:eve")["rows"]] == ["remove"] and c.blocks(q="-action:add")["total"] == 2
         assert c.values("blocks", "address", "192", (0, 0), "")[0]["k"] == "192.0.2.7"
+
+
+def refused(f, *a):
+    try:
+        f(*a)
+    except (ValueError, ngx.NgxError, ngx.ModelError):
+        return True
+    return False
+
+
+def test_delivery():
+    f = fixture()
+    for n, k in (("blue", 11), ("green", 12), ("shadow", 13)):
+        f = use(f, balance.pool_save(f, None, {"name": n, "servers": [{"addr": f"192.0.2.{k}:443"}]}))
+    rules = [{"by": "share", "value": "10", "group": "green"}, {"by": "header", "name": "X-Beta", "value": "yes, on*", "group": "blue"}, {"by": "net", "value": "192.0.2.7/24", "group": "green"}]
+    site = {"names": ["shop.example.com"], "locations": [
+        {"mod": "", "path": "/", "kind": "proxy", "target": "https://app.example.com", "more": {"rules": rules, "mirror": "shadow", "cache": {"mode": "files", "time": "1h", "stale": True}, "read": "5m", "rate": "2m"}},
+        {"mod": "", "path": "/api/", "kind": "proxy", "target": "https://blue", "more": {"http": "2", "rules": rules[:1]}}],
+        "deliver": {"http3": True, "gzip": 5, "host": "inner.example.com", "real": "append", "out": [["X-Country", "$geoip2_cc"]], "add": [["X-Hello", "there; a"]], "hide": ["Server-Timing"]}}
+    ch, sid = model.site_save(f, None, site)
+    f2 = use(f, balance.follow(f, ch))
+    get = lambda f: next(x for x in model.sites(f) if x["id"] == sid)
+    s, conf = get(f2), f2[f"/etc/nginx/conf.d/20-{sid}.conf"]
+    assert [l["target"] for l in s["locations"]] == ["https://app.example.com", "https://blue"]      # not the variable
+    m = s["locations"][0]["more"]
+    assert m["mirror"] == "shadow" and m["cache"]["mode"] == "files" and m["cache"]["time"] == "1h" and m["read"] == "5m" and m["rules"][2]["value"] == "192.0.2.0/24"
+    d = s["deliver"]
+    assert d["http3"] and d["http2"] and d["gzip"] == 5 and d["host"] == "inner.example.com" and d["add"] == [["X-Hello", "there; a"]] and d["hide"] == ["Server-Timing"]
+    assert "listen 443 quic;" in conf and conf.count("X-Cache") == 1
+    assert f2[balance.DEFAULT].count("quic reuseport") == 2 and delivery.CACHE in f2
+    own = f2[f"/etc/nginx/snippets/proxy-{sid}.conf"]
+    assert own.count("proxy_set_header Host ") == 1 and "$proxy_add_x_forwarded_for" in own
+    # the same form again changes nothing, and neither does a form without the new parts
+    assert not {p for p, t in balance.follow(f2, model.site_save(f2, sid, s)[0]).items() if t != f2.get(p)}
+    old = {k: v for k, v in s.items() if k != "deliver"}
+    old["locations"] = [{k: v for k, v in l.items() if k != "more"} for l in s["locations"]]
+    assert not {p for p, t in balance.follow(f2, model.site_save(f2, sid, old)[0]).items() if t != f2.get(p)}
+    # groups know who uses them, a new name gets everywhere and a used group stays
+    used = {p["name"]: p["used"] for p in balance.pools(f2)}
+    assert set(used) == {"blue", "green", "shadow"} and all(v == ["shop.example.com"] for v in used.values())
+    assert refused(balance.pool_delete, f2, "green") and refused(balance.pool_delete, f2, "shadow")
+    f3 = use(f2, balance.follow(f2, balance.pool_save(f2, "green", {**next(p for p in balance.pools(f2) if p["name"] == "green"), "name": "lime"})))
+    assert [r["group"] for r in get(f3)["locations"][0]["more"]["rules"]] == ["lime", "blue", "lime"] and "green" not in f3[delivery.routes_file(sid)]
+    # the common file changes, the own copy follows
+    f4 = {**f3, delivery.PROXY: f3[delivery.PROXY] + "proxy_set_header X-New 1;\n"}
+    assert "X-New" in balance.follow(f4, {})[f"/etc/nginx/snippets/proxy-{sid}.conf"]
+    # everything goes away with the site
+    f5 = use(f3, balance.follow(f3, model.site_delete(f3, sid)))
+    assert not [p for p in f5 if "shop" in p] and "quic" not in f5[balance.DEFAULT]
+    # what could break out of a value is refused
+    for bad in ({"deliver": {"add": [["X-A", '"; evil']]}}, {"deliver": {"out": [["X-A", "$http_cookie"]]}}, {"deliver": {"add": [["Strict-Transport-Security", "x"]]}}, {"deliver": {"host": "a b"}}):
+        assert refused(model.site_save, f, None, {**site, **bad}), bad
+    for bad in ({"by": "header", "name": "X-A", "value": 'a"; }', "group": "blue"}, {"by": "share", "value": "100", "group": "blue"}, {"by": "net", "value": "nowhere", "group": "blue"}, {"by": "share", "value": "5", "group": "none"}):
+        assert refused(delivery.rules_clean, [bad], {"blue"}), bad
+
+
+def test_port_options():
+    f = fixture()
+    f = use(f, balance.pool_save(f, None, {"name": "blue", "servers": [{"addr": "192.0.2.11:143"}]}))
+    p = {"name": "imaps", "listen": "993", "proto": "tcp", "kind": "tls", "servers": [{"addr": "192.0.2.10:143"}], "access": "any"}
+    plain = use(f, balance.port_save(f, None, p, True))
+    assert not set(balance.ports(plain)[0]) & {"tls", "accept", "up", "rules", "verify"}                # an old port keeps its text
+    o = {**p, "tls": {"cert": "/etc/nginx/cert/a.pem", "key": "/etc/nginx/cert/a.key", "protocols": "TLSv1.3", "alpn": "imap", "ca": "/etc/nginx/client-ca/x.pem"}, "accept": ["192.0.2.0/24"], "up": "1m", "tries": 1, "half": True,
+         "tls_backend": True, "verify": True, "verify_name": "mail.example.com", "rules": [{"by": "share", "value": "20", "group": "blue"}]}
+    g = use(f, balance.port_save(f, None, o, True))
+    t = g["/etc/nginx/stream.d/20-imaps.conf"]
+    for x in ("listen 993 ssl proxy_protocol;", "set_real_ip_from 192.0.2.0/24;", "ssl_certificate /etc/nginx/cert/a.pem;", "ssl_verify_client on;", "proxy_next_upstream off;", "proxy_ssl_verify on;", "proxy_half_close on;", "proxy_upload_rate 1m;", "1 lb_blue;"):
+        assert x in t, x
+    assert not balance.ports(g)[0]["edited"] and balance.pools(g)[0]["ports"] and refused(balance.pool_delete, g, "blue")
+    assert refused(balance.port_save, f, None, {**p, "rules": [{"by": "header", "name": "A", "value": "1", "group": "blue"}]}, True)
+    assert refused(balance.port_save, f, None, {**p, "tls": {"cert": "/etc/passwd", "key": "/etc/passwd"}}, True)
 
 
 if __name__ == "__main__":

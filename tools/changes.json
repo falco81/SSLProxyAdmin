@@ -1,4 +1,20 @@
 {
+  "1.24.0": {
+    "en": [
+      "Websites and TCP/UDP ports offer nearly everything that nginx can do. A website has HTTP/3, compression, headers for the server and for visitors, and for each path a memory of answers, own times and limits, and copies of requests to another group.",
+      "Rules send some visitors to another group of servers: a share of them, by country, network, browser, language, cookie, header or parameter. Good for trying a new version. Ports can do it by share, country and network.",
+      "Ports have their own certificate, versions of TLS, ciphers and client certificates, limits of speed, verification of the server and the real address of a visitor from a balancer in front.",
+      "Wizards ask about speed of a website, encryption of a port and different strength of servers in a group. Advanced forms have all the new settings.",
+      "Every address has a line with its name from DNS, or says that it has none, so rows have the same height. Addresses in the list next to the log are never broken."
+    ],
+    "cs": [
+      "Weby i porty TCP/UDP nabízejí skoro vše, co nginx umí. Web má HTTP/3, kompresi, hlavičky pro server i pro návštěvníky a u každé cesty paměť odpovědí, vlastní časy a limity a kopie požadavků do jiné skupiny.",
+      "Pravidla pošlou některé návštěvníky do jiné skupiny serverů: jejich podíl, podle země, sítě, prohlížeče, jazyka, cookie, hlavičky nebo parametru. Hodí se pro vyzkoušení nové verze. Porty to umí podle podílu, země a sítě.",
+      "Porty mají vlastní certifikát, verze TLS, šifry a klientské certifikáty, limity rychlosti, ověření serveru a skutečnou adresu návštěvníka od balanceru, který je před proxy.",
+      "Průvodci se ptají na rychlost webu, šifrování portu a rozdílný výkon serverů ve skupině. Pokročilé formuláře mají všechna nová nastavení.",
+      "Každá adresa má pod sebou řádek se jménem z DNS, nebo že žádné nemá, takže jsou řádky stejně vysoké. Adresy v seznamu vedle logu se nikdy nezalomí."
+    ]
+  },
   "1.23.0": {
     "en": [
       "Names of addresses from DNS are everywhere: logs, overviews, blocked and allowed addresses, backend servers, groups, ports, tests and forms. A name is never shortened and stands under its address.",

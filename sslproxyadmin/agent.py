@@ -35,7 +35,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, backtest, balance, clientcert, collect, fw, mikrotik, model, monitor, plan, query, release, shield
+from . import __version__, backtest, balance, clientcert, collect, delivery, fw, mikrotik, model, monitor, plan, query, release, shield
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -558,6 +558,25 @@ def op_blocks(a):
             "counts": {"proxy": len(model.block_read(f)), "allowed": len(model.allow_read(f)), "router": ROUTER.count() if ROUTER else 0}}
 
 
+def op_cache(a):
+    """Memory of answers: how much is there, and its clearing. Only the one directory that nginx fills by itself."""
+    n = size = 0
+    for d, _, l in os.walk(delivery.STORE):
+        for x in l:
+            with contextlib.suppress(OSError):
+                p = os.path.join(d, x)
+                size += os.lstat(p).st_blocks * 512
+                if re.fullmatch(r"[0-9a-f]{32}(?:\.\d+)?", x):
+                    n += 1
+                    if a.get("clear"):
+                        os.unlink(p)
+    return {"files": 0 if a.get("clear") else n, "bytes": 0 if a.get("clear") else size, "cleared": n if a.get("clear") else 0, "free": shutil.disk_usage("/var/cache").free, **delivery.cache_read({delivery.CACHE: read(delivery.CACHE)})}
+
+
+def op_cache_clear(_):
+    return op_cache({"clear": True})
+
+
 hints: dict = {}
 
 
@@ -967,7 +986,7 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
     d, cas = ca_path(), []
     for p in dict.fromkeys([*([d] if d else []), *sorted(glob.glob(model.ETC + "/client-ca/*"))]):
         if p == d or model.CA_FILE.fullmatch(p):
-            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p]})
+            cas.append({"id": os.path.basename(p).rsplit(".", 1)[0], "path": p, "chain": cert_info(read(p)), "default": p == d, "linked": os.path.islink(p), "used": [s["names"][0] for s in sites if s["mtls"] and (s["tls"]["ca"] or d) == p] + [x["name"] for x in balance.ports(files) if (x.get("tls") or {}).get("ca") == p]})
     return certs, cas
 
 

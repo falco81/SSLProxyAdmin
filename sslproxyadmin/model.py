@@ -11,7 +11,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import clientcert
+from . import clientcert, delivery
 from .ngx import ModelError, Node, NgxError, dump, need, parse, quote
 
 ETC = "/etc/nginx"
@@ -410,6 +410,13 @@ def _loc(n: Node, i: int) -> dict:
     return o
 
 
+def _path(files: dict, slug: str, s: Node, n: Node, i: int) -> dict:
+    o = _loc(n, i)
+    if o["kind"] == "proxy":
+        o.update(target=delivery.base(files, slug, o["target"]), more=delivery.loc_read(files, slug, s, n))
+    return o
+
+
 def sites(files: dict) -> list[dict]:
     g, out = geo_read(files), []
     for path in sorted(files):
@@ -431,7 +438,7 @@ def sites(files: dict) -> list[dict]:
             if s.get("modsecurity", ["off"]) != ["on"]:
                 w["mode"] = "off"
             out.append({"id": slug, "file": path, "index": i, "names": names, "enabled": not path.endswith(".off"), "admin": path == ADMIN,
-                        "locations": [_loc(n, k) for k, n in enumerate(s.all("location"))], "mtls": bool(_asks(s)), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
+                        "locations": [_path(files, slug, s, n, k) for k, n in enumerate(s.all("location")) if not delivery.is_mirror(n)], "deliver": delivery.site_read(files, s), "mtls": bool(_asks(s)), **_cert(files, s), "tls": site_tls(files, s), "common": "snippets/site-common.conf" in inc,
                         "waf": w["mode"], "pl": w["pl"], "exceptions": len(w["exceptions"]), "geo": g["sites"].get(names[0], {"mode": "inherit", "countries": []}),
                         "body": (s.get("client_max_body_size") or ["16m"])[0], "buffering": s.get("proxy_buffering") != ["off"],
                         "timeout": (s.get("proxy_read_timeout") or ["120s"])[0], "verify": s.get("proxy_ssl_verify") == ["on"], "ca": (s.get("proxy_ssl_trusted_certificate") or [CA_BUNDLE])[0], "ssl_name": ssl_name(s), "log": (s.get("access_log") or [""])[0]})
@@ -774,15 +781,28 @@ def site_save(files: dict, sid: str | None, d: dict) -> tuple[dict, str]:
     need(want, "a site needs at least one path")
     keep = {int(l["i"]) for l in want if l.get("i") is not None and 0 <= int(l["i"]) < len(have)}
     for k, n in enumerate(have):
-        if k not in keep:
+        if k not in keep and not delivery.is_mirror(n):
             s.drop(n)
-    seen = set()
+    if isinstance(d.get("deliver"), dict):
+        out.update(delivery.site_write(files, slug, s, d["deliver"]))
+    seen, routes, groups = set(), {}, delivery.groups(files)
     for l in want:
         k = (l.get("mod", ""), str(l.get("path", "")).strip())
         need(k not in seen, f"the path {k[1]} is there twice")
         seen.add(k)
         i = l.get("i")
-        _apply_loc(s, have[int(i)] if i is not None and int(i) in keep else None, l, order)
+        n = have[int(i)] if i is not None and int(i) in keep else None
+        more = l.get("more") if isinstance(l.get("more"), dict) else delivery.loc_read(files, slug, s, n) if n and n.get("proxy_pass") else {}
+        _apply_loc(s, n, l, order)
+        if l.get("kind") == "proxy":
+            delivery.loc_write(files, slug, s, order[-1], more, routes, groups)
+        else:
+            order[-1].remove("mirror", lambda x: x.args[:1] and x.args[0].startswith(delivery.MIRROR))
+    delivery.tidy(s)
+    p, on = delivery.routes_file(slug), bool(d.get("enabled", True))
+    for x, use in ((p, on), (p + ".off", not on)):
+        if use and routes or x in files:
+            out[x] = delivery.routes_text(slug, routes, groups) if use else None
     # WAF of the site
     mode = d.get("waf", "on")
     need(mode in ("on", "detect", "off"), "unknown mode of the WAF")
@@ -832,7 +852,7 @@ def site_delete(files: dict, sid: str) -> dict:
     out: dict = {}
     if len(sv) == 1:
         out[s["file"]] = None
-        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf", clientcert.snippet_path(sid), clientcert.outer_path(sid)):
+        for p in (f"{WAF}/site-{sid}.conf", f"{WAF}/before-{sid}.conf", f"{WAF}/after-{sid}.conf", clientcert.snippet_path(sid), clientcert.outer_path(sid), delivery.routes_file(sid), delivery.routes_file(sid) + ".off", f"{SNIP}/proxy-{sid}.conf"):
             if p in files:
                 out[p] = None
     else:

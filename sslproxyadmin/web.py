@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, balance, clientcert, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer
+from . import __version__, agent, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer
 from .store import audit, connect, init, one, rows, setting
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -372,6 +372,13 @@ def sites(r, d):
     return {"sites": model.sites(f), "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f)}
 
 
+@route("POST", "/cache", "operator")
+def cache_save(r, d):
+    """Size of the memory of answers and how long it keeps what nobody asks for."""
+    f = files()
+    return change(r, f, {delivery.CACHE: delivery.cache_text(str(d.get("size") or "2g").lower(), d.get("keep") or "7d")}, "memory of answers", d)
+
+
 def own_cert(s: dict) -> None:
     """A site names only its certificate, the key that belongs to it is known here."""
     t = s.get("tls")
@@ -577,14 +584,18 @@ def port_save(r, d):
         return {**change(r, f, balance.port_delete(f["files"], d["delete"]), f"port {d['delete']} deleted", d), "extra": list(port_rules(None, d["delete"]))}
     out_key(d["port"].get("out"))
     out_key(d["port"].get("monitor"))
+    out_key(d["port"].get("tls"))
     ch = balance.port_save(f["files"], d.get("old"), d["port"], agent.call("shield_info")["geo_module"])
     return {**change(r, f, ch, f"port {d['port']['name']}", d), "closed": list(port_rules({**d["port"], "id": d["port"]["name"]}))}
+
+
+QUIC = "HTTP/3"                                                 # sites need it, so it is not among published ports
 
 
 @route("POST", "/ports/open", "admin")
 def port_firewall(r, d):
     """Lets a published port through the firewall, on trial like every other change of it."""
-    p = next((p for p in balance.ports(files()["files"]) if p["id"] == d["id"]), None)
+    p = next((p for p in balance.ports(files()["files"]) if p["id"] == d["id"]), None) if d["id"] != QUIC else {"id": QUIC, "proto": "udp", "listen": "443", "access": "any"} if any(s["deliver"]["http3"] and s["enabled"] for s in model.sites(files()["files"])) else None
     if not p and not d.get("close"):
         raise ApiError("this port does not exist any more", 404)
     a = port_rules(p, str(d["id"]))
@@ -882,6 +893,8 @@ proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/cache", "cache")
+proxy("POST", "/cache/clear", "cache_clear", "operator", note="cache cleared")
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
 NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks"}      # answers with names of their addresses
 
