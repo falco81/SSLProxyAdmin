@@ -3810,5 +3810,15 @@ export const CS = {
   "{} failed sign-ins before websites": "neúspěšných přihlášení před weby: {}",
   "failed sign-ins before websites": "neúspěšných přihlášení před weby",
   "First add the authority that issues them, in Certificates.": "Nejdřív v Certifikátech přidej autoritu, která je vydává.",
+  "there are too many files, or they are too large for certificates": "souborů je příliš mnoho, nebo jsou na certifikáty moc velké",
+  "There is no certificate in {l}.": "V {l} není žádný certifikát.",
+  "root authority": "kořenová autorita",
+  "issued by {n}": "vydala {n}",
+  "The authority {l} is missing. The chain has to go up to the root, add its file too.": "Chybí autorita {l}. Řetězec musí vést až ke kořenové, přidej i její soubor.",
+  "The authority that issues the certificates, and all above it up to the root.": "Autorita, která vydává certifikáty, a všechny nad ní až ke kořenové.",
+  "Choose the certificate, its chain and the key together, they are put in order.": "Vyber najednou certifikát, jeho řetězec i klíč, seřadí se samy.",
+  "From files": "Ze souborů",
+  "More files can be chosen at once. PEM, CER, DER or P7B.": "Lze vybrat více souborů najednou. PEM, CER, DER nebo P7B.",
+  "Not needed for certificates of public authorities. More files can be chosen at once.": "Pro certifikáty veřejných autorit není potřeba. Lze vybrat více souborů najednou.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"], signature: ["signatura", "signatury", "signatur"], list: ["seznam", "seznamy", "seznamů"] };

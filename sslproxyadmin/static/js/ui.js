@@ -170,6 +170,8 @@ export function Code({ v, set, readonly, label }) {
 }
 export const copy = async s => { try { await navigator.clipboard.writeText(s); toast(t("Copied")); } catch { fail(new Error(t("The browser did not allow copying"))); } };
 export function saveFile(name, data, type = "application/octet-stream") { const a = document.createElement("a"), u = URL.createObjectURL(new Blob([data], { type })); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+/** More files at once, as Base64. */
+export const pickFiles = accept => new Promise(r => { const i = document.createElement("input"); i.type = "file"; i.multiple = true; i.accept = accept; i.onchange = () => r(Promise.all([...i.files].map(f => new Promise((ok, no) => { const x = new FileReader(); x.onload = () => ok({ name: f.name, data: String(x.result).split(",")[1] || "" }); x.onerror = no; x.readAsDataURL(f); })))); i.click(); });
 export const pickFile = accept => new Promise(r => { const i = document.createElement("input"); i.type = "file"; i.accept = accept; i.onchange = () => r(i.files[0]); i.click(); });
 /** Runs an action once at a time and shows its error. */
 export function useBusy() { const [b, sb] = useState(""); return [b, (k, f) => async () => { if (b) return; sb(k || "x"); try { await f(); } catch (e) { fail(e); } sb(""); }]; }

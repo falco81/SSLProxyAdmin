@@ -1,4 +1,12 @@
 {
+  "1.30.1": {
+    "en": [
+      "Authorities and certificates can be read from more files at once, for example the root and the subordinate authority together: PEM, CER, DER or P7B. They are put in order, the chain is shown and a missing authority is named. The same works for a certificate of a website with its chain and key, and for the authority of a directory."
+    ],
+    "cs": [
+      "Autority a certifikáty lze načíst z více souborů najednou, třeba kořenovou a podřízenou autoritu spolu: PEM, CER, DER nebo P7B. Samy se seřadí, ukáže se řetězec a chybějící autorita se pojmenuje. Stejně to funguje u certifikátu webu s řetězcem a klíčem i u autority adresáře."
+    ]
+  },
   "1.30.0": {
     "en": [
       "Websites can ask people to sign in before they open. The proxy shows its own page and nothing of the website is reachable until then. Connect Active Directory or another LDAP directory, as many as you need, in the new page Sign-in of visitors, and choose one in settings of each website or in the wizard.",

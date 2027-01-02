@@ -37,7 +37,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from . import __version__, apps, backtest, balance, clientcert, collect, delivery, fw, login, mikrotik, model, monitor, people, plan, query, radius, release, shield, traffic, vip, vipnet
+from . import __version__, apps, backtest, certfile, balance, clientcert, collect, delivery, fw, login, mikrotik, model, monitor, people, plan, query, radius, release, shield, traffic, vip, vipnet
 
 SOCK = os.environ.get("SPA_SOCK", "/run/sslproxyadmin-agent/agent.sock")
 STATE = os.environ.get("SPA_STATE", "/var/lib/sslproxyadmin/root")
@@ -1189,6 +1189,32 @@ def same_key(pem: str, key: str) -> bool:
     return not a[0] and not b[0] and a[1].strip() == b[1].strip()
 
 
+def op_cert_files(a):
+    """Reads certificates from chosen files, several at once, and puts them in order. Nothing is stored."""
+    files = a.get("files") or []
+    need(isinstance(files, list) and len(files) <= 20 and all(isinstance(x, str) and len(x) <= 400000 for x in files), "there are too many files, or they are too large for certificates")
+    certs, keys, empty = [], [], []
+    for i, x in enumerate(files):
+        try:
+            c, k = certfile.read(base64.b64decode(x, validate=True))
+        except ValueError:
+            c, k = [], []
+        certs, keys = certs + c, keys + k
+        if not c and not k:
+            empty.append(i)
+    l = {}
+    for c in certs[:40]:
+        for x in cert_info(c + "\n"):
+            l.setdefault(x["sha256"], (x, c.strip()))
+    l = list(l.values())
+    l = [l[i] for i in certfile.order([x for x, _ in l])]
+    have = {}
+    if a.get("have") is not None:
+        x = next((x for x in library(nginx_files())[1] if x["id"] == str(a["have"])), None)
+        have = x["chain"] if x else []
+    return {"cert": "\n".join(c for _, c in l), "key": "\n".join(keys[:1]), "list": [x for x, _ in l], "missing": certfile.missing([x for x, _ in l], list(have)), "empty": empty}
+
+
 def op_cert_put(a):
     """kind site: certificate with its chain and key. kind ca: authority of client certificates. Without an id it replaces the one for all sites;
     with an id it replaces that one or adds a new one. add: certificates are added to the authority."""
@@ -1215,7 +1241,11 @@ def op_cert_put(a):
             need(x or not name or not os.path.lexists(c) and not os.path.lexists(k), "this name is already used")
             key = str(a.get("key") or "").strip() + "\n"
             need("PRIVATE KEY-----" in key and "ENCRYPTED" not in key, "the key is not in the PEM format or it is locked with a password")
-            need(same_key(pem, key), "the key does not belong to this certificate")
+            if not same_key(pem, key):                           # files of a chain chosen in another order
+                own = next((c for c in certfile.CERT.findall(pem) if same_key(c + "\n", key)), None)
+                need(own, "the key does not belong to this certificate")
+                pem = own + "\n" + "\n".join(c for c in certfile.CERT.findall(pem) if c != own) + "\n"
+                info = cert_info(pem)
             need(info[0]["to"] > time.time(), "this certificate has already expired")
             new = {c: (pem, 0o600), k: (key, 0o600)}
         old = {p: read(p, None) for p in new}

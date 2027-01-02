@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.0.tar.gz
-tar xzf sslproxyadmin-1.30.0.tar.gz
-bash sslproxyadmin-1.30.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.30.1.tar.gz
+tar xzf sslproxyadmin-1.30.1.tar.gz
+bash sslproxyadmin-1.30.1/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -245,7 +245,7 @@ Certificates that come are listed with what the rules do with them, also before 
 
 All sites use one common certificate until you choose another one for a site. **Certificates** keeps all of them: add a certificate with its key, replace it when it is renewed, see which sites use it and choose the common one. A site only refers to it, in **Certificate and encryption** of its settings. There it can also have its own versions of TLS, ciphers and Diffie-Hellman parameters.
 
-**Client authorities** work the same way. Each site that requires a client certificate can trust another authority, and one authority can have more certificates.
+**Client authorities** work the same way. Each site that requires a client certificate can trust another authority, and one authority can have more certificates. When your certificates are issued by a subordinate authority, add it together with the root: choose both files at once (PEM, CER, DER or P7B), they are put in order and a missing one is named.
 
 Certificates that are links to files of another program, for example an ACME client, are only shown here.
 

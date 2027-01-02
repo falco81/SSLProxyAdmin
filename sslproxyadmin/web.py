@@ -1117,6 +1117,7 @@ def _(r, d):
 
 proxy("GET", "/certs", "certs", "operator")
 proxy("POST", "/certs", "cert_put", "admin", True, ("kind", "cert", "key", "id", "new", "add"), "certificate")
+proxy("POST", "/certs/read", "cert_files", "admin", keys=("files", "have"))
 proxy("POST", "/certs/delete", "cert_delete", "admin", True, ("kind", "id"), "certificate")
 proxy("GET", "/history", "history", "operator", keys=("limit",))
 proxy("GET", "/history/{id}", "history_get", "operator", keys=("id",))
