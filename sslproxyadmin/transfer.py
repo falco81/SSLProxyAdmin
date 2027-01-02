@@ -17,7 +17,7 @@ from .store import connect, one, rows
 
 OWN = ("rbackup_state", "update.at", "update.new", "update.error", "install.at")      # the state of one server, never imported
 APP = ("users", "settings", "plans", "ban", "mikrotik", "login", "places", "history", "stats")
-CONFIG_KEYS = {"waf": ("apps",), "plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "login": ("login",), "settings": ("keep_days",)}
+CONFIG_KEYS = {"waf": ("apps",), "plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "login": ("login",), "settings": ("keep_days",), "certs": ("cert_added",)}
 
 
 def check_password(pw: str) -> str:

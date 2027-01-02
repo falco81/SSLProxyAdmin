@@ -2983,6 +2983,9 @@ def _restore(a) -> dict:
                 config(**{k: d[k] for k in ("feeds", "et", "ran") if isinstance(d.get(k), dict)})
                 if isinstance(d.get("apps"), dict) and all(isinstance(x, dict) for x in d["apps"].values()):        # rules against known attacks are chosen by it
                     config(apps=d["apps"])
+                if isinstance(d.get("cert_added"), dict):        # client certificates added in advance, they only give names to the list
+                    config(cert_added={**config().get("cert_added", {}), **{s: x for s, x in d["cert_added"].items() if CC_SITE.fullmatch(s) and isinstance(x, dict) and all(
+                        re.fullmatch(r"[0-9a-f]{40}", k) and isinstance(y, dict) and all(isinstance(y.get(n), str) for n in ("subject", "issuer", "serial")) and all(isinstance(y.get(n), int) for n in ("to", "at", "trusted")) for k, y in x.items())}})
                 if isinstance(d.get("plans"), dict):
                     with contextlib.suppress(plan.PlanError, AttributeError):
                         config(plans={k: {**plan.clean(k, x), **({"since": int(time.time())} if k in ("crs", "stack") else {})} for k, x in d["plans"].items()})
@@ -3027,22 +3030,122 @@ def login_restore(d: dict) -> None:
     login_ready()
 
 
+cert_gone_lock = threading.Lock()
+_cc: dict = {}                                                   # file of the log -> (what it was like, its certificates by site and fingerprint)
+CC_SITE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+
+
+def cert_add(by: dict, k, r: dict) -> None:
+    """Joins what is known about one certificate: how many times it came, since when, and from where the last time."""
+    x = by.setdefault(k, r)
+    if x is not r:
+        x["n"] += r["n"]
+        x["first"] = min(x["first"], r["first"])
+        if r["t"] >= x["t"]:
+            x.update(t=r["t"], ip=r["ip"], ua=r["ua"])
+
+
+def cert_log(site: str) -> list[dict]:
+    """Client certificates that came to a site, every one once. What was deleted from the list counts from that time again."""
+    gone, by = config().get("cert_gone", {}), {}
+    files = sorted((p for p in glob.glob(clientcert.LOG + "*") if os.path.isfile(p)), key=os.path.getmtime)[-12:]
+    for p in files:
+        st = os.stat(p)
+        sig = (st.st_ino, st.st_size, st.st_mtime, gone)
+        if _cc.get(p, (None,))[0] != sig:
+            l: dict = {}
+            for r in tail_lines(p, one_json, 20000) if not p.endswith(".gz") else packed_lines(p):
+                with contextlib.suppress(KeyError, ValueError, TypeError, AttributeError):
+                    k, t, g = (str(r["site"]), str(r["fp"])), float(r["t"]), gone.get(str(r["site"]), {})
+                    if t > max(g.get("all", 0), g.get("fp", {}).get(k[1], 0)):
+                        cert_add(l, k, {"fp": k[1], "subject": str(r["dn"]), "issuer": str(r["issuer"]), "serial": str(r["serial"]), "to": int(ssl.cert_time_to_seconds(r["end"])), "n": 1, "first": t, "t": t,
+                                        "ip": str(r.get("ip", ""))[:45], "ua": str(r.get("ua", ""))[:200]})
+            _cc[p] = (sig, l)
+        for (s, fp), r in _cc[p][1].items():
+            if s == site:
+                cert_add(by, fp, dict(r))
+    for p in set(_cc) - set(files):
+        _cc.pop(p, None)
+    return list(by.values())
+
+
+def cert_pick(a) -> tuple:
+    """The list as the page asks for it: certificates from the log, those added in advance and allowed or blocked ones that are in neither."""
+    site = str(a.get("site") or "")
+    need(CC_SITE.fullmatch(site), "wrong request")
+    need(a.get("sort", "new") in clientcert.SORTS and a.get("state", "") in ("", *clientcert.STATES), "wrong request")
+    try:
+        c, bad = clientcert.clean(a.get("cert") or {}), ""
+    except model.ModelError as e:
+        c, bad = None, str(e)
+    l, added = cert_log(site), config().get("cert_added", {}).get(site, {})
+    have = {x["fp"] for x in l}
+    empty = {"subject": "", "issuer": "", "serial": "", "to": 0, "t": 0, "n": 0, "first": 0, "ip": "", "ua": ""}
+    for x in l:
+        if x["fp"] in added:
+            x.update(added=added[x["fp"]]["at"], trusted=added[x["fp"]]["trusted"])
+    l += [{**empty, **{k: x[k] for k in ("subject", "issuer", "serial", "to", "trusted")}, "fp": fp, "added": x["at"]} for fp, x in added.items() if fp not in have]
+    have |= set(added)
+    seen = list(l)
+    l += [{**empty, "fp": fp, "name": n, "lost": True} for fp, n in {b["fp"]: b["name"] for k in ("known", "block") for b in (c or {}).get(k, [])}.items() if fp not in have]
+    rows, count = clientcert.choose(l, c, time.time(), str(a.get("q") or "")[:200], str(a.get("state") or ""), a.get("sort", "new"))
+    return c, bad, seen, l, rows, count
+
+
 def op_client_certs(a):
-    """Client certificates that came to sites with own rules, the newest first. Every certificate once for a site."""
-    by: dict = {}
-    for p in sorted(glob.glob(clientcert.LOG + "*"), key=os.path.getmtime)[-12:]:
-        for r in tail_lines(p, one_json, 20000) if not p.endswith(".gz") else packed_lines(p):
-            try:
-                k, t = (r["site"], r["fp"]), float(r["t"])
-                x = by.setdefault(k, {"site": r["site"], "fp": r["fp"], "subject": r["dn"], "issuer": r["issuer"], "serial": r["serial"], "to": int(ssl.cert_time_to_seconds(r["end"])), "n": 0, "first": t, "t": 0, "ip": "", "ua": ""})
-            except (KeyError, ValueError, TypeError, AttributeError):
-                continue
-            x["n"] += 1
-            x["first"] = min(x["first"], t)
-            if t >= x["t"]:
-                x.update(t=t, ip=str(r.get("ip", ""))[:45], ua=str(r.get("ua", ""))[:200])
-    l = sorted(by.values(), key=lambda x: -x["t"])
-    return {"certs": [x for x in l if not a.get("site") or x["site"] == a["site"]][:300]}
+    """One page of client certificates of a site, with what settings that are not saved yet do with them. open: a name of the site where a browser shows its certificate and it is recorded."""
+    c, bad, seen, l, rows, count = cert_pick(a)
+    at, n = max(0, int(a.get("offset") or 0)), min(2000, max(1, int(a.get("limit") or 10)))
+    kinds = {r["k"] for r in (c or {}).get("rules", [])} | {str(k) for k in (a.get("kinds") or [])[:20]} & set(clientcert.KINDS)
+    hints = {k: collections.Counter(v for x in seen for v in [clientcert.value(x, k)] if v).most_common(1000) for k in kinds}
+    f = nginx_files()
+    s = next((s for s in model.sites(f) if s["id"] == a["site"] and s["enabled"] and s["mtls"]), None)
+    name = next((n for n in s["names"] if re.fullmatch(r"[A-Za-z0-9.-]+", n)), "") if s and clientcert.LOG in f.get(clientcert.snippet_path(s["id"]), "") else ""
+    return {"rows": rows[at:at + n], "total": len(rows), "count": count, "all": len(l), "bad": bad, "hints": hints, "open": name}
+
+
+def op_client_cert_add(a):
+    """Puts certificates on the list before they come. Only what is public is kept: names, numbers and validity. fps: those from the log that should stay when the log is gone."""
+    site, files = str(a.get("site") or ""), a.get("files") or []
+    sites = {s["id"] for s in model.sites(nginx_files())}
+    need(site in sites, "the site is not here any more")
+    need(isinstance(files, list) and len(files) <= 200, "the list is too long")
+    out, wrong = [], []
+    for x in files:
+        try:
+            out += cert_people(base64.b64decode(str(x.get("data") or ""), validate=True), str(a.get("ca") or ""))
+        except (AgentError, ValueError, AttributeError):
+            wrong.append(re.sub(r"[\x00-\x1f]", " ", str(x.get("name") if isinstance(x, dict) else ""))[:100])
+    fps = {str(x) for x in (a.get("fps") or [])[:200]}
+    out += [{**x, "trusted": True} for x in cert_log(site) if x["fp"] in fps]
+    with cert_gone_lock:
+        g = dict(config().get("cert_added", {}))
+        l = dict(g.get(site, {}))
+        for c in out:
+            l[c["fp"]] = {**{k: c[k] for k in ("subject", "issuer", "serial", "to", "trusted")}, "at": int(time.time())}
+        need(len(l) <= 5000, "the list is too long")
+        config(cert_added={**{k: x for k, x in g.items() if k in sites}, site: l})
+    return {"added": [{k: c[k] for k in ("fp", "subject", "issuer", "serial", "trusted")} for c in out], "wrong": wrong}
+
+
+def op_client_cert_forget(a):
+    """Deletes certificates from the list. Their lines in the log stay, they are only not counted any more; a certificate that comes again is listed again."""
+    *_, rows, _count = cert_pick(a)
+    if "fps" in a:
+        need(isinstance(a["fps"], list), "wrong request")
+        rows = [x for x in rows if x["fp"] in set(map(str, a["fps"]))]
+    rows = [x for x in rows if not x.get("lost")]
+    site, now, out = str(a["site"]), time.time(), {x["fp"] for x in rows}
+    with cert_gone_lock:
+        g, add = dict(config().get("cert_gone", {})), dict(config().get("cert_added", {}))
+        old = g.get(site, {})
+        if {x["fp"] for x in cert_log(site)} - out:
+            g[site] = {"all": old.get("all", 0), "fp": {**{k: t for k, t in old.get("fp", {}).items() if t > now - 400 * 86400}, **{x["fp"]: now for x in rows if x["t"]}}}
+        else:
+            g[site] = {"all": now, "fp": {}}
+        add[site] = {k: x for k, x in add.get(site, {}).items() if k not in out}
+        config(cert_gone=g, cert_added={k: x for k, x in add.items() if x})
+    return {"n": len(rows)}
 
 
 def one_json(l: str):
@@ -3060,24 +3163,15 @@ def packed_lines(p: str) -> list[dict]:
     return out
 
 
-def op_client_cert_read(a):
-    """What is in a file with a client certificate (only its public part is needed), and whether an authority made it."""
-    try:
-        b = base64.b64decode(str(a.get("data") or ""), validate=True)
-    except ValueError:
-        b = b""
+def cert_people(b: bytes, ca: str = "") -> list[dict]:
+    """Certificates of people in one file (only the public part is needed), and whether an authority of the site made them. Authorities in the same file are left out."""
     need(0 < len(b) < 200000, "the certificate is not in the PEM format")
-    if b"-----BEGIN" not in b:
-        b = ssl.DER_cert_to_PEM_cert(b).encode()
-    pem = (re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", b.decode("latin1"), re.S) or [""])[0] + "\n"
-    info = cert_info(pem)
-    need(info, "there is no certificate in this file; choose a .crt, .cer or .pem file, not a .p12 file with the key")
-    c = {**info[0], "fp": hashlib.sha1(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()}
-    ca = str(a.get("ca") or "") or ca_path()
+    ca = ca or ca_path()
     need(not ca or ca == ca_path() or model.CA_FILE.fullmatch(ca), "choose an authority from the list")
-    if ca and os.path.exists(ca):
-        c["trusted"] = run("openssl", "verify", "-CAfile", ca, "-no-CApath", "-no_check_time", stdin=pem)[0] == 0
-    return {"cert": c}
+    l = [{**i[0], "fp": hashlib.sha1(ssl.PEM_cert_to_DER_cert(p.strip() + "\n")).hexdigest(), "pem": p} for p in certfile.read(b)[0][:50] for i in [cert_info(p)] if i]
+    need(l, "there is no certificate in this file; choose a .crt, .cer or .pem file, not a .p12 file with the key")
+    l = [x for x in l if len(l) == 1 or not any(y["issuer"] == x["subject"] for y in l)] or l
+    return [{k: v for k, v in x.items() if k != "pem"} | {"trusted": not (ca and os.path.exists(ca)) or run("openssl", "verify", "-CAfile", ca, "-no-CApath", "-no_check_time", stdin=x["pem"])[0] == 0} for x in l]
 
 
 def op_admin_refused(_):

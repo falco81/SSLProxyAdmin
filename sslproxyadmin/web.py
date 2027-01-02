@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import __version__, agent, apps, balance, clientcert, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
+from . import __version__, agent, apps, balance, delivery, fw, mikrotik, model, names, ngx, plan, query, release, remote, shield, store, targets, transfer, vip
 from .login import RULES as LOGIN_RULES
 from .store import audit, connect, init, one, rows, setting
 
@@ -1102,18 +1102,22 @@ proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")
 proxy("POST", "/firewall/confirm", "fw_confirm", "admin", note="firewall.confirmed")
 proxy("POST", "/firewall/cancel", "fw_cancel", "admin", note="firewall.cancelled")
-proxy("GET", "/clientcert", "client_certs", "operator", keys=("site",))
-proxy("POST", "/clientcert/read", "client_cert_read", "operator", keys=("data", "ca"))
+CERTS = ("site", "cert", "q", "state", "sort")
+proxy("POST", "/clientcert/list", "client_certs", "operator", keys=(*CERTS, "offset", "limit", "kinds"))
 
 
-@route("POST", "/clientcert/check", "operator")
+@route("POST", "/clientcert/add", "operator")
 def _(r, d):
-    """Which of these certificates get in with settings that are not saved yet."""
-    c, now = clientcert.clean(d.get("cert") or {}), time.time()
-    l = d.get("certs") or []
-    if not isinstance(l, list) or len(l) > 400 or not all(isinstance(x, dict) for x in l):
-        raise ApiError("wrong request")
-    return {"l": [clientcert.verdict(c, {**x, "days": int((float(x.get("to") or 0) - now) // 86400)}) for x in l]}
+    res = agent.call("client_cert_add", **{k: d[k] for k in ("site", "files", "fps", "ca") if k in d})
+    r.audit("clientcert.add", f"{d.get('site')}, {len(res['added'])}")
+    return res
+
+
+@route("POST", "/clientcert/forget", "operator")
+def _(r, d):
+    res = agent.call("client_cert_forget", **{k: d[k] for k in (*CERTS, "fps") if k in d})
+    r.audit("clientcert.forget", f"{d.get('site')}, {res['n']}")
+    return res
 
 
 proxy("GET", "/certs", "certs", "operator")

@@ -79,10 +79,10 @@ export function usePages(key) {
   return { p, n, set: x => so({ key, p: x }), size: x => { try { localStorage.rows = x; } catch { } sn(+x); so({ key, p: 0 }); }, cut: l => { const q = Math.min(p, Math.max(0, Math.ceil(l.length / n) - 1)); return l.slice(q * n, q * n + n); } };
 }
 /** total: number of all rows. Without it (logs) more says whether an older page exists. */
-export function Pager({ s, total, more, rows = 0 }) {
+export function Pager({ s, total, more, rows = 0, sizes = SIZES }) {
   const last = total == null ? null : Math.max(0, Math.ceil(total / s.n) - 1), p = last == null ? s.p : Math.min(s.p, last), B = (i, icon, label, off) => html`<${Btn} kind="quiet" cls="s sq" icon=${icon} label=${label} disabled=${off} onClick=${() => s.set(i)}/>`;
   const near = last == null ? [p] : [...new Set([0, p - 1, p, p + 1, last])].filter(i => i >= 0 && i <= last), from = p * s.n + 1, to = last == null ? p * s.n + rows : Math.min(total, from + s.n - 1);
-  return html`<nav class="pager" aria-label=${t("Pages")}><span class="dim small num grow">${total === 0 || last == null && !rows ? "" : last == null ? t("{a} to {b}", { a: nf(from), b: nf(to) }) : t("{a} to {b} of {n}", { a: nf(from), b: nf(to), n: nf(total) })}</span><label class="row small dim hide-s">${t("Rows on a page")}<${Sel} cls="w s" v=${s.n} set=${s.size} opts=${SIZES}/></label>
+  return html`<nav class="pager" aria-label=${t("Pages")}><span class="dim small num grow">${total === 0 || last == null && !rows ? "" : last == null ? t("{a} to {b}", { a: nf(from), b: nf(to) }) : t("{a} to {b} of {n}", { a: nf(from), b: nf(to), n: nf(total) })}</span><label class="row small dim hide-s">${t("Rows on a page")}<${Sel} cls="w s" v=${s.n} set=${s.size} opts=${sizes}/></label>
   <div class="row pg">${B(p - 1, "chevron-left", t("Previous page"), p === 0)}${near.map((i, k) => html`${k > 0 && i - near[k - 1] > 1 && html`<span class="faint">…</span>`}<button type="button" class="num" aria-current=${i === p ? "page" : null} onClick=${() => s.set(i)}>${nf(i + 1)}</button>`)}${B(p + 1, "chevron-right", t("Next page"), last == null ? !more : p >= last)}</div></nav>`;
 }
 /** Text with the searched words marked. */

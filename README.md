@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.34.0.tar.gz
-tar xzf sslproxyadmin-1.34.0.tar.gz
-bash sslproxyadmin-1.34.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.35.0.tar.gz
+tar xzf sslproxyadmin-1.35.0.tar.gz
+bash sslproxyadmin-1.35.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -242,11 +242,12 @@ By default every certificate of your authority opens the whole site. A site can 
 
 - **Where**: the whole site, only some paths, everything except some paths, or nowhere, when the backend only learns who came.
 - **Who**: name, e-mail, organization, department, place, issuing authority, serial number or fingerprint is, or is not, one of chosen values. `*` stands for anything.
+- **Only allowed certificates**: exactly those that you choose, by their fingerprint. A certificate that comes for the first time is refused and waits in the list until you allow it.
 - **Blocked certificates**, for example of a lost phone, networks that do not need a certificate, and the shortest remaining validity.
 - **What the others see**: a refusal, nothing, or another page.
 - **Headers** `X-SSL-Client-*` for the backend. The same headers from visitors are replaced. A path with its own `proxy_set_header` in the file does not get them.
 
-Certificates that come are listed with what the rules do with them, also before the rules are saved. The settings are a comment in `/etc/nginx/snippets/mtls-site-NAME.conf`.
+Certificates that come are listed with what the rules do with them, also before the rules are saved. **Open the list** shows all of them with search, filters by state and sorting, also when there are thousands. They can be allowed, blocked and deleted one by one or many at once. Deleting only clears the list: the lines stay in the log until it is rotated away, and a certificate that comes again is listed again. Certificates can be added in advance, from files (PEM, CER, DER, P7B) or from a smart card: the card is shown by the browser when you open the website. The settings are a comment in `/etc/nginx/snippets/mtls-site-NAME.conf`.
 
 ## Certificates
 

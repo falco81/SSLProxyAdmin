@@ -84,6 +84,32 @@ def test_site():
     assert a not in k and b not in k
 
 
+def test_allowed():
+    fp = lambda i: f"{i:040x}"
+    c = C(list=True, known=[{"fp": fp(1), "name": "Jan"}, {"fp": fp(1), "name": "again"}, {"fp": fp(2), "name": "Eva"}], block=[{"fp": fp(2), "name": "Eva"}])
+    assert [x["name"] for x in c["known"]] == ["Jan", "Eva"]
+    assert [clientcert.verdict(c, {"subject": "CN=x", "fp": fp(i)}).get("why") for i in (1, 2, 3)] == [None, "blocked", "unknown"]
+    a, b = clientcert.snippet(c, "a-b", "ssl_verify_client optional;"), clientcert.outer(c, "a-b")
+    assert "if ($cert_known_a_b = 0) { set $cert_ok 0; }" in a and f"    default 0;\n    {fp(1)} 1;\n    {fp(2)} 1;\n}}" in b
+    assert refuses(C, list=True) and refuses(C, list=True, known=[{"fp": "x"}]) and C(known=[{"fp": fp(1)}]) == clientcert.DEFAULT
+    # long lists: no word and no comment over 4 kB, and everything is read back
+    c = C(list=True, known=[{"fp": fp(i), "name": f"Osoba č. {i}"} for i in range(2000)], rules=[{"k": "cn", "not": n, "v": [f"Person {i} of a long name" for i in range(480)]} for n in (False, True)])
+    a = clientcert.snippet(c, "s", "")
+    assert max(map(len, a.splitlines())) < 4000 and clientcert.settings(a) == c and a.count("set $cert_hit 0;") == 1
+    assert refuses(C, list=True, known=[{"fp": fp(i)} for i in range(2001)])
+
+
+def test_list():
+    now = 1_800_000_000
+    l = [{"fp": f"{i:040x}", "subject": f"CN={n},OU={o}", "issuer": "CN=CA", "serial": str(i), "ip": "192.0.2.1", "to": now + d * 86400, "t": i, "n": 9 - i} for i, (n, o, d) in enumerate((("Jan Nov\\C3\\A1k", "IT", 50), ("Eva\\, Sales", "IT", -1), ("Petr", "HR", 50), ("Ida", "HR", 50)))]
+    c = C(rules=[{"k": "ou", "v": ["IT"]}], block=[{"fp": l[3]["fp"]}])
+    rows, n = clientcert.choose(l, c, now)
+    assert n == {"all": 4, "in": 1, "out": 1, "blocked": 1, "expired": 1} and [x["t"] for x in rows] == [3, 2, 1, 0]
+    assert [x["t"] for x in clientcert.choose(l, c, now, "novák it")[0]] == [0] and not clientcert.choose(l, c, now, "novák hr")[0]
+    assert [x["t"] for x in clientcert.choose(l, c, now, state="blocked")[0]] == [3] and [clientcert.value(x, "cn") for x in clientcert.choose(l, None, now, sort="name")[0]] == ["Eva, Sales", "Ida", "Jan Novák", "Petr"]
+    assert clientcert.parts(r"CN=a\+b+O=x\,O=y,OU=") == (("CN", "a+b"), ("O", "x,O=y"), ("OU", ""))
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

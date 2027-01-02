@@ -5,6 +5,7 @@ conf.d/04-cert-<site>.conf with what nginx wants outside of the site. The settin
 A site without own rules does not use any of this and has snippets/mtls.conf as before."""
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import re
@@ -14,7 +15,9 @@ from .ngx import ModelError, need
 ETC = "/etc/nginx"
 LOG = "/var/log/nginx/client-certs.log"
 MARK = re.compile(r"(?m)^#@ cert (\{.*\})$")
-DEFAULT = {"scope": "all", "paths": [], "rules": [], "block": [], "nets": [], "deny": "403", "days": 0, "depth": 0, "pass": [], "log": False}
+MORE = re.compile(r"(?m)^#@ cert\+ (.*)$")
+LONG = 3000                                                      # nginx refuses a word or a comment over 4 kB
+DEFAULT = {"scope": "all", "paths": [], "rules": [], "block": [], "nets": [], "deny": "403", "days": 0, "depth": 0, "pass": [], "log": False, "list": False, "known": []}
 SCOPES = ("all", "only", "except", "ask")
 # attributes of the name of a certificate as OpenSSL writes them
 DN = {"cn": "CN", "email": "emailAddress", "o": "O", "ou": "OU", "l": "L", "st": "ST", "c": "C"}
@@ -56,20 +59,17 @@ def clean(d: dict, names: list | None = None) -> dict:
     need(isinstance(d.get("rules") or [], list) and len(d.get("rules") or []) <= 20, "the list is too long")
     for r in d.get("rules") or []:
         need(isinstance(r, dict) and r.get("k") in KINDS, "unknown attribute of a certificate")
-        v = _list(r.get("v") or [])
+        v = _list(r.get("v") or [], 500)
         need(v, "a rule needs at least one value")
         for i, x in enumerate(v):
             need(len(x) <= 200 and not re.search(r"[\x00-\x1f\x7f]", x), "a value of a rule is too long")
             if r["k"] in ("serial", "fp"):
                 v[i] = _hex(x, r["k"])
         o["rules"].append({"k": r["k"], "not": bool(r.get("not")), "v": list(dict.fromkeys(v))})
-    o["block"] = []
-    need(isinstance(d.get("block") or [], list) and len(d.get("block") or []) <= 500, "the list is too long")
-    for b in d.get("block") or []:
-        need(isinstance(b, dict), "wrong settings of client certificates")
-        fp = _hex(str(b.get("fp") or ""), "fp")
-        if all(x["fp"] != fp for x in o["block"]):
-            o["block"].append({"fp": fp, "name": re.sub(r"[\x00-\x1f\x7f]", " ", str(b.get("name") or ""))[:120]})
+    o["block"] = _certs(d.get("block") or [], 500)
+    o["list"] = bool(d.get("list"))                              # only the chosen certificates get in
+    o["known"] = _certs(d.get("known") or [], 2000) if o["list"] else []
+    need(not o["list"] or o["known"], "allow at least one certificate")
     o["nets"] = []
     for x in _list(d.get("nets") or []):
         try:
@@ -89,6 +89,16 @@ def clean(d: dict, names: list | None = None) -> dict:
     return {k: o[k] for k in DEFAULT}
 
 
+def _certs(l, n: int) -> list[dict]:
+    need(isinstance(l, list) and len(l) <= n, "the list is too long")
+    out: dict = {}
+    for b in l:
+        need(isinstance(b, dict), "wrong settings of client certificates")
+        fp = _hex(str(b.get("fp") or ""), "fp")
+        out.setdefault(fp, {"fp": fp, "name": re.sub(r"[\x00-\x1f\x7f]", " ", str(b.get("name") or ""))[:120]})
+    return list(out.values())
+
+
 def _hex(x: str, k: str) -> str:
     x = re.sub(r"^0[xX]", "", re.sub(r"[\s:]", "", x))
     need(re.fullmatch(r"[0-9a-fA-F]{40}" if k == "fp" else r"[0-9a-fA-F]{1,64}", x), "a serial number is written with digits and letters A to F" if k == "serial" else "a fingerprint is SHA-1, 40 digits and letters A to F")
@@ -99,7 +109,8 @@ def settings(text: str) -> dict:
     """Settings from a snippet; nothing means the default ones."""
     m = MARK.search(text or "")
     try:
-        return clean(json.loads(m[1])) if m else dict(DEFAULT)
+        j = m[1] if m else "".join(MORE.findall(text or ""))
+        return clean(json.loads(j)) if j else dict(DEFAULT)
     except (ValueError, ModelError):
         return dict(DEFAULT)
 
@@ -141,13 +152,53 @@ def verdict(c: dict, cert: dict) -> dict:
         hit = bool(re.search(pattern(r["k"], r["v"]), str(cert.get(FIELD.get(r["k"], "subject")) or "")))
         if hit == r["not"]:
             return {"ok": False, "why": "rule", "rule": i}
-    if cert.get("fp") in [b["fp"] for b in c["block"]]:
+    if any(b["fp"] == cert.get("fp") for b in c["block"]):
         return {"ok": False, "why": "blocked"}
+    if c["list"] and not any(b["fp"] == cert.get("fp") for b in c["known"]):
+        return {"ok": False, "why": "unknown"}
     if (cert.get("days") or 0) < 0:
         return {"ok": False, "why": "expired"}
     if c["days"] and (cert.get("days") or 0) < c["days"]:
         return {"ok": False, "why": "days"}
     return {"ok": True}
+
+
+@functools.lru_cache(20000)
+def parts(dn: str) -> tuple:
+    """Parts of a name by RFC 2253, without backslashes: ((attribute, value), ...)."""
+    out = []
+    for m in re.finditer(r"([^=,+]+)=((?:[^,+\\]|\\[0-9A-Fa-f]{2}|\\.)*)", dn or "", re.S):
+        v = re.sub(rb"\\([0-9A-Fa-f]{2})|\\(.)", lambda x: bytes.fromhex(x[1].decode()) if x[1] else x[2], m[2].encode(), flags=re.S)
+        out.append((m[1], v.decode("utf-8", "replace")))
+    return tuple(out)
+
+
+def value(c: dict, k: str) -> str:
+    """One attribute of a certificate, as rules name them."""
+    if k in ("serial", "fp"):
+        return str(c.get(k) or "")
+    return next((v for a, v in parts(str(c.get("issuer" if k == "issuer" else "subject") or "")) if a == DN.get(k, "CN")), "")
+
+
+STATES = ("in", "out", "blocked", "expired")
+SORTS = {"new": lambda c: -c["t"], "old": lambda c: c["t"], "name": lambda c: (value(c, "cn") or value(c, "email") or c["serial"]).casefold(), "end": lambda c: c["to"], "often": lambda c: -c["n"]}
+
+
+def choose(l: list[dict], c: dict | None, now: float, q: str = "", state: str = "", sort: str = "new") -> tuple[list[dict], dict]:
+    """Certificates of a list with the decision of the rules `c`, filtered and sorted, and how many are in every state."""
+    block, words, out, count = {b["fp"] for b in (c or {}).get("block", [])}, q.casefold().split(), [], dict.fromkeys(("all", *STATES), 0)
+    for x in l:
+        days = int((x["to"] - now) // 86400) if x["to"] else 0
+        x = {**x, "r": verdict(c, {**x, "days": days}) if c and not x.get("lost") else None}
+        x["state"] = "blocked" if x["fp"] in block else "expired" if days < 0 else "in" if not x["r"] or x["r"]["ok"] else "out"
+        text = " ".join([v for _, v in parts(x["subject"])] + [x["serial"], x["fp"], x["ip"], x.get("name", "")]).casefold()
+        if not all(w in text for w in words):
+            continue
+        count["all"] += 1
+        count[x["state"]] += 1
+        if not state or x["state"] == state:
+            out.append(x)
+    return sorted(out, key=SORTS[sort]), count
 
 
 def q(s: str) -> str:
@@ -163,12 +214,26 @@ def _var(slug: str) -> str:
 ROUND = r"^[^?]*(?:/(?:\.|%2e){1,2}(?:[/?;]|%2f|$)|//|%5c|\\|%00|%25(?:2e|2f|5c)|/\.\.?;)"
 
 
+def _split(k: str, values: list[str]) -> list[list[str]]:
+    """Values of one rule in parts that nginx can read, each at most LONG characters."""
+    out, size = [[]], 0
+    for x in values:
+        n = len(q(_value(x))) + 1
+        if out[-1] and size + n > LONG:
+            out.append([])
+            size = 0
+        out[-1].append(x)
+        size += n
+    return out
+
+
 def snippet(c: dict, slug: str, tls: str, links: str = "", log: bool = True) -> str:
     """tls: what says which authority is trusted, with the verification optional. links: conditions of public links, each sets $without_cert."""
     v, L = _var(slug), []
     a = L.append
     a("# WHO GETS IN WITH A CLIENT CERTIFICATE - written by SSLProxyAdmin from the settings of the site, changes made here are lost")
-    a("#@ cert " + json.dumps(c, ensure_ascii=True, sort_keys=True))
+    j = json.dumps(c, ensure_ascii=True, sort_keys=True)
+    L += ["#@ cert " + j] if len(j) <= LONG else ["#@ cert+ " + j[i:i + LONG] for i in range(0, len(j), LONG)]
     if c["depth"]:
         tls = re.sub(r"(?m)^(\s*ssl_verify_depth\s+)\d+;", rf"\g<1>{c['depth']};", tls) if "ssl_verify_depth" in tls else tls.rstrip("\n") + f"\nssl_verify_depth {c['depth']};\n"
     L += tls.strip("\n").splitlines()
@@ -176,7 +241,15 @@ def snippet(c: dict, slug: str, tls: str, links: str = "", log: bool = True) -> 
     a("set $cert_ok 0;")
     a("if ($ssl_client_verify = SUCCESS) { set $cert_ok 1; }")
     for r in c["rules"]:
-        a(f"if (${VAR.get(r['k'], 'ssl_client_s_dn')} {'~' if r['not'] else '!~'} {q(pattern(r['k'], r['v']))}) {{ set $cert_ok 0; }}")
+        p, x = [q(pattern(r["k"], part)) for part in _split(r["k"], r["v"])], VAR.get(r["k"], "ssl_client_s_dn")
+        if len(p) == 1 or r["not"]:
+            L += [f"if (${x} {'~' if r['not'] else '!~'} {y}) {{ set $cert_ok 0; }}" for y in p]
+        else:
+            a("set $cert_hit 0;")
+            L += [f"if (${x} ~ {y}) {{ set $cert_hit 1; }}" for y in p]
+            a("if ($cert_hit = 0) { set $cert_ok 0; }")
+    if c["list"]:
+        a(f"if ($cert_known_{v} = 0) {{ set $cert_ok 0; }}")
     for b in c["block"]:
         a(f"if ($ssl_client_fingerprint = {b['fp']}) {{ set $cert_ok 0; }}")
     if c["days"]:
@@ -220,6 +293,8 @@ def outer(c: dict, slug: str) -> str:
     for k, a in (("cn", "CN"), ("email", "emailAddress")):
         if k in c["pass"]:
             L.append(f'map $ssl_client_s_dn $cert_{k}_{v} {{\n    default "";\n    {q("~" + START + a + "=(?<cert_v>" + VALUE + "*)")} $cert_v;\n}}')
+    if c["list"]:
+        L.append(f"# only these get in\nmap $ssl_client_fingerprint $cert_known_{v} {{\n    default 0;\n" + "".join(f"    {x['fp']} 1;\n" for x in c["known"]) + "}")
     if c["nets"]:
         L.append(f"geo $cert_net_{v} {{\n    default 0;\n" + "".join(f"    {n} 1;\n" for n in c["nets"]) + "}")
     return "\n".join(L) + "\n"

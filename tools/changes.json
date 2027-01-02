@@ -1,4 +1,20 @@
 {
+  "1.35.0": {
+    "en": [
+      "Client certificates of a website have their own large window: details of each, search, filters by state, sorting and pages, also for thousands. They can be allowed, blocked and deleted one by one, many at once or all. Deleting clears only the list.",
+      "Client certificates: a website can let in only certificates that you allow. A new one is refused and waits in the list.",
+      "Client certificates can be added in advance, more files at once or from a smart card.",
+      "Rules for client certificates offer known values while you write, and one rule can hold up to 500 values.",
+      "Messages at the bottom have their time line below again. It was beside the text since 1.33.0."
+    ],
+    "cs": [
+      "Klientské certifikáty webu mají vlastní velké okno: podrobnosti každého, hledání, filtry podle stavu, řazení a stránky, i pro tisíce. Jdou povolit, blokovat a mazat po jednom, hromadně nebo všechny. Smazání vyčistí jen seznam.",
+      "Klientské certifikáty: web může pustit jen ty, které povolíš. Nový se odmítne a čeká v seznamu.",
+      "Klientské certifikáty jdou přidat předem, z více souborů najednou nebo z čipové karty.",
+      "Pravidla pro klientské certifikáty při psaní napovídají známé hodnoty a jedno pravidlo jich pojme až 500.",
+      "Oznámení dole mají proužek času zase pod textem. Od 1.33.0 byl vedle něj."
+    ]
+  },
   "1.34.0": {
     "en": [
       "Backups: log files from /var/log with the rotated ones and the journal are in them too, only for reading. Settings, Backups says how many days: all (the default), 30, 7 or none. When there is not enough space for them, the backup is made without them and says so."
