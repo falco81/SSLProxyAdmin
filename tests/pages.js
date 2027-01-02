@@ -62,7 +62,7 @@ const { chromium } = require("playwright");
       for (const x of ["crs", "own", "et", "aaa"]) { at = `${u} > rules ${x}`; await p.goto(`${B}/waf?tab=rules&src=${x}`); await p.waitForTimeout(900); await look(); const r = p.locator("main tbody tr td.mono"); if (await r.count()) { await r.first().click(); await p.waitForTimeout(300); await overlaps(); views++; await p.locator(D + ".oh button").first().click(); } }
     }
     if (u === "/sites" || u === "/ports") {                      // monitors of one server, every kind of check, nothing is saved
-      const D = "[data-layer] "; await p.locator(".head button").first().click(); await p.waitForTimeout(400); const m = p.locator(D + "label.sw", { hasText: /Active monitor|Aktivní monitor/ }); if (!await m.count()) fail("there is no active monitor");
+      const D = "[data-layer] "; await p.locator(".head button").first().click(); await p.waitForTimeout(400); const m = p.locator(D + "label.sw", { hasText: /Active monitor|Aktivní monitor/ }); await m.first().waitFor({ timeout: 5000 }).catch(() => 0); if (!await m.count()) fail("there is no active monitor");
       else { await m.first().click(); await p.waitForTimeout(200); const c = p.locator(D + ".monf .choice button"); for (let k = 0; k < await c.count(); k++) { at = `${u} > new, monitor ${k + 1}`; await c.nth(k).click(); await p.waitForTimeout(80); await look(); } } await p.locator(D + ".oh button").first().click(); await p.waitForTimeout(200);
     }
     if (u === "/sites" || u === "/ports") {                      // the advanced form of a new site and a new port, with everything unfolded

@@ -151,5 +151,13 @@ t = signin.langs({"lang": "en", "to": "/a?b=1&c=<x>"})
 ok("choice of a language", t.count("<a ") == 2 and "lang=cs" in t and "<x>" not in t and "b%3D1%26c" in t and refused(login.clean, {**ONE, "lang": "de"}) is not None)
 ok("every language has every text", all(set(x) == set(signin.T["en"]) for x in signin.T.values()) and set(signin.LANGS) <= set(signin.T))
 ok("own rules of the page", len({r[0] for r in login.RULES}) == 9 and all(f"id:{r[0]}," in login.WAFRULE for r in login.RULES) and not any("password" in r[3] or "ARGS:code" in r[3] for r in login.RULES if r[0] != 10195))
+from sslproxyadmin import model
+SITE, LIM = "/etc/nginx/conf.d/20-x.conf", "/etc/nginx/conf.d/02-limits.conf"
+fs = {SITE: "server {\n    server_name x.example.com;\n    include snippets/login-x.conf;\n    location / { proxy_pass http://192.0.2.7; }\n}\n", LIM: "limit_req_zone $limit_key zone=req_login:10m rate=5r/s;\n"}
+fs[login.path("x")] = login.snippet(login.clean(ONE), "x", False, False, True)
+fs.update(login.companions(fs))
+ok("an upgrade keeps the limit of requests for sign-ins", "limit_req zone=req_login" in fs[login.path("x")] and login.path("x") not in {p for p, t in model.again(fs).items() if t != fs.get(p)})
+old = {**fs, login.path("x"): fs[login.path("x")].replace(login.LIMIT, "").replace("id:10199", "id:1")}
+ok("an upgrade puts back a lost limit and adds new rules", model.again(old)[login.path("x")] == fs[login.path("x")])
 print("problems:", BAD)
 sys.exit(bool(BAD))

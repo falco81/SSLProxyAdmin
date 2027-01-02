@@ -1,4 +1,12 @@
 {
+  "1.31.1": {
+    "en": [
+      "Fixed: an upgrade of the application removed the stricter limit of requests from the sign-in page of websites until the website was saved again. This version puts it back. Counting of wrong attempts and blocking of addresses worked all the time."
+    ],
+    "cs": [
+      "Opraveno: aktualizace aplikace odebrala z přihlašovací stránky webů přísnější limit požadavků, dokud se web znovu neuložil. Tato verze ho vrátí. Počítání chybných pokusů a blokování adres fungovalo celou dobu."
+    ]
+  },
   "1.31.0": {
     "en": [
       "Revoked client certificates can be refused. The check is off until you turn it on at an authority. The proxy downloads the lists of revoked certificates (CRL) from the web or from Active Directory, or you upload a file, and nginx applies them to websites and ports. Connections remembered from before the revocation are refused too.",

@@ -134,7 +134,7 @@ WAFRULE = f"""    modsecurity_rules '
     ';"""
 
 
-def snippet(o: dict, slug: str, asks: bool, rules: bool, limit: bool = False) -> str:
+def snippet(o: dict, slug: str, asks: bool, rules: bool, limit: bool) -> str:
     """asks: the site asks for a client certificate. rules: it has own rules for them, which set $cert_ok."""
     need(re.fullmatch(r"[\w.-]{1,60}", slug), "this name of a site is too long")
     need(not o["cert"] or asks, "turn on client certificates of this site first, they can also be only asked for")
@@ -152,6 +152,10 @@ def snippet(o: dict, slug: str, asks: bool, rules: bool, limit: bool = False) ->
     return "\n".join(L) + "\n"
 
 
+def limited(files: dict) -> bool:
+    return "zone=req_login:" in files.get("/etc/nginx/conf.d/02-limits.conf", "")
+
+
 def site_write(files: dict, s: Node, slug: str, o: dict, asks: bool, rules: bool) -> dict:
     """Changes the server of a site and returns files that have to be with it. A switched-off sign-in keeps its settings."""
     inc = [n for n in s.all("include") if n.args and INC.fullmatch(n.args[0])]
@@ -163,7 +167,7 @@ def site_write(files: dict, s: Node, slug: str, o: dict, asks: bool, rules: bool
     for n in s.all("location") if o["pass"] else []:
         need(not n.all("proxy_set_header") and not any("proxy" in i.args[0] for i in n.all("include") if i.args), f"the path {n.args[-1]} has own headers for the server in its file, so names of people cannot be passed on")
     s.add("include", path(slug)[len("/etc/nginx/"):], after=["include", "server_name"])
-    return {path(slug): snippet(o, slug, asks, rules, "zone=req_login:" in files.get("/etc/nginx/conf.d/02-limits.conf", "")), **companions(files)}
+    return {path(slug): snippet(o, slug, asks, rules, limited(files)), **companions(files)}
 
 
 def companions(files: dict) -> dict:

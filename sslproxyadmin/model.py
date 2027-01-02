@@ -612,7 +612,7 @@ def again(files: dict) -> dict:
             o = login.settings(files.get(login.path(m[1]), "")) if m else None
             if o and o["on"]:
                 with contextlib.suppress(ModelError):
-                    out.update({login.path(m[1]): login.snippet(o, m[1], bool(_asks(s)), _rules(s)), **login.companions({**files, **out})})
+                    out.update({login.path(m[1]): login.snippet(o, m[1], bool(_asks(s)), _rules(s), login.limited(files)), **login.companions({**files, **out})})
     for p, t in files.items():
         if not p.startswith(CONF + "/") or "sub_filter" not in t:
             continue
