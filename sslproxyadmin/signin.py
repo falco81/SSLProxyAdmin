@@ -21,7 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import login, people, radius
+from . import login, people, radius, revoked
 from .clientcert import ROUND
 from .ldap import LdapError, Unreachable
 
@@ -139,6 +139,7 @@ def setup() -> None:
 CREATE TABLE IF NOT EXISTS session(h TEXT PRIMARY KEY, id TEXT UNIQUE, site TEXT, sig TEXT, user TEXT, name TEXT, mail TEXT, grp TEXT, dir TEXT, dn TEXT, ip TEXT, ua TEXT, fp TEXT, how TEXT, made INT, seen INT, checked INT);
 CREATE TABLE IF NOT EXISTS flow(h TEXT PRIMARY KEY, site TEXT, until INT, d TEXT);
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, t INT, site TEXT, act TEXT, why TEXT, user TEXT, ip TEXT, place TEXT, who TEXT, how TEXT, dir TEXT, otp TEXT, ua TEXT, more TEXT, lasted INT);
+CREATE TABLE IF NOT EXISTS crl(issuer TEXT PRIMARY KEY, urls TEXT, t INT);
 CREATE INDEX IF NOT EXISTS log_t ON log(t); CREATE INDEX IF NOT EXISTS log_who ON log(who, t); CREATE INDEX IF NOT EXISTS log_place ON log(place, t);""")
     os.umask(old)
     for r in c.execute("SELECT * FROM session"):
@@ -302,10 +303,18 @@ def who_of(p: dict, dn: str) -> str:
     return f"{p['dir']}:{dn.lower()}"
 
 
+points: dict = {}                                                # addresses of lists that certificates of visitors mention
+
+
 def owner(v: dict, p: dict) -> dict | None:
     """The account that the certificate of a visitor belongs to."""
     if not p["cert"] or not v["cert_ok"] or not v["cert"]:
         return None
+    with contextlib.suppress(revoked.CrlError, sqlite3.Error):   # nginx has verified it, so it knows where its authority keeps the list of revoked ones
+        i, urls = revoked.said(v["cert"])
+        if urls and points.get(i) != urls:
+            points[i] = urls
+            db().execute("INSERT OR REPLACE INTO crl VALUES(?,?,?)", (i, json.dumps(urls), int(time.time())))
     x = people.cert(v["cert"])
     d = conf["dirs"][p["dir"]]
     with people.connect(d) as c:
@@ -721,6 +730,8 @@ class Handler(BaseHTTPRequestHandler):
                     forget(k)
                     ended(s, "end", "admin")
                     r["n"] += 1
+        elif u.path == "/admin/crl":
+            r = {x["issuer"]: json.loads(x["urls"]) for x in db().execute("SELECT issuer, urls FROM crl")}
         elif u.path == "/admin/log":
             after, top = int(a.get("after") or 0), db().execute("SELECT COALESCE(MAX(id),0) FROM log").fetchone()[0]
             r = [dict(x) for x in db().execute("SELECT id,t,site,act,why,user,ip,how,dir,otp,ua,more,lasted FROM log WHERE id>? AND t>=? ORDER BY id LIMIT 5000", (after if after <= top else 0, int(a.get("since") or 0) if after > top else 0))]

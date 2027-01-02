@@ -153,4 +153,11 @@ P = {**F, revoked.conf("ad"): revoked.text("ad", on, True)}
 P.update(revoked.apply(P))
 P.update(revoked.forget(P))
 ok("a port does not look edited by hand", revoked.plain(P[E + "stream.d/20-a.conf"]) == F[E + "stream.d/20-a.conf"] != P[E + "stream.d/20-a.conf"])
+
+W = [{"name": "Example Root CA", "suggest": ["ldap:///CN=x", "http://pki.example.com/CDP/Example%20Root%20CA(2).crl"], "turn": 0}, {"name": "Example Sub CA", "suggest": [], "turn": 1}]
+g = revoked.guesses(W, W[1])
+ok("a list is looked for beside the list of another certificate", g[0] == "http://pki.example.com/CDP/Example%20Sub%20CA(1).crl" and g[1] == "http://pki.example.com/CDP/Example%20Sub%20CA.crl")
+ok("only on the same server", all(u.startswith("http://pki.example.com/CDP/") for u in g) and revoked.guesses(W, W[0]) == [])
+ok("a strange name stays inside the folder", all("/CDP/" in u and u.count("/") == 4 for u in revoked.guesses([W[0], {**W[1], "name": "../a/b?c#d"}], {**W[1], "name": "../a/b?c#d"})))
+ok("the place in a directory is an address", revoked.dn(revoked.address(revoked.place("CN=A B,CN=CDP,DC=example,DC=com"))) == "CN=A B,CN=CDP,DC=example,DC=com")
 sys.exit(1 if BAD else 0)

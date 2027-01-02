@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.31.2.tar.gz
-tar xzf sslproxyadmin-1.31.2.tar.gz
-bash sslproxyadmin-1.31.2/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.32.0.tar.gz
+tar xzf sslproxyadmin-1.32.0.tar.gz
+bash sslproxyadmin-1.32.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -254,7 +254,7 @@ All sites use one common certificate until you choose another one for a site. **
 
 **Client authorities** work the same way. Each site that requires a client certificate can trust another authority, and one authority can have more certificates. When your certificates are issued by a subordinate authority, add it together with the root: choose both files at once (PEM, CER, DER or P7B), they are put in order and a missing one is named.
 
-**Revoked certificates** are not checked until you turn it on at the authority. The proxy then downloads its lists (CRL) on a schedule, verifies who signed them, and nginx refuses everybody who is in them, on websites and on ports; a connection remembered from before the revocation is refused too. Every certificate of the authority, the root as well, needs its own list: an `http://` or `https://` address, an `ldap:///` address read through a connected directory, or a file that you upload. The check is turned on only when all of them are valid. Choose what happens when a list is outdated and no new one comes: everybody is refused (default), or the check stops until there is one. A warning appears before that. Delta lists are not supported by nginx, so a revocation applies from the next full list.
+**Revoked certificates** are not checked until you turn it on at the authority. The proxy then downloads its lists (CRL) on a schedule, verifies who signed them, and nginx refuses everybody who is in them, on websites and on ports; a connection remembered from before the revocation is refused too. Every certificate of the authority, the root as well, needs its own list: an `http://` or `https://` address, an `ldap:///` address read through a connected directory, or a file that you upload. Missing addresses are looked for when the form opens: in certificates that people used on websites with the sign-in, beside the lists of the other certificates of the authority, and among lists published in the connected Active Directory. An address can also be read from a smart card (the form offers a website that asks for the card) or from a file of a certificate. Whatever is found is used only when the authority signed it. The check is turned on only when all of them are valid. Choose what happens when a list is outdated and no new one comes: everybody is refused (default), or the check stops until there is one. A warning appears before that. Delta lists are not supported by nginx, so a revocation applies from the next full list.
 
 Certificates that are links to files of another program, for example an ACME client, are only shown here.
 

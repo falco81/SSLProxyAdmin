@@ -1,4 +1,16 @@
 {
+  "1.32.0": {
+    "en": [
+      "Lists of revoked certificates are found by themselves: in certificates that people used on websites with the sign-in, beside the lists of the other certificates of the authority, and in the connected Active Directory. What is found is verified at once.",
+      "The address of a list can be read from a smart card or from the browser. The form opens a website that asks for the certificate, the address then appears by itself.",
+      "A failed attempt says which authority has no usable list."
+    ],
+    "cs": [
+      "Seznamy odvolaných certifikátů se najdou samy: v certifikátech, které lidé použili na webech s přihlášením, vedle seznamů ostatních certifikátů autority a v připojeném Active Directory. Co se najde, se hned ověří.",
+      "Adresu seznamu lze přečíst z čipové karty nebo z prohlížeče. Formulář otevře web, který si o certifikát řekne, a adresa se pak sama objeví.",
+      "Když zkouška neprojde, je napsané, které autoritě použitelný seznam chybí."
+    ]
+  },
   "1.31.2": {
     "en": [
       "Long addresses of lists of revoked certificates are wrapped and the form is not moved left and right any more. The form also says where to find the address of a list that is missing in the certificate of the authority.",

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 ETC = "/etc/nginx"
 OFF = {"on": False, "stale": "refuse", "src": {}}
@@ -137,6 +137,7 @@ def _when(tag: int, b: bytes) -> int:
 
 
 NUMBER, DELTA, FRESH, POINTS = b"\x55\x1d\x14", b"\x55\x1d\x1b", b"\x55\x1d\x2e", b"\x55\x1d\x1f"
+COMMON, TURN = b"\x55\x04\x03", b"\x2b\x06\x01\x04\x01\x82\x37\x15\x01"          # the name of an authority, how many times Windows renewed it
 
 
 def _extensions(b: bytes) -> dict:
@@ -204,9 +205,48 @@ def _cert(pem_: str) -> dict:
                     walk(c)
         if POINTS in e:
             walk(e[POINTS])
-        return {"issuer": l[2][2], "subject": l[4][2], "urls": [u for u in urls if address(u)]}
+        return {"issuer": l[2][2], "subject": l[4][2], "urls": [u for u in urls if address(u)], "name": _name(l[4][1]), "turn": int.from_bytes(_items(e[TURN])[0][1], "big") >> 16 if TURN in e else 0}
     except (CrlError, IndexError):
         raise CrlError("the certificate cannot be read") from None
+
+
+def _name(subject: bytes) -> str:
+    out = ""
+    for _, rdn, _ in _items(subject):
+        for _, a, _ in _items(rdn):
+            k, v = _items(a)[:2]
+            if k[1] == COMMON:
+                out = v[1].decode("utf-16-be" if v[0] == 0x1E else "utf-8", "replace")
+    return out
+
+
+def said(cert: str) -> tuple[str, list]:
+    """What a certificate says about the list of who issued it: (mark of the issuer, addresses)"""
+    c = _cert(cert)
+    return mark(c["issuer"]), c["urls"][:10]
+
+
+def mark(name: bytes) -> str:
+    return hashlib.sha256(name).hexdigest()
+
+
+def guesses(ca: list[dict], x: dict) -> list[str]:
+    """Where the list of a certificate could be when nothing says it: beside the lists of the others, under its own name, as authorities of Windows do it.
+    A wrong guess does no harm, a list is used only when the authority signed it."""
+    out = []
+    for y in ca:
+        for u in y["suggest"] if y is not x and y["name"] and x["name"] else []:
+            p = u.rsplit("/", 1)
+            if not u.startswith("http") or len(p) < 2 or y["name"] not in unquote(p[1]):
+                continue
+            for k in dict.fromkeys((x["turn"], 0, 1, 2)):
+                out.append(p[0] + "/" + quote(re.sub(re.escape(y["name"]) + r"(\(\d+\))?", lambda _: x["name"] + (f"({k})" if k else ""), unquote(p[1]), count=1), safe="()+,"))
+    return [u for u in dict.fromkeys(out) if address(u)]
+
+
+def place(d: str) -> str:
+    """The address of a list stored in a directory."""
+    return "ldap:///" + quote(d, safe="=,") + "?certificateRevocationList?base?objectClass=cRLDistributionPoint"
 
 
 def address(u: str) -> str:

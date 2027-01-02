@@ -1457,6 +1457,51 @@ def op_crl_look(a):
     return {"urls": urls, "state": state, "subject": (cert_info(who["pem"]) or [{"subject": ""}])[0]["subject"]}
 
 
+def crl_points(ca: list[dict]) -> dict:
+    """Addresses of lists read from certificates that people used on websites with the sign-in: {sha: [address]}"""
+    try:
+        l = login_ask("crl") if login_conf().get("dirs") else {}
+    except AgentError:
+        l = {}
+    return {x["sha"]: [u for u in l.get(revoked.mark(x["subject"]), []) if revoked.address(u)] for x in ca}
+
+
+def op_crl_find(a):
+    """Looks for lists of certificates of an authority that have no address: in certificates of people, beside the other lists, and in the connected directories.
+    seen: only what people have shown since. Nothing is stored."""
+    x = crl_ca(a)
+    ca, f = crl_have(x["path"])[0], nginx_files()
+    d = ca_path()
+    out = {"urls": crl_points(ca), "found": {}, "sites": [s["names"][0] for s in model.sites(f) if s["enabled"] and s["mtls"] and s["signin"]["on"] and s["signin"]["cert"] and (s["tls"]["ca"] or d) == x["path"]]}
+    want = [y for y in ca if y["sha"] in (a.get("want") or [])]
+    if a.get("seen") or not want:
+        return out
+    dirs = [c for c in login_conf().get("dirs") or [] if c["kind"] == "ad"]
+    def one(y):
+        for u in [u for u in [*out["urls"][y["sha"]], *y["suggest"], *revoked.guesses(ca, y)] if u.startswith("http")][:12]:
+            with contextlib.suppress(AgentError, revoked.CrlError, ValueError):
+                return {"url": u, "via": "", "data": revoked.choose(crl_get({"url": u}), y)}
+        return None
+    with ThreadPoolExecutor(4) as pool:
+        got = dict(zip((y["sha"] for y in want), pool.map(one, want)))
+    for c in dirs if not all(got.values()) else []:
+        with contextlib.suppress(ldap.LdapError):
+            with people.connect(c) as l:
+                e = l.search("", ldap.has("objectClass"), ["configurationNamingContext"], 0)
+                b = ldap.one(e[0], "configurationNamingContext") if e else ""
+                for e in l.search(f"CN=CDP,CN=Public Key Services,CN=Services,{b}", ldap.eq("objectClass", "cRLDistributionPoint"), ["certificateRevocationList;binary", "certificateRevocationList"], 2, 200) if b else []:
+                    v = next((v[0] for k, v in e.items() if k.startswith("certificaterevocationlist") and v), b"")
+                    for y in want:
+                        if v and not got[y["sha"]]:
+                            with contextlib.suppress(revoked.CrlError, ValueError):
+                                got[y["sha"]] = {"url": revoked.place(e["dn"][0].decode("utf-8")), "via": c["id"], "data": revoked.choose(v, y)}
+    for h, g in got.items():
+        if g:
+            o = revoked.parse(g.pop("data"))
+            out["found"][h] = {**g, "have": {k: o[k] for k in ("from", "to", "n", "fresh")}}
+    return out
+
+
 def crl_all(f: dict) -> list[tuple[str, str, dict]]:
     """(name, path, settings) of authorities that are checked."""
     out = []

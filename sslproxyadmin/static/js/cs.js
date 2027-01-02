@@ -3914,5 +3914,18 @@ export const CS = {
   "the address of a list starts with http://, https:// or ldap:///": "adresa seznamu začíná http://, https:// nebo ldap:///",
   "choose the directory from which the list is read": "vyber adresář, ze kterého se seznam čte",
   "This certificate does not say it. The address is written in the certificates that it issued: choose the certificate of any person above. Leave it empty for a list that you upload yourself.": "V tomhle certifikátu není. Je zapsaná v certifikátech, které vydal: vyber nahoře certifikát libovolného člověka. Prázdná zůstane, když seznam nahráváš ručně.",
+  "Not usable: {n}": "Nejde použít: {n}",
+  "Find the lists": "Najít seznamy",
+  "From a smart card or the browser": "Z čipové karty nebo prohlížeče",
+  "From a file of a certificate": "Ze souboru s certifikátem",
+  "Looking in certificates, beside the other lists and in the directory…": "Hledám v certifikátech, vedle ostatních seznamů a v adresáři…",
+  "Nothing was found for: {n}": "Nenašlo se nic pro: {n}",
+  "Open a website that asks for the certificate": "Otevři web, který si o certifikát řekne",
+  "Insert the card, open the website and choose the certificate. The address is read from it and appears here by itself, you do not have to sign in.": "Vlož kartu, otevři web a vyber certifikát. Adresa se z něj přečte a sama se tu objeví, přihlašovat se nemusíš.",
+  "Waiting for the certificate… When the browser does not ask, open the website in a private window.": "Čekám na certifikát… Když se prohlížeč nezeptá, otevři web v anonymním okně.",
+  "Browsers show cards only to a website that asks for a certificate of this authority and has the sign-in of visitors. No website is set so. Save the certificate from the card to a file (certmgr.msc, All Tasks, Export, without the key) and choose the file.": "Prohlížeč ukáže karty jen webu, který chce certifikát této autority a má přihlášení návštěvníků. Žádný takový tu není. Ulož certifikát z karty do souboru (certmgr.msc, Všechny úkoly, Exportovat, bez klíče) a vyber ten soubor.",
+  "The address was read from the certificate": "Adresa se přečetla z certifikátu",
+  "Found and verified": "Nalezeno a ověřeno",
+  "This certificate does not say it. The address is written in the certificates that it issued: it can be found or read from any of them above. Leave it empty for a list that you upload yourself.": "V tomhle certifikátu není. Je zapsaná v certifikátech, které vydal: nahoře ji jde najít nebo z některého přečíst. Prázdná zůstane, když seznam nahráváš ručně.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"], connection: ["spojení", "spojení", "spojení"], signature: ["signatura", "signatury", "signatur"], list: ["seznam", "seznamy", "seznamů"] };
