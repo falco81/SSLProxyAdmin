@@ -423,11 +423,19 @@ def op_monitors(_):
     return MONITORS.show()
 
 
+def op_monitor_back(a):
+    """Returns a server that passes its checks again and waits for a person."""
+    MONITORS.back(str(a["group"]), str(a["addr"]))
+    return {"ok": True}
+
+
 def op_monitor_test(a):
     """One check of each server with settings that may not be saved yet."""
     m = a["monitor"]
     need(isinstance(m, dict), "wrong request")
-    m = monitor.clean({**m, **{k: v for k, v in backend_cert({"cert": m.get("cert")}).items() if k in ("cert", "key")}})
+    own = lambda x: {**x, **{k: v for k, v in backend_cert({"cert": x.get("cert")}).items() if k in ("cert", "key")}}
+    need(all(isinstance(x, dict) for x in m.get("more") or []), "wrong request")
+    m = monitor.clean({**own(m), "more": [own(x) for x in m.get("more") or []]})
     l = list(dict.fromkeys(balance.server_addr(s) for s in a["servers"] if str(s).strip()))[:20]
     need(l, "a group needs at least one server")
     with ThreadPoolExecutor(8) as ex:
@@ -931,7 +939,8 @@ def library(files: dict) -> tuple[list[dict], list[dict]]:
     for x in balance.ports(files):
         (x.get("out") or {}).get("cert") and shown.setdefault(x["out"]["cert"], []).append(x["name"])
     for x in balance.pools(files):
-        (x["monitor"] or {}).get("cert") and shown.setdefault(x["monitor"]["cert"], []).append(x["name"])
+        for m in [x["monitor"], *x["monitor"].get("more", [])] if x["monitor"] else []:
+            m.get("cert") and shown.setdefault(m["cert"], []).append(x["name"])
     shown = {k: list(dict.fromkeys(l)) for k, l in shown.items()}
     for p, q in pairs.items():
         if not p.startswith(model.ETC + "/") or ".." in p:       # written by hand, somewhere else

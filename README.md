@@ -76,9 +76,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.20.0.tar.gz
-tar xzf sslproxyadmin-1.20.0.tar.gz
-bash sslproxyadmin-1.20.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.21.0.tar.gz
+tar xzf sslproxyadmin-1.21.0.tar.gz
+bash sslproxyadmin-1.21.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -116,7 +116,19 @@ A website (L7) and a TCP or UDP port (L4) lead either to one server, or to a gro
 
 nginx alone notices a broken server only when a request of a visitor fails. With **Watch the servers** the application checks every server itself: a page with a method, headers, body, expected codes and text, or a TCP, UDP or ping check. After a chosen number of failures the server is taken out of use, after successes it returns. When all servers fail, all of them stay in use. Every such change loads the configuration of nginx, which closes running UDP connections of published ports.
 
-Settings of checks are a comment in the group in `/etc/nginx/conf.d/05-pools.conf`. Changes made by checks are listed in Load balancing and not in the history.
+A server can have up to six checks and work when all of them, or at least a chosen number, pass. A broken server can be checked at another interval, prove itself for a time before it returns, or wait until somebody returns it by hand.
+
+| Part of a group | What can be set |
+|---|---|
+| Servers | weight, most connections, backup, maintenance, **finishing** (only visitors that the server already has), or **order**: servers of the next order start when fewer than a chosen number of the previous ones work |
+| Balancing | in turn, least busy, random, random of two, or calculated from the address, the page, the name of the site, a header, a cookie or a parameter |
+| Persistence | a cookie of the proxy (time, path, domain, other sites), the address of a visitor or its network, the cookie of the application, a header, a parameter or the client certificate, each **with the time after which a silent visitor is forgotten** and the size of the memory |
+| Failures | when another server gets the request, how many servers and how long to try, how long to wait for a connection and an answer |
+| Connections | how many ready connections to keep, their idle time, age and number of requests |
+
+The memory of visitors belongs to nginx on this server. It survives a reload of the configuration, not a restart of nginx. Published ports have no such memory in nginx: for them the server is calculated from the address, without a time. nginx also cannot start a returned server slowly or keep requests in a queue when all servers are full.
+
+What nginx has no directive for is a comment in the group in `/etc/nginx/conf.d/05-pools.conf`: settings of checks and the order of servers. Settings of failures are written to `/etc/nginx/snippets/lb-NAME.conf`, which paths leading to the group include; a path with its own `proxy_next_upstream` or timeouts keeps them. Changes made by checks are listed in Load balancing and not in the history.
 
 ## Encryption with servers
 

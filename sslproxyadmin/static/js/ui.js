@@ -1,7 +1,7 @@
 import { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary } from "../vendor/preact-htm.js";
 import { ICONS } from "./icons.js";
 import { marks } from "./query.js";
-import { t, te, nf, dt, land, clock } from "./i18n.js";
+import { t, te, tn, nf, dt, land, clock } from "./i18n.js";
 import { api, set, S } from "./state.js";
 export { Ptr } from "./names.js";
 export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary };
@@ -41,6 +41,15 @@ export const Sel = ({ v, set, opts, cls = "", ...p }) => html`<select class=${"i
 export function Time({ v, set, id, ...p }) {
   const [h, m] = (v || "00:00").split(":"), two = n => String(n).padStart(2, "0"), hour = x => clock().h12 ? `${x % 12 || 12} ${x < 12 ? "AM" : "PM"}` : two(x);
   return html`<div class="time" role="group"><${Sel} id=${id} aria-label=${t("Hour")} v=${h} set=${x => set(`${x}:${m}`)} opts=${[...Array(24)].map((_, i) => [two(i), hour(i)])} ...${p}/><b>:</b><${Sel} aria-label=${t("Minute")} v=${m} set=${x => set(`${h}:${x}`)} opts=${[...Array(60)].map((_, i) => two(i))}/></div>`;
+}
+const UNIT = () => ({ s: t("seconds"), m: t("minutes"), h: t("hours"), d: t("days") });
+const unit = v => String(v || "").match(/^(\d+)(ms|[smhd])?$/);
+/** 30m in words. */
+export const span = v => { const m = unit(v); return !m ? v || "" : m[2] === "ms" ? `${nf(m[1])} ms` : tn(+m[1], { m: "minute", h: "hour", d: "day" }[m[2]] || "second"); };
+/** A length of time: a number and its unit. empty: what an empty field means. */
+export function Dur({ v, set, empty, id, label }) {
+  const m = unit(v), [u, su] = useState(m?.[2] || "s"), U = UNIT(), x = m ? m[2] || "s" : u;
+  return html`<div class="dur"><input class="in" id=${id} type="number" min="1" aria-label=${label} value=${m ? m[1] : ""} placeholder=${empty || ""} onInput=${e => set(e.target.value && +e.target.value > 0 ? `${Math.floor(+e.target.value)}${x}` : "")}/><select class="in" aria-label=${t("Unit")} value=${x} onChange=${e => { su(e.target.value); m && set(m[1] + e.target.value); }}>${Object.entries(x === "ms" ? { ms: "ms", ...U } : U).map(([k, l]) => html`<option value=${k} selected=${k === x}>${l}</option>`)}</select></div>`;
 }
 export const Switch = ({ v, set, label, hint, ...p }) => html`<label class="sw"><input type="checkbox" role="switch" checked=${!!v} onChange=${e => { const x = e.target.checked; e.target.checked = !!v; set(x); }} ...${p}/><span>${label && html`<b>${label}</b>`}${hint && html`<span class="hint">${hint}</span>`}</span></label>`;
 export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role="group" aria-label=${label}>${opts.map(([k, l, c]) => html`<button type="button" class=${c || ""} aria-pressed=${String(v === k)} onClick=${() => set(k)} ...${p}>${l}</button>`)}</div>`;

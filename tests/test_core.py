@@ -211,7 +211,7 @@ def test_pools_and_ports():
     sv = [{"addr": "192.0.2.1:443", "weight": 2}, {"addr": "[2001:db8::1]:443", "max_fails": 2, "fail_timeout": "20s"}]
     f = use(f, balance.pool_save(f, None, {"name": "farm", "servers": sv, "method": "least_conn", "sticky": "srv", "keepalive": 8}))
     p = balance.pools(f)[0]
-    assert p["method"] == "least_conn" and p["sticky"] == "srv" and [s["addr"] for s in p["servers"]] == [s["addr"] for s in sv]
+    assert p["method"] == "least_conn" and p["keep"]["name"] == "srv" and [s["addr"] for s in p["servers"]] == [s["addr"] for s in sv]
     for bad in ([], [{"addr": "x;y:1"}], [{"addr": "a:1", "down": True}], [{"addr": "a:1"}, {"addr": "a:1"}]):
         assert refuses(balance.pool_save, f, None, {"name": "b", "servers": bad}), bad
     port = {"name": "imaps", "listen": "993", "proto": "tcp", "servers": [{"addr": "192.0.2.1:993"}], "access": "nets", "nets": ["198.51.100.0/24"]}
@@ -492,11 +492,11 @@ def test_monitor_marks():
     f = use(f, balance.pool_save(f, None, {"name": "web", "servers": sv, "method": "", "sticky": "", "keepalive": 4, "monitor": m}))
     clean, g = f[balance.POOLS], balance.pools(f)[0]
     assert g["monitor"]["path"] == "/health" and g["monitor"]["has"] == "ok # {" and g["monitor"]["headers"] == m["headers"] and g["monitor"]["act"]
-    assert balance.mark(f, {}) == {} == balance.mark(f, {"web": set()})
-    f = use(f, balance.mark(f, {"web": {"192.0.2.2:80"}}))
+    assert balance.mark(f, {}) == {} == balance.mark(f, {"web": {}})
+    f = use(f, balance.mark(f, {"web": {"192.0.2.2:80": "out"}}))
     g = balance.pools(f)[0]["servers"]
     assert [(x["out"], x["down"]) for x in g] == [(False, False), (True, False), (False, False)] and "server 192.0.2.2:80 down;" in f[balance.POOLS] and "monitor will return" in f[balance.POOLS]
-    assert balance.mark(f, {"web": {"192.0.2.2:80"}}) == {}
+    assert balance.mark(f, {"web": {"192.0.2.2:80": "out"}}) == {}
     # saving keeps what is out, maintenance belongs to people
     h = use(f, balance.pool_save(f, "web", {"name": "web", "servers": [*g[:2], {**g[2], "down": True}], "method": "", "sticky": "", "keepalive": 4, "monitor": m}))
     assert [(x["out"], x["down"]) for x in balance.pools(h)[0]["servers"]] == [(False, False), (True, False), (False, True)]
@@ -506,9 +506,132 @@ def test_monitor_marks():
     assert use(f, balance.mark(f, {}))[balance.POOLS] == clean
     # somebody always stays
     s = balance.pools(f)[0]["servers"]
-    assert balance.outs(s, {x["addr"] for x in s}) == set() and balance.outs(s, {"192.0.2.1:80", "x"}) == {"192.0.2.1:80"}
-    assert balance.outs([{**s[0], "down": True}, s[2]], {s[2]["addr"]}) == set()
+    assert balance.plan(s, {x["addr"] for x in s}) == {} and balance.plan(s, {"192.0.2.1:80", "x"}) == {"192.0.2.1:80": "out"}
+    assert balance.plan([{**s[0], "down": True}, s[2]], {s[2]["addr"]}) == {}
 
+
+
+def test_persistence():
+    f = fixture()
+    sv = [{"addr": f"192.0.2.{i}:80"} for i in (1, 2)]
+    save = lambda g, old=None, **d: use(g, balance.follow(g, balance.pool_save(g, old, {"name": "web", "servers": sv, **d})))
+    for k in ({"type": "cookie", "name": "srv", "time": "8h", "domain": "example.com", "path": "/app", "secure": True, "httponly": False, "samesite": "none"}, {"type": "addr", "v4": 24, "v6": 64, "time": "45m", "table": "10m", "gen": 2},
+              {"type": "addr", "v4": 32, "v6": 128, "time": "1h", "table": "1m", "gen": 0}, {"type": "app", "name": "ASP.NET_SessionId", "time": "20m", "table": "1m", "gen": 0}, {"type": "header", "name": "x-user", "time": "5m", "table": "1m", "gen": 0},
+              {"type": "arg", "name": "sid", "time": "5m", "table": "1m", "gen": 0}, {"type": "cert", "time": "5m", "table": "50m", "gen": 0}):
+        g = save(f, method="least_conn", keep=k)
+        p = balance.pools(g)[0]
+        assert p["keep"] == k, (p["keep"], k)
+        assert save(g, "web", **p) == g                          # saving without a change changes nothing
+        assert (balance.KEYS in g) == (k.get("v4") == 24)
+    g = save(f, keep={"type": "addr", "v4": 24, "v6": 64})
+    assert "$lb_net_24_64" in g[balance.POOLS] and ".{3}).{1}" in g[balance.KEYS] and ".{8}).{8}" in g[balance.KEYS] and "timeout=30m" in g[balance.POOLS]
+    assert balance.KEYS not in save(g, "web", keep={"type": ""})
+    for bad in ({"type": "x"}, {"type": "cookie", "name": "a b"}, {"type": "addr", "v4": 31}, {"type": "addr", "time": "0"}, {"type": "app", "name": "a;b"}, {"type": "header", "name": "a$b"}, {"type": "cookie", "name": "a", "path": "/;x"},
+                {"type": "cookie", "name": "a", "samesite": "none", "secure": False}, {"type": "addr", "table": "1;"}):
+        assert refuses(balance.pool_save, f, None, {"name": "b", "servers": sv, "keep": bad}), bad
+    assert refuses(balance.pool_save, f, None, {"name": "b", "servers": sv, "method": "hash", "keep": {"type": "addr"}})
+    # a value of the request chooses the server
+    for k in ({"by": "header", "name": "x-tenant"}, {"by": "cookie", "name": "id"}, {"by": "arg", "name": "id"}):
+        p = balance.pools(save(f, method="key", key=k))[0]
+        assert p["method"] == "key" and p["key"] == k
+    assert refuses(balance.pool_save, f, None, {"name": "b", "servers": sv, "method": "key", "key": {"by": "cookie", "name": "a-b"}})
+    for m in balance.METHODS:
+        assert balance.pools(save(f, method=m))[0]["method"] == m
+    # a port uses parts of addresses too, it only cannot forget after a time
+    port = {"name": "imaps", "listen": "993", "proto": "tcp", "group": "web", "servers": [], "access": "any"}
+    g = use(g, balance.port_save(g, None, port, False))
+    g = use(g, balance.follow(g, {}))
+    assert "hash $lb_net_24_64 consistent" in g[balance.GROUPS] and "map $binary_remote_addr $lb_net_24_64" in g[balance.GROUPS]
+
+
+def test_order_of_servers():
+    f = fixture()
+    sv = [{"addr": f"192.0.2.{i}:80", "order": o} for i, o in ((1, 1), (2, 1), (3, 2), (4, 3))]
+    a = lambda *n: {f"192.0.2.{i}:80" for i in n}
+    s = [{**x, "down": False} for x in sv]
+    kinds = lambda r: "".join({"out": "x", "wait": "-"}.get(r.get(x["addr"]), "+") for x in sv)
+    assert [kinds(balance.plan(s, a(*b), n)) for b, n in (((), 1), ((1,), 1), ((1, 2), 1), ((1,), 2), ((1, 2, 3), 1), ((1, 2, 3, 4), 1), ((1, 2), 3))] == ["++--", "x+--", "xx+-", "x++-", "xxx+", "++++", "xx++"]
+    d = {"name": "web", "servers": sv, "method": "hash", "least": 1, "monitor": {"type": "tcp"}, "keepalive": 8, "ka_idle": "30s", "ka_time": "10m", "ka_requests": 500}
+    g = use(f, balance.pool_save(f, None, d))
+    p = balance.pools(g)[0]
+    assert [x["order"] for x in p["servers"]] == [1, 1, 2, 3] and [x["wait"] for x in p["servers"]] == [False, False, True, True] and g[balance.POOLS].count("waiting") == 2 and (p["ka_idle"], p["ka_time"], p["ka_requests"]) == ("30s", "10m", 500)
+    assert use(g, balance.pool_save(g, "web", p)) == g
+    h = use(g, balance.mark(g, {"web": balance.plan(p["servers"], a(1, 2), 1)}))
+    q = balance.pools(h)[0]["servers"]
+    assert [(x["out"], x["wait"], x["down"]) for x in q] == [(True, False, False)] * 2 + [(False, False, False), (False, True, False)]
+    assert use(h, balance.mark(h, {"web": balance.plan(q, set(), 1)})) == g
+    assert "down" not in use(h, balance.mark(h, {}))[balance.POOLS]
+    for bad in ({"monitor": None}, {"monitor": {"type": "tcp", "act": False}}, {"method": "", "servers": [*sv, {"addr": "192.0.2.9:80", "backup": True}]}):
+        assert refuses(balance.pool_save, f, None, {**d, **bad}), bad
+    # a server that finishes its visitors gets no new ones and the monitor leaves it alone
+    g = use(f, balance.pool_save(f, None, {"name": "web", "servers": [sv[0], {**sv[1], "drain": True}], "monitor": {"type": "tcp"}}))
+    p = balance.pools(g)[0]["servers"]
+    assert p[1]["drain"] and "192.0.2.2:80 drain;" in g[balance.POOLS] and balance.plan(p, a(1)) == {} and balance.mark(g, {"web": {"192.0.2.2:80": "out"}}) == {}
+
+
+def test_group_failures():
+    f = fixture()
+    sv = [{"addr": "192.0.2.1:80"}, {"addr": "192.0.2.2:80"}]
+    f = use(f, balance.pool_save(f, None, {"name": "web", "servers": sv}))
+    f[balance.CONF + "/50-app.conf"] = "server {\n    listen 443 ssl;\n    server_name app.example.com;\n    location / {\n        proxy_pass https://web;  # mine\n    }\n    location /own {\n        proxy_next_upstream off;\n        proxy_pass https://web/x;\n    }\n    location /a { proxy_pass https://192.0.2.9; }\n}\n"
+    save = lambda g, **d: use(g, balance.follow(g, balance.pool_save(g, "web", {"name": "web", "servers": sv, **d})))
+    fail = {"on": ["http_502", "error"], "tries": 2, "time": "10s", "connect": "3s", "read": "", "unsafe": True}
+    g = save(f, fail=fail)
+    app, snip = g[balance.CONF + "/50-app.conf"], g[balance.FAILS + "web.conf"]
+    assert "proxy_next_upstream error http_502 non_idempotent;\nproxy_next_upstream_tries 2;\nproxy_next_upstream_timeout 10s;\nproxy_connect_timeout 3s;\n" in snip
+    assert app.count("include snippets/lb-web.conf;") == 1 and "# mine" in app and app.index("lb-web") < app.index("proxy_pass")
+    assert balance.follow(g, {}) == {} and balance.pools(g)[0]["fail"]["on"] == ["error", "http_502"]
+    h = save(g, name="farm", fail=fail)                          # a new name goes everywhere
+    assert "snippets/lb-farm.conf" in h[balance.CONF + "/50-app.conf"] and balance.FAILS + "web.conf" not in h and "lb-web" not in h[balance.CONF + "/50-app.conf"]
+    assert save(g, fail=None) == f
+    assert "proxy_next_upstream off;" in save(f, fail={"on": []})[balance.FAILS + "web.conf"]
+    assert refuses(balance.pool_save, f, "web", {"name": "web", "servers": sv, "fail": {"on": ["error"], "time": "x; y"}})
+
+
+def test_monitor_decides():
+    from sslproxyadmin import monitor
+    f = fixture()
+    m = {"type": "tcp", "fall": 2, "rise": 2, "interval": 5, "idle": 60, "wait": 30, "manual": True, "more": [{"type": "http", "path": "/a", "interval": 9}, {"type": "ping"}], "enough": 2}
+    c = monitor.clean(m)
+    assert c["idle"] == 60 and c["enough"] == 2 and [x["type"] for x in c["more"]] == ["http", "ping"] and "interval" not in c["more"][0] and monitor.clean(c) == c
+    assert "enough" not in monitor.clean({**m, "enough": 3}) and refuses(monitor.clean, {**m, "act": False}) and refuses(monitor.clean, {**m, "more": [{"type": "ping"}] * 6}) and refuses(monitor.clean, {**m, "more": [{"type": "x"}]})
+    old = monitor.one
+    try:
+        for bad, ok in (("", True), ("ping", True), ("ping http", False)):
+            monitor.one = lambda a, x: {"ok": x["type"] not in bad.split(), "ms": 1, **({"why": x["type"]} if x["type"] in bad.split() else {})}
+            r = monitor.check("192.0.2.1:80", c)
+            assert r["ok"] == ok and len(r["checks"]) == 3, (bad, r)
+    finally:
+        monitor.one = old
+    box = [use(f, balance.pool_save(f, None, {"name": "web", "servers": [{"addr": "192.0.2.1:80"}, {"addr": "192.0.2.2:80"}], "monitor": {k: v for k, v in m.items() if k not in ("more", "enough")}}))]
+    mon = monitor.Monitors(lambda: box[0], lambda ch, base: box.__setitem__(0, use(box[0], ch)))
+    mon.pool.submit = lambda *a: None                            # answers come from the test
+    k = ("web", "192.0.2.1:80")
+    now, real = [1000.0], monitor.time.monotonic
+    monitor.time.monotonic = lambda: now[0]
+    try:
+        def tell(ok, n=1):
+            for _ in range(n):
+                mon._one(k, mon.state[k])
+        def answer(ok):
+            monitor.check = lambda a, x: {"ok": ok, "ms": 1}
+        keep = monitor.check
+        mon.step()
+        out = lambda: [s["out"] for s in balance.pools(box[0])[0]["servers"]]
+        answer(True); tell(1); mon.step()
+        answer(False); tell(1); mon.step()
+        assert out() == [False, False]
+        tell(1); mon.step()
+        assert out() == [True, False] and mon.state[k]["ok"] is False
+        answer(True); tell(1, 3); mon.step()
+        assert out() == [True, False] and not mon.show()["state"]["web"][k[1]]["ready"]       # too early
+        now[0] += 31; tell(1); mon.step()
+        assert mon.show()["state"]["web"][k[1]]["ready"] and out() == [True, False]
+        assert refuses(mon.back, "web", "192.0.2.2:80")
+        mon.back(*k); mon.step()
+        assert out() == [False, False] and mon.show()["events"][0]["ok"]
+    finally:
+        monitor.time.monotonic, monitor.check = real, keep
 
 
 def test_rotated_logs():

@@ -48,8 +48,8 @@ def raw(s: str) -> bytes:
     return b
 
 
-def clean(d: dict) -> dict:
-    """Settings as they are kept: checked, and without what this kind of check does not use."""
+def _probe(d: dict) -> dict:
+    """What one check asks for and expects, without what its kind does not use."""
     need(isinstance(d, dict), "wrong request")
     o = {**DEFAULT, **{k: v for k, v in d.items() if k in DEFAULT and v is not None}}
     need(o["type"] in TYPES, "unknown kind of a check")
@@ -97,7 +97,26 @@ def clean(d: dict) -> dict:
         r["port"] = str(_num(o["port"], 1, 65535, "the port")) if o["port"] not in ("", 0) else ""
     if o["type"] in ("http", "https", "tcp") and o["pp"]:
         r["pp"] = True
+    return r
+
+
+def clean(d: dict) -> dict:
+    """Settings as they are kept: the check, more checks of the same server, and when a server goes out and returns."""
+    r, o = _probe(d), {**DEFAULT, **{k: v for k, v in d.items() if k in DEFAULT and v is not None}}
     r.update(interval=_num(o["interval"], 2, 3600, "the interval"), timeout=_num(o["timeout"], 1, 60, "the time limit"), fall=_num(o["fall"], 1, 20, "the number of checks"), rise=_num(o["rise"], 1, 20, "the number of checks"), act=bool(o["act"]))
+    more = d.get("more") or []
+    need(isinstance(more, list) and len(more) <= 5, "a server can have at most 6 checks")
+    if more:
+        r["more"] = [_probe(x) for x in more]
+        enough = _num(d.get("enough") or 0, 0, len(more) + 1, "the number of checks")
+        if 0 < enough <= len(more):
+            r["enough"] = enough
+    for k, hi, what in (("idle", 3600, "the interval"), ("wait", 3600, "the time")):
+        if d.get(k):
+            r[k] = _num(d[k], 2 if k == "idle" else 1, hi, what)
+    if d.get("manual"):
+        r["manual"] = True
+    need(r["act"] or not r.get("manual"), "a return by hand needs checks that take broken servers out of use")
     return r
 
 
@@ -198,6 +217,17 @@ def _web(s, m: dict, host: str, end: float) -> dict:
 
 
 def check(addr: str, m: dict) -> dict:
+    """The result for a server. With more checks it is good when all of them pass, or at least `enough`."""
+    l = [m, *({**x, "timeout": m["timeout"]} for x in m.get("more", []))]
+    if len(l) == 1:
+        return one(addr, m)
+    with ThreadPoolExecutor(len(l)) as ex:
+        rs = list(ex.map(lambda x: one(addr, x), l))
+    good, ok = [r for r in rs if r["ok"]], sum(r["ok"] for r in rs) >= (m.get("enough") or len(l))
+    return {**(good[0] if ok else next(r for r in rs if not r["ok"])), "ms": max(r["ms"] for r in rs), "checks": rs}
+
+
+def one(addr: str, m: dict) -> dict:
     """{ok, ms} and why it failed, code of the answer or the first words of a service."""
     t, end = time.monotonic(), time.monotonic() + m["timeout"]
     host, port = balance.SERVER.fullmatch(addr).groups()
@@ -280,9 +310,9 @@ class Monitors:
                 k = (g["name"], s["addr"])
                 want[k] = x = self.state.get(k)
                 if not x or x["m"] != m:
-                    x = want[k] = {"m": m, "ok": False if s["out"] else None, "streak": 0, "since": int(time.time()), "due": 0.0, "busy": False, "hist": collections.deque(maxlen=60), **({k2: x[k2] for k2 in ("ok", "since", "hist")} if x else {})}
+                    x = want[k] = {"m": m, "ok": False if s["out"] else None, "streak": 0, "good": 0.0, "ready": False, "since": int(time.time()), "due": 0.0, "busy": False, "hist": collections.deque(maxlen=60), **({k2: x[k2] for k2 in ("ok", "since", "hist")} if x else {})}
                 if x["due"] <= now and not x["busy"]:
-                    x.update(busy=True, due=now + m["interval"])
+                    x.update(busy=True, due=now + (m.get("idle") or m["interval"] if x["ok"] is False else m["interval"]))
                     self.pool.submit(self._one, k, x)
         with self.lock:
             self.state = want
@@ -298,13 +328,33 @@ class Monitors:
             x["hist"].append([r["ok"], r["ms"]])
             x.update(at=int(time.time()), last=r, busy=False)
             if r["ok"] == x["ok"]:
-                x["streak"] = 0
+                x.update(streak=0, good=0.0, ready=False)
                 return
+            m, now = x["m"], time.monotonic()
             x["streak"] += 1
-            if x["streak"] >= (x["m"]["rise"] if r["ok"] else x["m"]["fall"]) or x["ok"] is None and r["ok"]:
-                first, x["ok"], x["streak"], x["since"] = x["ok"] is None, r["ok"], 0, int(time.time())
-                if not (first and r["ok"]):
-                    self._say(k, r)
+            x["good"] = x["good"] or now
+            if x["ok"] is None and r["ok"]:
+                x.update(ok=True, streak=0, good=0.0, since=int(time.time()))
+            elif x["streak"] < (m["rise"] if r["ok"] else m["fall"]) or r["ok"] and now - x["good"] < m.get("wait", 0):
+                return                                           # not enough yet
+            elif r["ok"] and m.get("manual"):
+                if not x["ready"]:
+                    x["ready"] = True
+                    self._say(k, {"ok": True, "why": "ready"})
+            else:
+                self._turn(k, x, r)
+
+    def _turn(self, k, x, r) -> None:
+        x.update(ok=r["ok"], streak=0, good=0.0, ready=False, since=int(time.time()))
+        self._say(k, r)
+
+    def back(self, group: str, addr: str) -> None:
+        """A person returns a server that waits for it."""
+        with self.lock:
+            x = self.state.get((group, addr))
+            need(x and x["ready"], "this server does not wait for a return")
+            self._turn((group, addr), x, {"ok": True})
+        self.next = 0.0
 
     def _say(self, k, r) -> None:
         self.events.append({"t": int(time.time()), "group": k[0], "addr": k[1], **{a: r[a] for a in ("ok", "why", "code", "got") if a in r}})
@@ -315,8 +365,8 @@ class Monitors:
             want = {}
             for g in self.groups:
                 if g["monitor"] and g["monitor"]["act"]:
-                    want[g["name"]] = balance.outs(g["servers"], {s["addr"] for s in g["servers"] if (self.state.get((g["name"], s["addr"])) or {}).get("ok") is False})
-        sig = ({k: sorted(v) for k, v in want.items()}, self.seen)
+                    want[g["name"]] = balance.plan(g["servers"], {s["addr"] for s in g["servers"] if (self.state.get((g["name"], s["addr"])) or {}).get("ok") is False}, g["least"])
+        sig = (want, self.seen)
         if sig == self.done:
             return
         ch = balance.mark(f, want)
@@ -336,7 +386,7 @@ class Monitors:
         with self.lock:
             out: dict = {}
             for (g, a), x in self.state.items():
-                out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "hist": list(x["hist"])}
+                out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "ready": x["ready"], "hist": list(x["hist"])}
             return {"state": out, "events": list(self.events)[::-1], "error": self.error}
 
 

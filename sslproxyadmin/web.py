@@ -386,6 +386,8 @@ def own_cert(s: dict) -> None:
 
 def out_key(o) -> None:
     """The same for a certificate that is shown to a server."""
+    for x in o.get("more") or [] if isinstance(o, dict) else []:
+        out_key(x)
     if isinstance(o, dict) and o.get("cert") is not None:
         x = next((x for x in agent.call("certs")["list"] if x["path"] == o["cert"]), None) if o["cert"] else {"key_path": ""}
         if x:
@@ -538,7 +540,8 @@ def balance_get(r, d):
     if r.user["role"] == "viewer":                                       # a header of a check may be a key
         for p in pools:
             if p["monitor"]:
-                p["monitor"]["headers"] = [[k, "…"] for k, _ in p["monitor"].get("headers", [])]
+                for m in (p["monitor"], *p["monitor"].get("more", [])):
+                    m["headers"] = [[k, "…"] for k, _ in m.get("headers", [])]
     return {"pools": pools, "monitors": agent.call("monitors"), "ports": balance.ports(f), "geo_module": s["geo_module"], "countries": model.geo_read(f)["countries"], "mode": model.geo_read(f)["mode"], "backends": agent.call("overview")["backends"]}
 
 
@@ -901,6 +904,7 @@ proxy("POST", "/geo/key", "geo_key", "admin", keys=("account", "key"), note="geo
 proxy("POST", "/probe", "probe", "operator", keys=("url",))
 proxy("POST", "/backend/test", "backend_test", "operator", keys=("url", "host", "path", "loc", "mod", "name", "verify", "out"))
 proxy("POST", "/monitors/test", "monitor_test", "operator", keys=("servers", "monitor"))
+proxy("POST", "/monitors/back", "monitor_back", "operator", keys=("group", "addr"), note="server returned to its group")
 proxy("POST", "/ports/test", "port_test", "operator", keys=("servers", "proto", "port", "tls", "pp", "name", "out"))
 proxy("GET", "/firewall", "fw", "operator")
 proxy("POST", "/firewall", "fw_apply", "admin", keys=("v4", "v6", "sha", "dry"), note="firewall")

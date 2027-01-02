@@ -45,56 +45,91 @@ def with_port(s, port="") -> str:
 # -------------------------------------------------------------------- groups
 
 MONITOR = re.compile(r"^[ \t]*#@ monitor (\{.*\})[ \t]*$", re.M)
-OUT = "# out of use, the monitor will return it"
+EXTRA = re.compile(r"^[ \t]*#@ group (\{.*\})[ \t]*$", re.M)
+NOTES = {"out": "# out of use, the monitor will return it", "wait": "# waiting, the monitor will start it when it is needed"}
 
-METHODS = {"": (), "least_conn": ("least_conn",), "ip_hash": ("ip_hash",), "hash": ("hash", "$remote_addr", "consistent"), "uri": ("hash", "$request_uri", "consistent"), "random": ("random", "two", "least_conn")}
+METHODS = {"": (), "least_conn": ("least_conn",), "ip_hash": ("ip_hash",), "hash": ("hash", "$remote_addr", "consistent"), "uri": ("hash", "$request_uri", "consistent"), "path": ("hash", "$uri", "consistent"),
+           "host": ("hash", "$host", "consistent"), "random": ("random", "two", "least_conn"), "chance": ("random",)}
+KEYED = {"header": "http", "cookie": "cookie", "arg": "arg"}      # a value of the request that chooses a server
+MASKS = {"v4": (32, 24, 16, 8), "v6": (128, 64, 56, 48)}
+KEEPS = ("", "cookie", "addr", "app", "header", "arg", "cert")
+TABLES = ("1m", "10m", "50m")
+AGAIN = ("error", "timeout", "invalid_header", "http_500", "http_502", "http_503", "http_504", "http_429", "http_403", "http_404")
+KEYS, FAILS = CONF + "/04-lb-keys.conf", model.SNIP + "/lb-"
 
 
 def _member(n: Node) -> dict:
-    o = {"addr": n.args[0], "weight": 1, "backup": False, "down": False, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0, "out": OUT in n.pre}
+    o = {"addr": n.args[0], "weight": 1, "backup": False, "down": False, "drain": False, "max_fails": 1, "fail_timeout": "10s", "max_conns": 0, "order": 1}
     for a in n.args[1:]:
         k, _, v = a.partition("=")
-        if k in ("backup", "down"):
+        if k in ("backup", "down", "drain"):
             o[k] = True
         elif k in ("weight", "max_fails", "max_conns"):
             o[k] = int(v)
         elif k == "fail_timeout":
             o[k] = v
-    o["out"] = o["out"] and o["down"]
-    o["down"] = o["down"] and not o["out"]
+    for k, t in NOTES.items():
+        o[k] = t in n.pre and o["down"]
+    o["down"] = o["down"] and not o["out"] and not o["wait"]
     return o
 
 
-def outs(servers: list, bad) -> set:
-    """Which of the failing servers can be taken out. When nobody would stay, nobody is."""
-    bad = {s["addr"] for s in servers if s["addr"] in bad and not s["down"]}
-    return bad if any(not s["down"] and s["addr"] not in bad for s in servers) else set()
+def plan(servers: list, bad, least=0) -> dict:
+    """{address: "out" or "wait"} for servers that a monitor takes out of use. When nobody would stay, nobody is.
+
+    With `least` the servers work in order: those of the next order start only when fewer than `least` of the previous ones work.
+    """
+    use = [s for s in servers if not s["down"] and not s.get("drain")]
+    good = [s for s in use if s["addr"] not in bad]
+    if not good:
+        return {}
+    r, n = {s["addr"]: "out" for s in use if s["addr"] in bad}, 0
+    for o in sorted({s.get("order") or 1 for s in good}) if least else ():
+        l = [s for s in good if (s.get("order") or 1) == o]
+        if n >= least:
+            r.update({s["addr"]: "wait" for s in l})
+        else:
+            n += len(l)
+    return r
 
 
-def _mark(n: Node, out: bool) -> None:
-    """Takes a server out of use or back, with a note for people who read the file."""
+def _mark(n: Node, why: str) -> None:
+    """Takes a server out of use ("out", "wait") or back (""), with a note for people who read the file."""
+    for t in NOTES.values():
+        n.pre = re.sub(re.escape(t) + r"[ \t]*\n[ \t]*", "", n.pre)
     a = [x for x in n.args if x != "down"]
-    if out:
-        n.pre += OUT + re.search(r"\n?[ \t]*$", n.pre).group()
-        n.set(*a, "down")
-    else:
-        n.pre = re.sub(re.escape(OUT) + r"[ \t]*\n[ \t]*", "", n.pre)
-        n.set(*a)
+    if why:
+        n.pre += NOTES[why] + re.search(r"\n?[ \t]*$", n.pre).group()
+    n.set(*a, *(["down"] if why else []))
 
 
 def mark(files: dict, want: dict) -> dict:
-    """{group: servers out of use}; groups that are not there have no monitor that acts, all their servers come back."""
+    """{group: {server: why it is out of use}}; groups that are not there have no monitor that acts, all their servers come back."""
     ch = {}
-    for p in {x["file"] for x in pools(files) if want.get(x["name"]) or any(s["out"] for s in x["servers"])}:
+    for p in {x["file"] for x in pools(files) if want.get(x["name"]) or any(s["out"] or s["wait"] for s in x["servers"])}:
         root = parse(files[p])
         for g in root.all("upstream"):
             for n in g.all("server"):
                 o = _member(n)
-                if not o["down"] and o["out"] != (o["addr"] in want.get(g.args[0], ())):
-                    _mark(n, not o["out"])
+                why = want.get(g.args[0], {}).get(o["addr"], "")
+                if not o["down"] and not o["drain"] and why != ("out" if o["out"] else "wait" if o["wait"] else ""):
+                    _mark(n, why)
         if dump(root) != files[p]:
             ch[p] = dump(root)
     return ch
+
+
+def _extra(n: Node) -> dict:
+    """What nginx has no directive for: the order of servers and what happens after an error."""
+    for x in n.block:
+        m = EXTRA.search(x.pre)
+        if m:
+            try:
+                d = json.loads(m.group(1))
+                return d if isinstance(d, dict) else {}
+            except ValueError:
+                return {}
+    return {}
 
 
 def _monitor(n: Node):
@@ -109,13 +144,17 @@ def _monitor(n: Node):
 
 
 
-def _members(n: Node, l: list, method="") -> None:
+def _steady(method: str) -> bool:
+    """A server is calculated from something, backup servers do not work then."""
+    return method == "key" or METHODS.get(method, ())[:1] in (("ip_hash",), ("hash",), ("random",))
+
+
+def _members(n: Node, l: list, method="", why=None) -> None:
     need(l, "a group needs at least one server")
     need(len({str(x.get("addr")).strip() for x in l}) == len(l), "a server is in the group twice")
-    need(any(not x.get("down") and not x.get("backup") for x in l), "at least one server must be in use and not only a backup")
-    need(not any(x.get("backup") for x in l) or METHODS.get(method, ())[:1] not in (("ip_hash",), ("hash",), ("random",)), "backup servers do not work with this way of choosing a server")
+    need(any(not x.get("down") and not x.get("backup") and not x.get("drain") for x in l), "at least one server must be in use and not only a backup")
+    need(not any(x.get("backup") for x in l) or not _steady(method), "backup servers do not work with this way of choosing a server")
     for x in l:
-        out = x.get("out") and not x.get("down")
         t = str(x.get("fail_timeout") or "10s")
         need(model.TIME.fullmatch(t), "the time is a number with s, m or h, for example 120s")
         a = [server_addr(x.get("addr"))]
@@ -126,17 +165,154 @@ def _members(n: Node, l: list, method="") -> None:
             a += [f"max_fails={mf}", f"fail_timeout={t}"]
         if _num(x.get("max_conns") or 0, 0, 1000000, "the number of connections"):
             a.append(f"max_conns={int(x['max_conns'])}")
-        a += [k for k in ("backup", "down") if x.get(k)]
-        q = n.add("server", *a)
-        if out:
-            _mark(q, True)
+        role = next((k for k in ("down", "drain", "backup") if x.get(k)), "")
+        q = n.add("server", *a, *([role] if role else []))
+        if (why or {}).get(a[0]) and role not in ("down", "drain"):
+            _mark(q, why[a[0]])
 
 
 def _method(n: Node) -> str:
     for k, v in METHODS.items():
         if v and n.get(v[0]) is not None and [v[0], *n.get(v[0])][:2] == list(v)[:2]:
             return k
-    return "other" if n.get("hash") else ""
+    return ("key" if _key(n) else "other") if n.get("hash") else ""
+
+
+def _key(n: Node) -> dict | None:
+    m = re.fullmatch(r"\$(http|cookie|arg)_(\w+)", (n.get("hash") or [""])[0])
+    return {"by": next(k for k, v in KEYED.items() if v == m[1]), "name": m[2].replace("_", "-") if m[1] == "http" else m[2]} if m else None
+
+
+def key_var(by: str, name: str) -> str:
+    """The variable of nginx with a value of the request."""
+    need(by in KEYED, "choose a header, a cookie or a parameter")
+    need(re.fullmatch(r"[A-Za-z0-9-]{1,60}" if by == "header" else r"\w{1,60}", name, re.A), "the name of a header, a cookie or a parameter has letters, digits and dashes")
+    return f"${KEYED[by]}_" + (name.lower().replace("-", "_") if by == "header" else name)
+
+
+# ---- persistence: how a visitor stays on one server
+
+def net_var(v4, v6) -> str:
+    return "$binary_remote_addr" if (v4, v6) == (32, 128) else f"$lb_net_{v4}_{v6}"
+
+
+def net_maps(text: str) -> str:
+    """Parts of addresses that the text uses. They are made from whole bytes of an address."""
+    t = ""
+    for a, b in sorted({(int(x), int(y)) for x, y in re.findall(r"\$lb_net_(\d+)_(\d+)", text)}):
+        t += f"map $binary_remote_addr $lb_net_{a}_{b} {{\n    default $binary_remote_addr;\n"
+        t += (f'    "~(?s)^(?<lb_part>.{{{a // 8}}}).{{{4 - a // 8}}}\\z" $lb_part;\n' if a < 32 else "") + (f'    "~(?s)^(?<lb_part>.{{{b // 8}}}).{{{16 - b // 8}}}\\z" $lb_part;\n' if b < 128 else "") + "}\n"
+    return t
+
+
+def _keep(n: Node) -> dict:
+    a = n.get("sticky")
+    if not a:
+        return {"type": ""}
+    o = {k: v for k, e, v in (x.partition("=") for x in a[1:]) if e}
+    if a[0] == "cookie" and len(a) > 1:
+        return {"type": "cookie", "name": a[1], "time": o.get("expires", ""), "domain": o.get("domain", ""), "path": o.get("path", "/"), "secure": "secure" in a, "httponly": "httponly" in a, "samesite": o.get("samesite", "")}
+    if a[0] == "learn":
+        z, _, size = o.get("zone", "").partition(":")
+        k = {"time": o.get("timeout", "10m"), "table": size, "gen": int((re.search(r"\.(\d+)$", z) or [0, 0])[1])}
+        c, l = o.get("create", ""), o.get("lookup", "")
+        m = re.fullmatch(r"\$lb_net_(\d+)_(\d+)", c)
+        if c == l and (m or c == "$binary_remote_addr"):
+            return {"type": "addr", "v4": int(m[1]) if m else 32, "v6": int(m[2]) if m else 128, **k}
+        if c == l == "$ssl_client_fingerprint":
+            return {"type": "cert", **k}
+        m = re.fullmatch(r"\$(http|arg)_(\w+)", c)
+        if m and c == l:
+            return {"type": "header" if m[1] == "http" else "arg", "name": m[2].replace("_", "-") if m[1] == "http" else m[2], **k}
+        if c.startswith("$upstream_cookie_") and l == "$cookie_" + c[17:]:
+            return {"type": "app", "name": c[17:], **k}
+    return {"type": "other"}
+
+
+def _keep_args(name: str, k: dict) -> list:
+    """Arguments of the directive sticky from the settings of persistence."""
+    t = str(k.get("type") or "")
+    need(t in KEEPS, "unknown kind of persistence")
+    time_, label = str(k.get("time") or ""), str(k.get("name") or "").strip()
+    need(not time_ or time_ == "max" and t == "cookie" or model.TIME.fullmatch(time_) and int(re.match(r"\d+", time_)[0]), "the time is a number with s, m or h, for example 120s")
+    if t == "cookie":
+        need(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", label), "the name of a cookie has letters, digits and dashes")
+        d, p, ss = str(k.get("domain") or "").strip().lower(), str(k.get("path") or "/").strip(), str(k.get("samesite", "lax") or "")
+        need(not d or model.NAME.fullmatch(d.lstrip(".")) and "*" not in d, f"{d} is not a host name")
+        need(re.fullmatch(r"/[\w./~-]{0,200}", p), f"wrong path {p}")
+        need(ss in ("", "lax", "strict", "none") and (ss != "none" or k.get("secure", True)), "a cookie for other sites must be only for encrypted connections")
+        return ["cookie", label, *([f"expires={time_}"] if time_ else []), *([f"domain={d}"] if d else []), f"path={p}", *(x for x in ("secure", "httponly") if k.get(x, True)), *([f"samesite={ss}"] if ss else [])]
+    if t == "addr":
+        v4, v6 = _num(k.get("v4") or 32, 8, 32, "the size of a network"), _num(k.get("v6") or 128, 48, 128, "the size of a network")
+        need(v4 in MASKS["v4"] and v6 in MASKS["v6"], "unknown size of a network")
+        c = l = net_var(v4, v6)
+    elif t == "cert":
+        c = l = "$ssl_client_fingerprint"
+    elif t == "app":
+        need(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", label), "enter the name of the cookie that the application uses")
+        c, l = "$upstream_cookie_" + label, "$cookie_" + label
+    else:
+        c = l = key_var(t, label)
+    size, gen = str(k.get("table") or "1m"), _num(k.get("gen") or 0, 0, 10 ** 6, "the number")
+    need(re.fullmatch(r"\d{1,4}[km]", size), "unknown size of the memory")
+    return ["learn", f"create={c}", f"lookup={l}", f"zone=keep_{name.replace('-', '_')}{f'.{gen}' if gen else ''}:{size}", f"timeout={time_ or '30m'}"]
+
+
+# ---- what happens when a server does not answer
+
+def again(d) -> dict:
+    """Checked settings of repeating a request on another server. Empty: nginx does what it does by default."""
+    if not d:
+        return {}
+    need(isinstance(d, dict), "wrong request")
+    on = [x for x in AGAIN if x in (d.get("on") or [])]
+    o = {"on": on, "tries": _num(d.get("tries") or 0, 0, 20, "the number of servers"), "unsafe": bool(d.get("unsafe")) and bool(on)}
+    for k in ("time", "connect", "read"):
+        o[k] = str(d.get(k) or "")
+        need(not o[k] or model.TIME.fullmatch(o[k]), "the time is a number with s, m or h, for example 120s")
+    return {} if o == {"on": ["error", "timeout"], "tries": 0, "unsafe": False, "time": "", "connect": "", "read": ""} else o
+
+
+AGAIN_NAMES = ("proxy_next_upstream", "proxy_next_upstream_tries", "proxy_next_upstream_timeout", "proxy_connect_timeout", "proxy_read_timeout")
+
+
+def again_text(name: str, o: dict) -> str:
+    t = f"# GROUP {name}: what to do when its server fails - written by SSLProxyAdmin, set in Load balancing\n"
+    t += "proxy_next_upstream " + (" ".join([*o["on"], *(["non_idempotent"] if o["unsafe"] else [])]) or "off") + ";\n"
+    return t + "".join(f"{n} {v};\n" for n, v in (("proxy_next_upstream_tries", o["tries"]), ("proxy_next_upstream_timeout", o["time"]), ("proxy_connect_timeout", o["connect"]), ("proxy_read_timeout", o["read"])) if v)
+
+
+def follow_sites(f: dict) -> dict:
+    """Files that belong to groups: parts of addresses for persistence, and what paths of sites do when a server of their group fails."""
+    out, gs = {}, pools(f)
+    t = net_maps("".join(v for p, v in f.items() if p.startswith(CONF + "/") and p != KEYS and "$lb_net_" in v))
+    t = "# PARTS OF ADDRESSES for persistence of groups - made by SSLProxyAdmin, changes made here are lost\n" + t if t else None
+    if t != f.get(KEYS):
+        out[KEYS] = t
+    texts = {f"{FAILS}{g['name']}.conf": again_text(g["name"], g["fail"]) for g in gs if g["fail"]}
+    for p in {*texts, *(x for x in f if x.startswith(FAILS))}:
+        if texts.get(p) != f.get(p):
+            out[p] = texts.get(p)
+    short = lambda p: p.split("/etc/nginx/", 1)[1]
+    for p, v in f.items():
+        if not p.startswith(CONF + "/") or "proxy_pass" not in v or not texts and "snippets/lb-" not in v:
+            continue
+        root = parse(v)
+        for srv in root.all("server"):
+            for n in srv.all("location"):
+                m = re.match(r"https?://([^/:;$]+)", (n.get("proxy_pass") or [""])[0])
+                q = f"{FAILS}{m[1]}.conf" if m else ""
+                own = any(n.all(k) for k in AGAIN_NAMES) or any(x.args == ["snippets/proxy.conf"] for x in n.all("include"))
+                want = short(q) if q in texts and not own else None
+                have = [x for x in n.all("include") if x.args and x.args[0].startswith("snippets/lb-")]
+                if [x.args[0] for x in have] != ([want] if want else []):
+                    for x in have:
+                        n.drop(x)
+                    if want:
+                        n.add("include", want, before=["proxy_pass"])
+        if dump(root) != v:
+            out[p] = dump(root)
+    return out
 
 
 def pools(files: dict) -> list[dict]:
@@ -146,10 +322,18 @@ def pools(files: dict) -> list[dict]:
             continue
         for n in parse(files[p]).block:
             if n.name == "upstream":
-                st = n.get("sticky")
-                out.append({"name": n.args[0], "file": p, "method": _method(n), "servers": [_member(s) for s in n.all("server")], "keepalive": int((n.get("keepalive") or ["0"])[0]),
-                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)],
-                            "sticky": st[1] if st and st[0] == "cookie" else "", "sticky_for": next((x[8:] for x in (st or []) if x.startswith("expires=")), ""), "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
+                x, keep = _extra(n), _keep(n)
+                one = lambda k, n=n: (n.get(k) or [""])[0]
+                sv, order = [_member(s) for s in n.all("server")], x.get("order") if isinstance(x.get("order"), dict) else {}
+                for q in sv:
+                    q["order"] = order.get(q["addr"], 1)
+                try:
+                    fail = again(x.get("fail"))
+                except ModelError:
+                    fail = {}
+                out.append({"name": n.args[0], "file": p, "method": _method(n), "key": _key(n), "servers": sv, "least": int(x.get("least") or 0), "keep": keep, "fail": fail,
+                            "keepalive": int(one("keepalive") or 0), "ka_idle": one("keepalive_timeout"), "ka_time": one("keepalive_time"), "ka_requests": int(one("keepalive_requests") or 0),
+                            "monitor": _monitor(n), "ports": [x["id"] for x in ps if n.args[0] in port_groups(x)], "used": [s["names"][0] for s in model.sites(files) if any(re.match(r"https?://" + re.escape(n.args[0]) + r"(/|$)", l["target"]) for l in s["locations"])]})
     return out
 
 
@@ -169,25 +353,45 @@ def pool_save(files: dict, old: str | None, d: dict) -> dict:
     n.add("zone", "pool_" + name.replace("-", "_"), "128k")
     if m == "other" and was:
         n.add("hash", *was.get("hash"))
+    elif m == "key":
+        k = d.get("key") or {}
+        n.add("hash", key_var(str(k.get("by") or ""), str(k.get("name") or "").strip()), "consistent")
     else:
         need(m in METHODS, "unknown way of choosing a server")
         if METHODS[m]:
             n.add(*METHODS[m])
-    if d.get("sticky"):
-        need(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", str(d["sticky"])), "the name of a cookie has letters, digits and dashes")
-        need(m in ("", "least_conn", "random"), "a cookie works only with in turn, least busy or random choice")
-        keep = str(d.get("sticky_for") or "")
-        need(not keep or keep == "max" or model.TIME.fullmatch(keep), "the time is a number with s, m or h, for example 120s")
-        n.add("sticky", "cookie", d["sticky"], *([f"expires={keep}"] if keep else []), "path=/", "secure", "httponly", "samesite=lax")
+    keep = d.get("keep")
+    if keep is None:                                             # short form
+        keep = {"type": "cookie", "name": d["sticky"], "time": d.get("sticky_for")} if d.get("sticky") else {}
+    need(isinstance(keep, dict), "wrong request")
+    if keep.get("type") == "other" and was and was.get("sticky"):
+        n.add("sticky", *was.get("sticky"))
+    elif keep.get("type"):
+        need(not METHODS.get(m, ()) or METHODS[m][0] not in ("ip_hash", "hash") and m != "key", "persistence works with in turn, least busy or random choice; the other ways calculate the server from every request")
+        n.add("sticky", *_keep_args(name, keep))
     mon = monitor.clean(d["monitor"]) if d.get("monitor") else None
-    l = [{**x, "addr": str(x.get("addr") or "").strip(), "down": bool(x.get("down"))} for x in d.get("servers") or []]
-    gone = outs(l, {x["addr"] for x in cur[old]["servers"] if x["out"]}) if old in cur and mon and mon["act"] else set()
-    _members(n, [{**x, "out": x["addr"] in gone} for x in l], m)
+    l = [{**x, "addr": str(x.get("addr") or "").strip(), "down": bool(x.get("down")), "order": _num(x.get("order") or 1, 1, 9, "the order")} for x in d.get("servers") or []]
+    least = _num(d.get("least") or 0, 0, 100, "the number of servers")
+    if least:
+        need(mon and mon["act"], "servers that work in order need checks that take broken servers out of use")
+        need(not any(x.get("backup") for x in l), "use either backup servers or the order of servers, not both")
+    bad = {x["addr"] for x in cur[old]["servers"] if x["out"]} if old in cur else set()
+    _members(n, l, m, plan(l, bad, least) if mon and mon["act"] else {})
+    x = {"fail": again(d.get("fail")), "least": least, "order": {s["addr"]: s["order"] for s in l if s["order"] != 1} if least else {}}
+    x = {k: v for k, v in x.items() if v}
+    if x:
+        n.block[0].pre = "\n    #@ group " + json.dumps(x, ensure_ascii=True, sort_keys=True) + n.block[0].pre
     if mon:
         n.block[0].pre = f"\n    {monitor.kept(mon)}" + n.block[0].pre
     k = _num(d.get("keepalive") or 0, 0, 10000, "the number of connections")
     if k:
         n.add("keepalive", k)
+        for a, b in (("ka_idle", "keepalive_timeout"), ("ka_time", "keepalive_time")):
+            need(not d.get(a) or model.TIME.fullmatch(str(d[a])), "the time is a number with s, m or h, for example 120s")
+            if d.get(a):
+                n.add(b, d[a])
+        if _num(d.get("ka_requests") or 0, 0, 10 ** 7, "the number of requests"):
+            n.add("keepalive_requests", int(d["ka_requests"]))
     if was:
         n.pre = was.pre
         root.block[root.block.index(was)] = n
@@ -281,12 +485,15 @@ def stream_groups(files: dict) -> str | None:
             n = Node("upstream", ["lb_" + g["name"]], [], "\n")
             n.tail = "\n"
             n.add("zone", "lb_" + g["name"], "64k")
-            how = {"": (), "least_conn": METHODS["least_conn"], "random": METHODS["random"]}.get(g["method"], METHODS["hash"])
+            how = {"": (), **{k: METHODS[k] for k in ("least_conn", "random", "chance")}}.get(g["method"], METHODS["hash"])
+            m = g["method"]
+            if g["keep"]["type"] == "addr" and not any(s["backup"] for s in g["servers"]):
+                how, m = ("hash", net_var(g["keep"]["v4"], g["keep"]["v6"]), "consistent"), "hash"
             if how:
                 n.add(*how)
-            _members(n, [{**s, "down": s["down"] and not s["out"]} for s in g["servers"]], g["method"])
+            _members(n, [{**s, "down": s["down"] or s["drain"], "drain": False} for s in g["servers"]], m, {s["addr"]: k for s in g["servers"] for k in NOTES if s[k]})
             t += n.text() + "\n"
-    return "# GROUPS OF SERVERS FOR PUBLISHED PORTS - made by SSLProxyAdmin from conf.d, changes made here are lost\n" + t if t else None
+    return "# GROUPS OF SERVERS FOR PUBLISHED PORTS - made by SSLProxyAdmin from conf.d, changes made here are lost\n" + net_maps(t) + t if t else None
 
 
 def _port_text(d: dict, v6: bool) -> str:
@@ -462,9 +669,9 @@ def stream_base(files: dict, geo_module: bool) -> dict:
 def follow(files: dict, ch: dict) -> dict:
     """Published ports use the same networks, countries and certificate as sites: they change together."""
     f = {k: v for k, v in {**files, **ch}.items() if v is not None}
+    out = {**ch, **follow_sites(f)}
     if SCOMMON not in f:
-        return ch
-    out = dict(ch)
+        return out
     new = stream_common(f, "geoip2 " in f[SCOMMON])
     if new != f[SCOMMON]:
         out[SCOMMON] = new

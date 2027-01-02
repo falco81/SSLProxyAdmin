@@ -1,4 +1,22 @@
 {
+  "1.21.0": {
+    "en": [
+      "Load balancing: persistence has a time and many more options. A visitor can be recognised by a cookie of the proxy, by the address or its network, by the cookie of the application, by a header, a parameter or a client certificate, and you choose after how long without requests they are forgotten.",
+      "Load balancing: servers can work in order. Servers of the next order start only when too few of the previous ones work. A server can also finish: it keeps its visitors and gets no new ones.",
+      "Load balancing: a new tab Failures says when another server gets the request, how many to try and how long to wait. A new tab Connections sets the ready connections to servers.",
+      "Checks: a server can have up to six checks and pass all of them or a chosen number, a broken server can be checked at another interval, prove itself before it returns, or wait for your return by hand.",
+      "More ways of balancing: random, by page without parameters, by name of the site and by your own header, cookie or parameter.",
+      "Times in load balancing are entered as a number with a unit. An empty group no longer shows a green rectangle."
+    ],
+    "cs": [
+      "Rozložení zátěže: perzistence má dobu platnosti a mnohem víc možností. Návštěvník se pozná podle cookie od proxy, podle adresy nebo její sítě, podle cookie aplikace, hlavičky, parametru nebo klientského certifikátu, a zvolíš, po jaké nečinnosti se zapomene.",
+      "Rozložení zátěže: servery můžou pracovat podle pořadí. Další pořadí se zapne, až když funguje málo předchozích. Server může také dojíždět: nechá si své návštěvníky a nové nedostane.",
+      "Rozložení zátěže: nová záložka Výpadky určuje, kdy požadavek dostane jiný server, kolik jich zkusit a jak dlouho čekat. Nová záložka Spojení nastavuje připravená spojení se servery.",
+      "Kontroly: server může mít až šest kontrol a projít všemi nebo zvoleným počtem, nefunkční se může zkoušet jinak často, před návratem se musí osvědčit, nebo čeká na ruční vrácení.",
+      "Další způsoby balancování: náhodně, podle stránky bez parametrů, podle názvu webu a podle vlastní hlavičky, cookie nebo parametru.",
+      "Časy v rozložení zátěže se zadávají číslem a jednotkou. Prázdná skupina už neukazuje zelený obdélník."
+    ]
+  },
   "1.20.0": {
     "en": [
       "Every log has a choice of the time window: from the last 15 minutes to everything stored, or your own From – to. A click on a column of a chart opens exactly its time.",
