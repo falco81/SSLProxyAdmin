@@ -109,7 +109,7 @@ export const fail = e => { if (!e?.quiet) push({ text: (e?.message || String(e))
 function Toast({ x, off }) {
   const ms = x.bad ? 20000 : x.act ? 11000 : 4500, left = useRef(ms), [hold, sh] = useState(false);
   useEffect(() => { if (hold) return; const at = Date.now(), i = setTimeout(off, left.current); return () => { clearTimeout(i); left.current = Math.max(800, left.current - (Date.now() - at)); }; }, [hold]);
-  return html`<div class=${"toast " + (x.bad ? "bad" : "") + (hold ? " hold" : "")} onMouseEnter=${() => sh(true)} onMouseLeave=${() => sh(false)} onFocusIn=${() => sh(true)} onFocusOut=${() => sh(false)}><${Ico} n=${x.bad ? "circle-alert" : "circle-check"}/><div class="grow">${x.text}</div>${x.act && html`<${Btn} cls="s" icon="undo-2" onClick=${() => { off(); x.act.run(); }}>${x.act.label}</${Btn}>`}<${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${off}/><i class="tl" style=${`animation-duration:${ms}ms`}></i></div>`;
+  return html`<div class=${"toast " + (x.bad ? "bad" : "") + (hold ? " hold" : "")} onMouseEnter=${() => sh(true)} onMouseLeave=${() => sh(false)} onFocusIn=${() => sh(true)} onFocusOut=${() => sh(false)}><${Ico} n=${x.bad ? "circle-alert" : "circle-check"}/><div class="grow">${x.text}</div>${x.act && html`<${Btn} cls="s" icon=${x.act.icon || "undo-2"} onClick=${() => { off(); x.act.run(); }}>${x.act.label}</${Btn}>`}<${Btn} kind="quiet" cls="s sq" icon="x" label=${t("Close")} onClick=${off}/><i class="tl" style=${`animation-duration:${ms}ms`}></i></div>`;
 }
 export function Toasts() {
   const [l, sl] = useState([]); push = x => sl(o => [...o.slice(-3), x]);

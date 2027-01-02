@@ -3341,5 +3341,15 @@ export const CS = {
   "Server for IPv4 and for IPv6": "Server pro IPv4 a pro IPv6",
   "Server for IPv{v} visitors": "Server pro návštěvníky z IPv{v}",
   "Empty: these visitors go to the other address too.": "Prázdné: i tito návštěvníci půjdou na druhou adresu.",
+  "Downloading the sources": "Stahují se zdrojové kódy",
+  "Building ModSecurity": "Sestavuje se ModSecurity",
+  "Building modules of nginx": "Sestavují se moduly nginx",
+  "Saving the current state": "Ukládá se současný stav",
+  "Installing": "Instaluje se",
+  "Returning the previous state": "Vrací se předchozí stav",
+  "Downloading packages": "Stahují se balíčky",
+  "Installing packages": "Instalují se balíčky",
+  "Show the progress": "Zobrazit průběh",
+  "You can close this window, the work continues. The menu on the left shows how far it is.": "Okno můžeš zavřít, práce pokračuje. Jak je daleko, ukazuje menu vlevo.",
 };
 export const CS_N = { request: ["požadavek", "požadavky", "požadavků"], site: ["web", "weby", "webů"], country: ["země", "země", "zemí"], second: ["sekunda", "sekundy", "sekund"], minute: ["minuta", "minuty", "minut"], hour: ["hodina", "hodiny", "hodin"], day: ["den", "dny", "dní"], file: ["soubor", "soubory", "souborů"], package: ["balíček", "balíčky", "balíčků"], rule: ["pravidlo", "pravidla", "pravidel"], event: ["událost", "události", "událostí"], exception: ["výjimka", "výjimky", "výjimek"], attack: ["útok", "útoky", "útoků"], version: ["verze", "verze", "verzí"] };

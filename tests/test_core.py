@@ -855,6 +855,32 @@ def test_port_options():
     assert refused(balance.port_save, f, None, {**p, "tls": {"cert": "/etc/passwd", "key": "/etc/passwd"}}, True)
 
 
+
+def test_job_progress():
+    import tempfile
+    from sslproxyadmin import agent
+    sha = "0123456789" * 4
+    with tempfile.TemporaryDirectory() as d:
+        agent.SRC, was = d, agent.SRC
+        try:
+            log = "\n=== Sources\nnginx release-1.30.9 " + sha + "\nwarning: refs/tags/v1 " + sha + " is not a commit!\n"
+            assert agent.job_progress("stack", "") == {} and agent.job_progress("stack", log) == {"step": "sources", "pct": 2}
+            log += "\n=== ModSecurity, this takes a few minutes\n"
+            assert agent.job_progress("stack", log) == {"step": "modsec", "pct": 8}
+            os.makedirs(d + "/modsec/src")
+            for n in range(4):
+                open(f"{d}/modsec/src/{n}.Plo", "w").close()
+            open(d + "/modsec/src/0.lo", "w").close()
+            assert agent.job_progress("stack-auto", log)["pct"] == 28
+            assert agent.job_progress("stack", log + "\n=== It did not work, the previous state comes back\n") == {"step": "back"}
+        finally:
+            agent.SRC = was
+    assert agent.job_progress("dnf-all", "(1/4): a.rpm   1 MB/s | 1 MB  00:01\n") == {"step": "download", "pct": 9}
+    assert agent.job_progress("dnf-all", "  Upgrading        : openssl-1:3.5.1-4.el9.x86_64     4/8 \n")["pct"] == 62
+    assert agent.job_progress("dnf-all", "  Verifying        : openssl-1:3.5.1-4.el9.x86_64     8/8 \n")["pct"] == 100
+    assert agent.job_progress("geoip", "anything") == {}
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

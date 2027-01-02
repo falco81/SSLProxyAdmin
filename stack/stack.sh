@@ -4,7 +4,7 @@
 #   stack.sh install  first installation: build, nginx, the basic configuration from stack/base
 #   stack.sh geo      downloads the database of countries (MaxMind with a key, otherwise DB-IP)
 #   stack.sh latest   prints the newest versions
-#   stack.sh auto     the same as update, but only when something newer exists; for the schedule
+#   stack.sh auto     the same as update, but only when something newer exists or a module is missing; for the schedule
 #   stack.sh crs      only the rules of OWASP CRS, without a build and without a restart
 #   stack.sh update   builds and installs them; the previous state comes back when nginx does not start
 # The configuration in /etc/nginx stays, only the rules of CRS and waf/base.conf are replaced. waf/crs/crs-setup.conf stays when it was edited.
@@ -253,7 +253,8 @@ auto() {
   for X in nginx modsecurity crs; do grep -qE "^$X=[0-9.]+$" <<< "$NEW" || { echo "The newest version of $X could not be found"; exit 1; }; done
   v() { grep "^$1=" <<< "$NEW" | cut -d= -f2; }
   echo "installed: nginx $(installed), ModSecurity $(have_modsec), CRS $(have_crs)"; echo "newest:    nginx $(v nginx), ModSecurity $(v modsecurity), CRS $(v crs)"
-  if newer "$(v nginx)" "$(installed)" || newer "$(v modsecurity)" "$(have_modsec)" || newer "$(v crs)" "$(have_crs)"; then update; else echo "Nothing newer exists."; fi
+  if newer "$(v nginx)" "$(installed)" || newer "$(v modsecurity)" "$(have_modsec)" || newer "$(v crs)" "$(have_crs)"; then update
+  elif [ ! -f "$MOD/ngx_stream_geoip2_module.so" ]; then echo "The module for countries of TCP and UDP ports is missing, it is built now."; update; else echo "Nothing newer exists."; fi
 }
 
 crs() {

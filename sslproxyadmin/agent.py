@@ -1506,6 +1506,45 @@ def op_job_start(a):
     return {"id": jid}
 
 
+SRC = "/usr/local/src/sslproxy"
+STEPS = {"sources": (0, 8), "modsec": (8, 88), "modules": (88, 95), "save": (95, 96), "install": (96, 100)}
+
+
+def count_files(top: str, end: str) -> int:
+    return sum(f.endswith(end) for _, _, l in os.walk(top) for f in l)
+
+
+def job_progress(kind: str, log: str) -> dict:
+    """How far a running job is, from what it has really done; without `pct` nobody can tell."""
+    if kind in ("stack", "stack-auto"):
+        heads = re.findall(r"^=== (.*)$", log, re.M)
+        if not heads:
+            return {}
+        h, k, part = heads[-1], "install", 0.0
+        if h.startswith("Sources"):
+            k, part = "sources", len(re.findall(r"^\w+ \S+ [0-9a-f]{40}$", log, re.M)) / 5
+        elif h.startswith("ModSecurity"):                        # configure prepares one .Plo for each file that will be compiled
+            k, n = "modsec", count_files(SRC + "/modsec", ".Plo")
+            part = count_files(SRC + "/modsec", ".lo") / n if n else 0
+        elif h.startswith("Modules"):
+            k, n = "modules", len(re.findall(r"^objs/addon/\S+\.o:", read(SRC + "/nginx/objs/Makefile"), re.M))
+            part = count_files(SRC + "/nginx/objs/addon", ".o") / n if n else 0
+        elif h.startswith("Saving"):
+            k = "save"
+        elif h.startswith("It did not work"):
+            return {"step": "back"}
+        elif not h.startswith("Installation"):
+            return {}
+        a, b = STEPS[k]
+        return {"step": k, "pct": round(a + (b - a) * min(part, 1))}
+    if kind.startswith("dnf"):                                   # (3/40) of downloads, then 3/80 at the end of lines
+        l = re.findall(r"^(?:\((\d+)/(\d+)\): .*|  ?(Verifying)?.*?\s(\d+)/(\d+) *)$", log[-20000:], re.M)
+        if l:
+            d, dn, ver, x, xn = l[-1]
+            return {"step": "download", "pct": round(35 * int(d) / max(int(dn), 1))} if dn else {"step": "packages", "pct": min(100, round((90 if ver else 35) + (10 if ver else 55) * int(x) / max(int(xn), 1)))}
+    return {}
+
+
 def op_jobs(_):
     out = []
     for p in sorted(glob.glob(JOBS + "/*.json"), reverse=True)[:20]:
@@ -1516,6 +1555,8 @@ def op_jobs(_):
         d["state"] = ("done" if rc == "0" else "failed") if rc else "running"
         if not rc and time.time() - d["at"] > 10 and run("systemctl", "is-active", f"spa-job-{d['id']}.service")[1].strip() not in ("active", "activating"):
             d["state"] = "done" if read(p[:-5] + ".rc").strip() == "0" else "failed"
+        if d["state"] == "running":
+            d.update(job_progress(d["kind"], read(p[:-5] + ".log")), secs=max(0, int(time.time() - d["at"])))
         out.append(d)
     return {"jobs": out}
 
@@ -1528,8 +1569,8 @@ def op_job_log(a):
     with contextlib.suppress(OSError), open(p, "rb") as f:
         f.seek(off)
         b = f.read(1 << 20)
-    st = next((j["state"] for j in op_jobs({})["jobs"] if j["id"] == a["id"]), "failed")
-    return {"text": re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace")), "off": off + len(b), "state": st}
+    j = next((j for j in op_jobs({})["jobs"] if j["id"] == a["id"]), {"state": "failed"})
+    return {"text": re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace")), "off": off + len(b), **{k: j[k] for k in ("state", "step", "pct", "secs") if k in j}}
 
 
 def stack_versions() -> dict:

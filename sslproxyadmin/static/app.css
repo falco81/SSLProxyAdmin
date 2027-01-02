@@ -255,3 +255,7 @@ td .back,td dialog,td [role=dialog]{text-align:left;white-space:normal;font-fami
 .duals{display:grid;gap:.35rem}.duals>div{display:grid;gap:.1rem}.duals .tag{justify-self:start}.vpick .mono{white-space:nowrap;font-size:.8rem}.vpick{container-type:inline-size;grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr))}.vpick .mono.lng{font-size:min(.8rem,calc((100cqw - 5rem)/24))}
 .sitegrid{align-items:stretch}.sitecard{display:flex;flex-direction:column}.sitecard .ph{min-height:3.3rem}.sitecard .pb{flex:1;display:flex;flex-direction:column}.sitecard .tags{margin-top:auto}
 .duals{margin-top:.35rem}
+
+.prog{display:grid;gap:.45rem;margin-bottom:.9rem}.prog .row{gap:.8rem}.prog.small{gap:.3rem;margin:.35rem 0 0;font-size:.8rem;color:var(--ink2)}
+.track{height:8px;border-radius:4px;background:var(--sunk);overflow:hidden}.small .track{height:5px}.track i{display:block;height:100%;border-radius:inherit;background:var(--pass);transition:width .6s ease-out}.track.any i{width:30%;animation:seek 1.6s ease-in-out infinite}@keyframes seek{from{transform:translateX(-100%)}to{transform:translateX(335%)}}
+.runjob{display:block;width:100%;text-align:left;font:inherit;font-size:.86rem;color:inherit;cursor:pointer;padding:.65rem .8rem .75rem;border-radius:12px;border:1px solid var(--line2);background:var(--panel)}.runjob:hover{background:var(--raised)}.runjob .track{background:color-mix(in srgb,var(--ink3) 30%,transparent)}

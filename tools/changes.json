@@ -1,4 +1,16 @@
 {
+  "1.26.2": {
+    "en": [
+      "Long work on the server, such as the update of nginx and the WAF, shows a progress bar: what is done now, for how long it runs and how many per cent are finished. The numbers come from what was really downloaded and built.",
+      "After the window is closed, the running work stays in the menu of every page. A click opens the window again, and a message tells when the work ends. The page Updates has the button Show the progress.",
+      "The automatic update of nginx and the WAF also runs when nothing is newer but the module for countries of TCP and UDP ports is missing."
+    ],
+    "cs": [
+      "Dlouhá práce na serveru, třeba aktualizace nginx a WAF, ukazuje průběh: co se právě dělá, jak dlouho to běží a kolik procent je hotovo. Čísla vycházejí z toho, co se opravdu stáhlo a sestavilo.",
+      "Po zavření okna zůstane běžící práce v menu na každé stránce. Kliknutím se okno znovu otevře a o konci práce dá vědět zpráva. Stránka Aktualizace má tlačítko Zobrazit průběh.",
+      "Automatická aktualizace nginx a WAF proběhne i tehdy, když nic novějšího není, ale chybí modul pro země u portů TCP a UDP."
+    ]
+  },
   "1.26.1": {
     "en": [
       "A dual TCP or UDP service, one server over IPv4 and one over IPv6, keeps both addresses itself and needs no group in Load balancing. A group that only held these two addresses can be removed with one button.",
