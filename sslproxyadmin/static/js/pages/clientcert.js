@@ -1,5 +1,5 @@
 // Rules for client certificates of one site: where they are needed, which ones get in and what the others see.
-import { html, useState, useEffect, Ico, Btn, Note, Panel, Field, In, Sel, Switch, Seg, Choice, Num, CC, useApi, useBusy, fail, toast, pickFile } from "../ui.js";
+import { html, useState, useEffect, Ico, Btn, Note, Panel, Field, In, Sel, Switch, Seg, Choice, Num, useApi, useBusy, fail, toast, pickFile, Ip } from "../ui.js";
 import { t, te, nf, dt, ago } from "../i18n.js";
 import { api, can } from "../state.js";
 
@@ -34,7 +34,7 @@ function Card({ c, r, rules, blocked, block, unblock, allow, drop }) {
   const why = !r ? "" : r.ok ? t("gets in") : r.why === "blocked" ? t("blocked") : r.why === "expired" ? t("expired") : r.why === "days" ? t("expires too soon") : t("does not meet rule {n}", { n: r.rule + 1 });
   return html`<article class=${"idc " + (!r ? "" : r.ok ? "yes" : "no")}><div class="idp"><${Ico} n=${!r ? "fingerprint" : r.ok ? "badge-check" : "ban"}/></div><div class="grow" style="min-width:0"><div class="row wrap" style="gap:.3rem .6rem"><b class="any">${title(c)}</b>${r && html`<span class=${"tag " + (r.ok ? "good" : "bad")}>${why}</span>`}${c.file && html`<span class="tag">${t("from a file")}</span>`}${c.trusted === false && html`<span class="tag bad">${t("from another authority")}</span>`}</div>
     ${rest && html`<p class="small dim any">${rest}</p>`}<p class="small dim">${days < 0 ? html`<span class="bad">${t("expired {d}", { d: dt(c.to, { day: "numeric", month: "numeric", year: "numeric" }) })}</span>` : t("valid until {d}", { d: dt(c.to, { day: "numeric", month: "numeric", year: "numeric" }) })} · ${t("serial number")} <span class="mono any">${c.serial}</span></p>
-    ${c.t > 0 && html`<p class="small dim" title=${c.ua}>${t("last came {d}", { d: ago(c.t) })} · <${CC} ip=${c.ip}/> <span class="mono">${c.ip}</span> · ${nf(c.n)}×</p>`}</div>
+    ${c.t > 0 && html`<p class="small dim" title=${c.ua}>${t("last came {d}", { d: ago(c.t) })} · ${nf(c.n)}×</p><p class="small dim"><${Ip} a=${c.ip}/></p>`}</div>
     <div class="row wrap">${blocked ? html`<${Btn} cls="s" icon="lock-open" onClick=${unblock}>${t("Unblock")}</${Btn}>` : html`${allow && html`<${Btn} cls="s" icon="check" title=${t("Adds {v} to rule {n}", { v: allow.y, n: allow.n })} onClick=${allow.go}>${t("Allow")}</${Btn}>`}<${Btn} cls="s" kind="danger" icon="ban" onClick=${block}>${t("Block")}</${Btn}>`}${drop && html`<${Btn} cls="s sq" kind="quiet" icon="x" label=${t("Remove from the list")} onClick=${drop}/>`}</div></article>`;
 }
 const HEAD = () => ({ verify: ["X-SSL-Client-Verify", t("whether the certificate is right")], cn: ["X-SSL-Client-CN", t("name")], email: ["X-SSL-Client-Email", t("e-mail")], dn: ["X-SSL-Client-S-DN", t("whole name")], issuer: ["X-SSL-Client-I-DN", t("authority")], serial: ["X-SSL-Client-Serial", t("serial number")], fp: ["X-SSL-Client-Fingerprint", t("fingerprint")], end: ["X-SSL-Client-Not-After", t("end of validity")] });

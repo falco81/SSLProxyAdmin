@@ -684,6 +684,7 @@ def test_names():
         assert names.lookup("192.0.2.7") == ("web-7.example.com", names.WEEK)
         assert names.lookup("192.0.2.8")[0] == "" and names.lookup("192.0.2.9") == ("", names.DAY) and names.lookup("192.0.2.10") == ("", names.SOON)
         assert [names.address(x) for x in ("192.0.2.7/32", "2001:DB8::1/128", "192.0.2.0/24", "127.0.0.1", "x", "shop.example.com")] == ["192.0.2.7", "2001:db8::1", "", "", "", ""]
+        assert [names.address(x) for x in ("192.0.2.7:443", "[2001:db8::1]:53", "https://192.0.2.7:8443/a", "https://shop.example.com/")] == ["192.0.2.7", "2001:db8::1", "192.0.2.7", ""]
         names.start()
         o = {"rows": [{"ip": "192.0.2.7", "k": "x"}, {"ip": "192.0.2.7"}], "sum": {"ips": [{"k": "2001:db8::1", "cc": "CZ"}], "sites": [{"k": "192.0.2.99"}]}}
         assert names.among(o) == {"192.0.2.7": None, "2001:db8::1": None}          # the answer does not wait
@@ -744,6 +745,23 @@ def test_log_window():
         assert not any(x.startswith("3") for x in seen) and not info                # the newest file cannot hold anything so old
         agent.tail_log(p, want, 100, None, scan=60, info=info)
         assert info == {"cut": True}
+
+
+def test_block_log():
+    with tempfile.TemporaryDirectory() as d:
+        c, now = collect.Collector(d + "/s.db", lambda ip: "CZ"), int(time.time())
+        x = lambda n, **k: {"net": n, "note": "", "until": 0, "by": "admin", "at": now, **k}
+        a, b = [x("192.0.2.7/32", by="auto", note="12 attacks", until=now + 60)], [x("198.51.100.0/24")]
+        c.blocks_changed([], a, "auto")
+        c.blocks_changed(a, a + b, "admin")
+        c.blocks_changed(a + b, a + b, "admin")                  # nothing new
+        c.blocks_changed(a + b, a, "eve")
+        c.blocks_changed([{**a[0], "until": now - 1}], [], "eve")
+        r = c.blocks()
+        assert sorted((y["ip"], y["act"], y["by"], y["cc"]) for y in r["rows"]) == [("192.0.2.7", "add", "auto", "CZ"), ("192.0.2.7", "end", "", "CZ"), ("198.51.100.0/24", "add", "admin", ""), ("198.51.100.0/24", "remove", "eve", "")]
+        assert sum(y["stop"] for y in r["series"]) == 2 and sum(y["pass"] for y in r["series"]) == 2
+        assert [y["act"] for y in c.blocks(q="person:eve")["rows"]] == ["remove"] and c.blocks(q="-action:add")["total"] == 2
+        assert c.values("blocks", "address", "192", (0, 0), "")[0]["k"] == "192.0.2.7"
 
 
 if __name__ == "__main__":

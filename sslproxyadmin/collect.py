@@ -29,6 +29,8 @@ CREATE INDEX IF NOT EXISTS waf_t ON waf(t);
 CREATE INDEX IF NOT EXISTS waf_ip ON waf(ip, t);
 CREATE TABLE IF NOT EXISTS bot(id INTEGER PRIMARY KEY, t INTEGER, site TEXT, ip TEXT, cc TEXT, kind TEXT, name TEXT, act TEXT, path TEXT, req TEXT);
 CREATE INDEX IF NOT EXISTS bot_t ON bot(t);
+CREATE TABLE IF NOT EXISTS block(id INTEGER PRIMARY KEY, t INTEGER, ip TEXT, cc TEXT, act TEXT, by TEXT, note TEXT, until INTEGER);
+CREATE INDEX IF NOT EXISTS block_t ON block(t);
 CREATE TABLE IF NOT EXISTS sys(t INTEGER PRIMARY KEY, cpu REAL, mem REAL, rx INTEGER, tx INTEGER);
 """.format(c=", ".join(f"{c} INTEGER DEFAULT 0" for c in COLS))
 
@@ -212,7 +214,7 @@ class Collector:
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     have = {r[0] for r in self.db.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
-                    for t in ("minute", "hour", "dim", "waf", "bot", "sys"):
+                    for t in ("minute", "hour", "dim", "waf", "bot", "block", "sys"):
                         if t in have:
                             cols = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({t})")]
                             there = {r[1] for r in self.db.execute(f"PRAGMA old.table_info({t})")}
@@ -379,6 +381,7 @@ class Collector:
             self.db.execute("DELETE FROM dim WHERE t<?", (now - days * 86400,))
             self.db.execute("DELETE FROM waf WHERE t<? OR id<(SELECT MAX(id) FROM waf)-200000", (now - days * 86400,))
             self.db.execute("DELETE FROM bot WHERE t<? OR id<(SELECT MAX(id) FROM bot)-200000", (now - days * 86400,))
+            self.db.execute("DELETE FROM block WHERE t<?", (now - max(days, 30) * 86400,))
             self.db.execute("DELETE FROM sys WHERE t<?", (now - 8 * 86400,))
         for k in [k for k in self.seen if k[0] < now - 7200]:
             del self.seen[k]
@@ -473,9 +476,27 @@ class Collector:
                 "sites": self.q(f"SELECT site k, COUNT(*) n, MAX(t) last FROM bot WHERE {when} GROUP BY site ORDER BY n DESC LIMIT 40", *w),
                 "series": self.q(f"SELECT t/{step}*{step} t, SUM(act<>'allow') stop, SUM(act='allow') pass FROM bot WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
 
+    # ---- blocked addresses
+    def blocks_changed(self, old: list[dict], new: list[dict], user: str) -> None:
+        """Writes down what was blocked and what was let in again. An entry that ran out is not a decision of anybody."""
+        now, a, b = int(time.time()), {x["net"]: x for x in old}, {x["net"]: x for x in new}
+        rows = [(x["at"] or now, n, "add", x["by"] or user, x["note"], x["until"]) for n, x in b.items() if n not in a or a[n]["at"] != x["at"]]
+        rows += [(now, n, "end" if x["until"] and x["until"] <= now else "remove", "" if x["until"] and x["until"] <= now else user, x["note"], x["until"]) for n, x in a.items() if n not in b]
+        rows = [(t, re.sub(r"/(?:32|128)$", "", n), act, by, note, until) for t, n, act, by, note, until in rows]
+        rows = [(t, ip, "" if "/" in ip else self.country(ip) or "", *more) for t, ip, *more in rows]
+        with self.lock:
+            self.db.executemany("INSERT INTO block(t,ip,cc,act,by,note,until) VALUES(?,?,?,?,?,?,?)", rows)
+
+    def blocks(self, span=(0, 0), q="", limit=50, offset=0) -> dict:
+        when, a, scale = self._when("block", span)
+        c, p = query.sql(query.parse(q, BLOCK_FIELDS), BLOCK_FIELDS, ("ip", "note", "by"))
+        cond, a, step = f"{when} AND {c}", a + p, scale["step"]
+        return {"rows": self.q(f"SELECT * FROM block WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a), "total": self.q(f"SELECT COUNT(*) n FROM block WHERE {cond}", *a)[0]["n"], **scale,
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='add') stop, SUM(act<>'add') pass FROM block WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
+
     def values(self, kind: str, field: str, part: str, span, q: str) -> list[dict]:
         """What one field holds in the chosen time, most frequent first."""
-        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("bot", BOT_FIELDS, ("req", "path", "name"))
+        table, fields, words = ("waf", WAF_FIELDS, ("uri", "rules", "ip", "site", "uid")) if kind == "waf" else ("block", BLOCK_FIELDS, ("ip", "note", "by")) if kind == "blocks" else ("bot", BOT_FIELDS, ("req", "path", "name"))
         when, a, _ = self._when(table, span)
         c, p = query.sql(query.parse(q, fields), fields, words)
         if kind == "waf" and field in ("rule", "message"):
@@ -514,6 +535,7 @@ def _act(v: str, quoted: bool) -> tuple[str, list]:
 WAF_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "uri"), "method": ("is", "method"), "rule": ("is", _rule), "message": ("text", "rules"),
               "result": ("is", "CASE blocked WHEN 1 THEN 'blocked' ELSE 'recorded' END"), "score": ("num", "score"), "status": ("num", "code"), "program": ("text", "ua(head)"), "number": ("is", "uid")}
 BOT_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", "site"), "path": ("text", "path"), "program": ("text", "name"), "kind": ("is", lambda v, quoted: ("kind=?", ["" if v == "none" else v])), "result": ("is", _act)}
+BLOCK_FIELDS = {"address": ("ip", "ip"), "country": ("is", "cc"), "action": ("is", "act"), "why": ("text", "note"), "person": ("is", "by")}
 # requests, messages of nginx, ports and messages of the system: rows made by the parsers above
 LOG_FIELDS = {
     "access": {"address": ("ip", "ip"), "country": ("is", "cc"), "site": ("is", lambda r: r["site"] or "access"), "path": ("text", lambda r: r["uri"].split("?")[0]), "query": ("text", lambda r: r["uri"].partition("?")[2]),

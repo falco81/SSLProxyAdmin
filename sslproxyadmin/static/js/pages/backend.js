@@ -1,5 +1,5 @@
 // The test of a backend: the way of one request from the proxy to the page, step by step, with an explanation and a repair.
-import { html, useState, useEffect, useRef, Ico, Btn, In } from "../ui.js";
+import { html, useState, useEffect, useRef, Ico, Btn, In, Ptr, bareIp } from "../ui.js";
 import { t, nf, dt } from "../i18n.js";
 import { api } from "../state.js";
 const STEP = () => ({ dns: ["search", t("Name")], connect: ["plug-zap", t("Connection")], tls: ["lock", t("Encryption")], cert: ["badge-check", t("Certificate")], page: ["file-text", t("Page")] });
@@ -75,5 +75,5 @@ export function BackendTest({ go, saved, l, set, site, up, close }) {
 function Way({ x, r }) {
   const S = STEP(), keys = [...(!r || r.dns ? ["dns"] : []), "connect", ...(!r || r.https ? ["tls", "cert"] : []), "page"], by = Object.fromEntries(x.steps.map(s => [s.k, s])); if (r?.dns) by.dns = r.dns;
   const text = (k, s) => !s ? "" : k === "connect" ? x.addr : k === "tls" ? s.proto ? s.proto.replace("v", " ") : s.error : k === "cert" ? !s.checked ? t("not verified") : s.trust === "ok" && s.match ? t("valid until {d}", { d: dt(s.to, { dateStyle: "medium" }) }) : s.match ? t("not trusted") : (s.names[0] || "?") : k === "page" ? s.code ? `${s.code} · ${s.server || s.type || ""}`.replace(/ · $/, "") : s.error : s.error || r.host;
-  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !r ? "wait" : s ? s.state : "skip", w = text(k, s); return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${!r ? S[k][0] : MARK[st]}/></span><b>${S[k][1]}</b><span class="bt-t" title=${s?.error || w}>${r && !s ? t("not reached") : w}</span><span class="bt-m num">${s && st !== "skip" && !(k === "cert") ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
+  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !r ? "wait" : s ? s.state : "skip", w = text(k, s); return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${!r ? S[k][0] : MARK[st]}/></span><b>${S[k][1]}</b><span class=${"bt-t" + (bareIp(w) ? " all" : "")} title=${s?.error || w}>${r && !s ? t("not reached") : html`${w}<${Ptr} ip=${w}/>`}</span><span class="bt-m num">${s && st !== "skip" && !(k === "cert") ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
 }

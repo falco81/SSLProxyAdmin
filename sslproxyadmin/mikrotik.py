@@ -618,6 +618,10 @@ class Router:
                 "all": self.q("SELECT COUNT(*) n FROM ban WHERE until>?", now)[0]["n"], "waiting": self.q("SELECT COUNT(*) n FROM ban WHERE until>? AND sent=0", now + 20)[0]["n"], "day": self.q("SELECT COUNT(*) n FROM ban WHERE at>?", now - 86400)[0]["n"],
                 "since": since, "now": now, "step": step, "series": self.q(f"SELECT at/{step}*{step} t, COUNT(*) stop, 0 pass FROM ban WHERE at>=? GROUP BY 1", since)}
 
+    def count(self) -> int:
+        """Addresses on the list now."""
+        return self.q("SELECT COUNT(*) n FROM ban WHERE until>?", int(time.time()))[0]["n"]
+
     def values(self, field: str, part: str, q: str) -> list[dict]:
         """What one field of the list holds, most frequent first."""
         col = {"address": "REPLACE(REPLACE(net,'/32',''),'/128','')"}.get(field, FIELDS[field][1])

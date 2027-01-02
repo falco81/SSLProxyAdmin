@@ -365,6 +365,9 @@ def op_apply(a):
                 nginx_reload()
             return {**out, "ok": False, "error": str(e), "restored": True}
         out["id"] = remember(before, ch, str(a.get("user", ""))[:80], str(a.get("note", ""))[:300])
+        if COL and model.BLOCK in ch:
+            with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+                COL.blocks_changed(model.block_read(now), model.block_read(ch), str(a.get("user", ""))[:80])
         if ROUTER and {model.BLOCK, model.GEO} & set(ch):        # an allowed address leaves the router at once
             with contextlib.suppress(OSError, ValueError, sqlite3.Error):
                 ROUTER.tidy()
@@ -548,14 +551,21 @@ def op_robots(a):
     return COL.robots(window(a, 24), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0)))
 
 
+def op_blocks(a):
+    """Log of blocked addresses, and how many there are now on every list."""
+    f = {model.BLOCK: read(model.BLOCK)}
+    return {**COL.blocks(window(a, 720), str(a.get("q") or "")[:query.MAX], min(200, int(a.get("limit") or 50)), max(0, int(a.get("offset") or 0))), "day": COL.q("SELECT COUNT(*) n FROM block WHERE act='add' AND t>?", int(time.time()) - 86400)[0]["n"],
+            "counts": {"proxy": len(model.block_read(f)), "allowed": len(model.allow_read(f)), "router": ROUTER.count() if ROUTER else 0}}
+
+
 hints: dict = {}
 
 
 def op_suggest(a):
     """Values of one field of a log in the chosen time, most frequent first. `q` is the rest of the filter."""
     kind, field, part, q = str(a.get("kind")), str(a.get("field")), str(a.get("part") or "")[:200], str(a.get("q") or "")[:query.MAX]
-    if kind in ("waf", "bots"):
-        need(field in (collect.WAF_FIELDS if kind == "waf" else collect.BOT_FIELDS), "unknown field")
+    if kind in ("waf", "bots", "blocks"):
+        need(field in {"waf": collect.WAF_FIELDS, "bots": collect.BOT_FIELDS, "blocks": collect.BLOCK_FIELDS}[kind], "unknown field")
         return {"values": COL.values(kind, field, part, window(a, 24), q)}
     need(field in collect.LOG_FIELDS.get(kind, {}), "unknown field")
     key = (kind, q, a.get("hours"), a.get("from"), a.get("to"))
@@ -1718,7 +1728,7 @@ def op_waf_try(a):
 def op_ban_config(a):
     if "on" in a:
         o = {"on": bool(a["on"]), "traps": bool(a.get("traps")), "fake": bool(a.get("fake")), **{k: int(a.get(k) or 0) for k in ("hits", "minutes", "hours", "missing", "limit", "bot")}}
-        need(2 <= o["hits"] <= 1000 and 1 <= o["minutes"] <= 1440 and 1 <= o["hours"] <= 8760 and all(o[k] == 0 or 5 <= o[k] <= 100000 for k in ("missing", "limit", "bot")), "a number is out of range")
+        need((o["hits"] == 0 or 2 <= o["hits"] <= 1000) and 1 <= o["minutes"] <= 1440 and 1 <= o["hours"] <= 8760 and all(o[k] == 0 or 5 <= o[k] <= 100000 for k in ("missing", "limit", "bot")), "a number is out of range")
         config(ban=o)
     return {"on": False, "hits": 10, "minutes": 10, "hours": 24, "traps": True, "fake": False, "missing": 0, "limit": 0, "bot": 0, **(config().get("ban") or {})}
 
@@ -1790,7 +1800,7 @@ def auto_ban(events: list[dict]) -> None:
     bad = []
     for ip in ips:
         n = COL.q("SELECT COUNT(*) n FROM waf WHERE ip=? AND blocked=1 AND t>?", ip, int(time.time()) - b["minutes"] * 60)[0]["n"]
-        if n >= b["hits"] and not trusted(ip):
+        if b["hits"] and n >= b["hits"] and not trusted(ip):
             bad.append((ip, f"{n} attacks"))
     bad += [(ip, why) for ip, why in behaviour(b, int(time.time())) if not trusted(ip) and ip not in {x[0] for x in bad}]
     for ip, _ in bad:
@@ -2708,6 +2718,9 @@ def main():
     lock = open(STATE + "/lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     COL = collect.Collector(STATE + "/stats.db", country)
+    with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+        if not COL.q("SELECT 1 FROM block LIMIT 1"):             # the log is newer than the list
+            COL.blocks_changed([], model.block_read({model.BLOCK: read(model.BLOCK)}), "")
     ROUTER = mikrotik.Router(STATE + "/mikrotik.db", lambda: config().get("mikrotik"), country, router_skip, real_engine)
     with contextlib.suppress(OSError):
         arrange(shield.read({shield.SHIELD: read(shield.SHIELD)})["feeds"])

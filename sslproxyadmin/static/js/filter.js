@@ -1,5 +1,5 @@
 // The search field with suggestions and the choice of a time window, the same on every page.
-import { html, Ptr, useState, useEffect, useRef, useMemo, Ico, Btn, Sel, Field, Layer, CC, Time } from "./ui.js";
+import { html, useState, useEffect, useRef, useMemo, Ico, Btn, Sel, Field, Layer, CC, Time, Ip, Names } from "./ui.js";
 import { t, nf, dt, land, wall, unwall } from "./i18n.js";
 import { api, qs } from "./state.js";
 import { tokens, counts, quote, get, put, raw } from "./query.js";
@@ -15,6 +15,7 @@ export const FIELDS = {
   journal: () => ({ unit: { d: t("service"), eg: "nginx, sshd" }, program: { d: t("program that wrote it"), eg: "kernel, sudo" }, level: { d: t("importance, 0 is the worst"), eg: "<=4, 3", label: x => ({ emergency: t("emergency"), alert: t("alert"), critical: t("critical"), error: t("error"), warning: t("warning"), notice: t("notice"), information: t("information"), debug: t("debug") })[LEVELS[x]] }, text: { d: t("text of the message"), eg: "failed, *denied*" } }),
   waf: () => ({ address: ip(), country: cc, site: site(), path: { d: t("path with parameters"), eg: "/login, *.php" }, rule: { d: t("number of the rule"), eg: "942100, 942*" }, message: { d: t("what the rule found"), eg: "*injection*" }, result: { d: t("how it ended"), eg: "blocked, recorded", label: x => ({ blocked: t("blocked"), recorded: t("recorded") })[x] }, score: { d: t("points"), eg: ">=10" }, status: { d: t("code of the answer"), eg: "403" }, method: { d: t("method"), eg: "GET, POST" }, program: { d: t("browser or program"), eg: "firefox, curl*" }, number: { d: t("number of the request"), eg: "ab12-cd34-ef56" } }),
   bots: (K, A) => ({ address: ip(), country: cc, site: site(), path: { d: t("path without parameters"), eg: "/wp-login.php, *.env" }, program: { d: t("name of the program"), eg: "GPTBot, *bot" }, kind: { d: t("kind of the robot"), eg: "ai, search", label: x => K?.[x] }, result: { d: t("how it ended"), eg: "stop, block, trap", label: x => x === "stop" ? t("everything except let through") : A?.[x]?.[0] } }),
+  blocks: () => ({ address: ip(t("blocked address or network")), country: cc, action: { d: t("what was done"), eg: "add, remove, end", label: x => ({ add: t("blocked"), remove: t("unblocked"), end: t("time ended") })[x] }, why: { d: t("reason or note"), eg: "*login*" }, person: { d: t("who did it"), eg: "admin, auto", label: x => x === "auto" ? t("automatically") : "" } }),
   mikrotik: M => ({ address: ip(t("address or network in the list")), country: cc, site: site(), module: { d: t("what found it"), eg: "waf", label: x => M?.[x]?.[0] || M?.[x] }, why: { d: t("reason"), eg: "*login*" }, person: { d: t("who added it"), eg: "admin" }, times: { d: t("how many times"), eg: ">1" }, sent: { d: t("is it on the router"), eg: "yes, no", label: x => x === "yes" ? t("yes") : t("no") } }),
   audit: A => ({ person: { d: t("user of the application"), eg: "admin" }, action: { d: t("what was done"), eg: "login.failed, user.*", label: x => A?.[x] }, address: ip(t("address of the person")), detail: { d: t("details"), eg: "*example.com*" } })
 };
@@ -44,17 +45,17 @@ export function Find({ v, set, ph, fields, values }) {
   const caret = () => sat(inp.current.selectionStart ?? s.length), write = (r, c) => { set(r); sat(c); const e = inp.current; e.focus(); requestAnimationFrame(() => e.value === r && e.setSelectionRange(c, c)); };
   const take = x => { const w = x.name ? x.name + ":" : quote(x.v), tail = s.slice(p.to), r = s.slice(0, p.from) + w + (x.name ? tail : tail || " "); write(r, p.from + w.length + (x.name || tail && !/^\s/.test(tail) ? 0 : 1)); so(!!x.name); };
   const key1 = e => {
-    if (e.key === " " && e.ctrlKey) { e.preventDefault(); caret(); so(true); return; } if (!open) return;
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); so(false); } else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = pick.length; if (n) sc((cur + (e.key === "ArrowDown" ? 1 : cur < 0 ? 0 : -1) + n) % n); }
+    if (e.key === " " && e.ctrlKey) { e.preventDefault(); if (!e.repeat) { caret(); so(!open && names.length > 0); } return; } if (!open) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); so(false); inp.current.focus(); } else if (e.target !== inp.current) return; else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = pick.length; if (n) sc((cur + (e.key === "ArrowDown" ? 1 : cur < 0 ? 0 : -1) + n) % n); }
     else if ((e.key === "Enter" || e.key === "Tab" && !e.shiftKey) && pick[cur]) { e.preventDefault(); take(pick[cur]); } else if (e.key === "Enter") so(false);
   };
-  return html`<div class=${"find" + (names.length ? " rich" : "")} onFocusOut=${e => !e.currentTarget.contains(e.relatedTarget) && so(false)}><${Ico} n="search"/>
+  return html`<div class=${"find" + (names.length ? " rich" : "")} onKeyDown=${key1} onFocusOut=${e => !e.currentTarget.contains(e.relatedTarget) && so(false)}><${Ico} n="search"/>
     <input ref=${inp} class="in" type="text" value=${s} placeholder=${ph} aria-label=${ph} role="combobox" aria-expanded=${String(open)} aria-autocomplete="list" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="search" data-1p-ignore data-lpignore="true" maxlength="600"
-      onInput=${e => { set(e.target.value); caret(); names.length && so(true); }} onKeyDown=${key1} onKeyUp=${e => /^(Arrow(Left|Right)|Home|End)$/.test(e.key) && caret()} onClick=${caret}/>
+      onInput=${e => { set(e.target.value); caret(); names.length && so(true); }} onKeyUp=${e => /^(Arrow(Left|Right)|Home|End)$/.test(e.key) && caret()} onClick=${caret}/>
     <span class="fi">${s && html`<button type="button" title=${t("Clear the filter")} aria-label=${t("Clear the filter")} onClick=${() => write("", 0)}><${Ico} n="x"/></button>`}${names.length > 0 && html`<button type="button" class=${open ? "on" : ""} title=${t("Suggestions, Ctrl+Space")} aria-label=${t("Suggestions, Ctrl+Space")} aria-pressed=${String(open)} onClick=${() => { const o = !open; write(s, at); so(o); }}><${Ico} n="filter"/></button>`}</span>
     ${open && names.length > 0 && html`<div class=${"hints" + (left ? " left" : "")} ref=${box} onMouseDown=${e => e.preventDefault()}><div class="hh">${p.field ? html`<b class="mono">${p.field}</b> ${t("most frequent first")}` : t("Choose a field, or just type any text")}</div>
       <div class="hl" role="listbox">${pick.map((x, i) => x.name ? html`<button type="button" role="option" tabindex="-1" aria-selected=${String(i === cur)} key=${x.name} onClick=${() => take(x)}><b class="mono">${x.name}:</b><span>${F[x.name].d}</span><small class="mono">${F[x.name].eg}</small></button>`
-        : html`<button type="button" role="option" tabindex="-1" class="val" aria-selected=${String(i === cur)} key=${x.k} onClick=${() => take(x)}><span class="cut">${p.field === "address" ? html`<${CC} c=${x.cc} ip=${x.k}/> ` : p.field === "country" ? html`<${CC} c=${x.k}/> ` : ""}<b class="mono">${x.k}</b>${p.field === "address" && html`<${Ptr} ip=${x.k}/>`}${(x.sub || F[p.field].label?.(x.k)) && html` <span class="dim">${x.sub || F[p.field].label(x.k)}</span>`}</span><span class="num">${nf(x.n)}</span></button>`)}
+        : html`<button type="button" role="option" tabindex="-1" class="val" aria-selected=${String(i === cur)} key=${x.k} onClick=${() => take(x)}><span class=${p.field === "address" ? "" : "cut"}>${p.field === "address" ? html`<${Ip} a=${x.k} c=${x.cc}/>` : p.field === "country" ? html`<${CC} c=${x.k}/> ` : ""}${p.field !== "address" && html`<b class="mono">${x.k}</b>`}${(x.sub || F[p.field].label?.(x.k)) && html` <span class="dim">${x.sub || F[p.field].label(x.k)}</span>`}</span><span class="num">${nf(x.n)}</span></button>`)}
         ${!pick.length && html`<p class="dim">${p.field ? l ? t("Nothing like this is here. Examples: {eg}", { eg: F[p.field].eg }) : t("Loading") : t("This text will be searched everywhere.")}</p>`}</div>
       <div class="hf"><span><kbd>${"field:a,b"}</kbd>${t("any of them")}</span><span><kbd>${"-field:a"}</kbd>${t("not")}</span><span><kbd>*</kbd>${t("anything")}</span><span><kbd>${"a b"}</kbd>${t("both")}</span><span><kbd>${"(a OR b)"}</kbd>${t("either")}</span><span><kbd>↑↓</kbd><kbd>Tab</kbd>${t("choose")}</span><span><kbd>Esc</kbd>${t("close")}</span></div></div>`}</div>`;
 }
@@ -82,6 +83,6 @@ export const days = w => !w.hours || +w.hours === 0 || +w.hours > 24;
 export function older(q, map, F) { let s = q.q || ""; for (const [k, f] of Object.entries(map)) if (q[k]) { const x = f(q[k]); if (x) s = raw(s, F, x[0], x[1]); } return s; }
 /** A link to a log with the filter already filled in. */
 export const logs = (w, q, more) => "/logs" + qs({ ...more, ...w, q });
-export const wafs = (w, q) => "/waf" + qs({ ...w, q });
+export const wafs = (w, q) => "/waf" + qs({ tab: "log", ...w, q });
 export const botlog = (w, q) => "/bots" + qs({ tab: "log", ...w, q });
 export { get, put, raw, quote };

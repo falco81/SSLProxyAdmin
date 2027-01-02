@@ -1,5 +1,5 @@
 // The test of servers behind a published port: the way from the proxy to each server, step by step.
-import { html, useState, useEffect, useRef, Ico, Btn } from "../ui.js";
+import { html, useState, useEffect, useRef, Ico, Btn, Ptr, bareIp } from "../ui.js";
 import { t, nf, dt } from "../i18n.js";
 import { api } from "../state.js";
 import { SAY, MARK } from "./backend.js";
@@ -36,5 +36,5 @@ function Way({ x, q }) {
   const cert = s => [s.proto?.replace("v", " "), s.names?.[0]].filter(Boolean).join(" · ");
   const text = (k, s) => s.error || (k === "dns" ? x.server.replace(/:\d+$/, "") : k === "connect" ? x.addr : k === "ping" ? s.state === "ok" ? x.addr.replace(/:\d+$/, "") : t("ping not answered, optional") : k === "tls" ? cert(s) : s.tls ? cert(s.tls) : s.text || (s.waits ? t("waits for the visitor") : s.silent ? t("sent, no reply") : s.state === "warn" ? t("closed") : t("answers")));
   const tip = (k, s) => s.tls?.to || s.to ? t("valid until {d}", { d: dt(s.tls?.to || s.to, { dateStyle: "medium" }) }) : text(k, s);
-  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !x.steps ? "wait" : s ? s.state : "skip"; return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${x.steps ? MARK[st] : S[k][0]}/></span><b>${S[k][1]}</b><span class="bt-t" title=${s ? tip(k, s) : ""}>${s ? text(k, s) : x.steps ? t("not reached") : ""}</span><span class="bt-m num">${s && !s.silent && !s.waits && !s.tls && s.state !== "off" ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
+  return html`<ol class="bt-w" aria-label=${x.addr}>${keys.map((k, i) => { const s = by[k], st = !x.steps ? "wait" : s ? s.state : "skip"; return html`<li class=${st} key=${k} style=${`--i:${i}`}><span class="bt-d"><${Ico} n=${x.steps ? MARK[st] : S[k][0]}/></span><b>${S[k][1]}</b><span class=${"bt-t" + (s && bareIp(text(k, s)) ? " all" : "")} title=${s ? tip(k, s) : ""}>${s ? html`${text(k, s)}<${Ptr} ip=${text(k, s)}/>` : x.steps ? t("not reached") : ""}</span><span class="bt-m num">${s && !s.silent && !s.waits && !s.tls && s.state !== "off" ? `${nf(s.ms)} ms` : ""}</span></li>`; })}</ol>`;
 }

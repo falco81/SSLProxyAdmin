@@ -881,8 +881,9 @@ proxy("GET", "/stats", "stats", keys=(*TIME, "site"))
 proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
+proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
-NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit"}      # answers with names of their addresses
+NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks"}      # answers with names of their addresses
 
 
 @route("GET", "/names")

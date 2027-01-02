@@ -3,7 +3,8 @@ import { ICONS } from "./icons.js";
 import { marks } from "./query.js";
 import { t, te, tn, nf, dt, land, clock } from "./i18n.js";
 import { api, set, S } from "./state.js";
-export { Ptr } from "./names.js";
+import { Ptr, Names, bareIp, usePtrs, lines } from "./names.js";
+export { Ptr, Names, bareIp, usePtrs, lines };
 export { html, render, useState, useEffect, useLayoutEffect, useRef, useMemo, useErrorBoundary };
 export const Ico = ({ n, cls = "" }) => html`<svg class=${"ico " + cls} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: ICONS[n] || "" }}></svg>`;
 export const Btn = ({ kind = "", icon, children, label, cls = "", type = "button", busy, ...p }) => html`<button type=${type} class=${`btn ${kind} ${cls} ${busy ? "spin" : ""}`} title=${label} aria-label=${label} disabled=${busy || p.disabled} ...${p}>${(icon || busy) && html`<${Ico} n=${busy ? "refresh-cw" : icon}/>`}${children}</button>`;
@@ -28,10 +29,12 @@ export function CC({ c, ip, state = "" }) {
   const k = c || f, ok = /^[A-Z]{2}$/.test(k || "");
   return own && !ok ? html`<span class=${"cc none " + state} title=${t("Own network")}><${Ico} n="house"/></span>` : html`<span class=${"cc " + (ok ? "" : "none ") + state} title=${land(k)}>${ok ? html`<img src=${`/static/flags/${k}.svg`} alt="" width="21" height="14" loading="lazy" onError=${e => e.target.remove()}/>${k}` : html`<${Ico} n="globe"/>`}</span>`;
 }
+/** An address: the flag, the address and under it its whole name. Children follow the address on the first line. */
+export const Ip = ({ a, c, q, none, flag = true, children }) => html`<span class=${"ipx" + (flag ? "" : " nf")}>${flag && html`<${CC} c=${c} ip=${bareIp(a) || a}/>`}<span class="ipt"><span class="mono ipa">${q ? html`<${Mark} s=${a} q=${q}/>` : a}</span>${children}</span><${Ptr} ip=${a} none=${none}/></span>`;
 let uid = 0;
 export function Field({ label, hint, children }) {
   const [id] = useState(() => "f" + ++uid), ch = [children].flat().filter(Boolean)[0]; if (ch?.props) { ch.props.id ??= id; if (hint) ch.props["aria-describedby"] = id + "h"; }
-  return html`<div class="field"><label for=${id}>${label}</label>${children}${hint && html`<div class="hint" id=${id + "h"}>${hint}</div>`}</div>`;
+  return html`<div class="field"><label for=${id}>${label}</label>${children}${ch?.props && (ch.props.mono || /\bmono\b/.test(ch.props.class)) && html`<${Names} s=${ch.props.v ?? ch.props.value}/>`}${hint && html`<div class="hint" id=${id + "h"}>${hint}</div>`}</div>`;
 }
 export const In = ({ v, set, mono, ...p }) => html`<input class=${"in" + (mono ? " mono" : "")} value=${v ?? ""} onInput=${e => set(e.target.value)} spellcheck="false" autocomplete="off" autocapitalize="off" data-1p-ignore data-lpignore="true" ...${p}/>`;
 export const Num = ({ v, set, ...p }) => html`<input class="in" type="number" value=${v ?? ""} onInput=${e => set(e.target.value === "" ? "" : +e.target.value)} ...${p}/>`;
@@ -54,6 +57,8 @@ export function Dur({ v, set, empty, id, label }) {
 export const Switch = ({ v, set, label, hint, ...p }) => html`<label class="sw"><input type="checkbox" role="switch" checked=${!!v} onChange=${e => { const x = e.target.checked; e.target.checked = !!v; set(x); }} ...${p}/><span>${label && html`<b>${label}</b>`}${hint && html`<span class="hint">${hint}</span>`}</span></label>`;
 export const Seg = ({ v, set, opts, label, ...p }) => html`<div class="seg" role="group" aria-label=${label}>${opts.map(([k, l, c]) => html`<button type="button" class=${c || ""} aria-pressed=${String(v === k)} onClick=${() => set(k)} ...${p}>${l}</button>`)}</div>`;
 export const Tabs = ({ v, set, tabs }) => html`<div class="tabs" role="tablist">${tabs.filter(Boolean).map(([k, l]) => html`<button type="button" role="tab" aria-selected=${String(v === k)} onClick=${() => set(k)}>${l}</button>`)}</div>`;
+/** The log of a page: everywhere the last tab with the same name and icon. */
+export const logTab = () => ["log", html`<${Ico} n="scroll-text"/>${t("Log")}`];
 export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
 /** A list: the filters above and the pages below stay in place, only the rows scroll. */
 export const List = ({ bar, foot, split, rail, children }) => html`<section class=${"list" + (split ? " duo" : rail ? " railed" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;

@@ -1,4 +1,20 @@
 {
+  "1.23.0": {
+    "en": [
+      "Names of addresses from DNS are everywhere: logs, overviews, blocked and allowed addresses, backend servers, groups, ports, tests and forms. A name is never shortened and stands under its address.",
+      "Blocked addresses, On this proxy looks the same as the MikroTik router: the way of a blocked address, numbers and a chart on top, reasons for automatic blocking on cards, and a new log of what was blocked, unblocked or ended, by whom and why. Tabs show how many addresses each list has.",
+      "Refused attacks can be turned off as a reason for automatic blocking like any other.",
+      "Every log is called Log and is the last tab: WAF and IPS, Robots and AI, Load balancing, Blocked addresses and Settings.",
+      "Suggestions of a filter close with Escape or with Ctrl+Space pressed again."
+    ],
+    "cs": [
+      "Jména adres z DNS jsou všude: v logách, přehledech, blokovaných a povolených adresách, u cílových serverů, skupin, portů, testů i ve formulářích. Jméno se nikdy nezkracuje a stojí pod svou adresou.",
+      "Blokované adresy, Na této proxy vypadají stejně jako router MikroTik: cesta blokované adresy, čísla a graf nahoře, důvody automatického blokování na kartách a nový log, co se zablokovalo, odblokovalo nebo vypršelo, kdo to udělal a proč. Záložky ukazují počet adres v každém seznamu.",
+      "Odmítnuté útoky jdou jako důvod automatického blokování vypnout stejně jako ostatní.",
+      "Každý log se jmenuje Log a je poslední záložkou: WAF a IPS, Roboti a AI, Rozložení zátěže, Blokované adresy i Nastavení.",
+      "Nápověda filtru se zavře klávesou Escape nebo dalším stiskem Ctrl+mezerník."
+    ]
+  },
   "1.22.1": {
     "en": [
       "Blocked addresses: an address on this proxy is unblocked by the same bin icon as on the MikroTik router, and both lists look the same."

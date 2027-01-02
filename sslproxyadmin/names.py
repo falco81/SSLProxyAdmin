@@ -16,6 +16,7 @@ from .store import connect
 THREADS, WAITING, KEEP = 16, 3000, 50000
 WEEK, DAY, SOON = 7 * 86400, 86400, 600              # a name, no name, DNS did not answer
 NAME = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?\Z")
+BARE = re.compile(r"^(?:\w+://)?(?:\[([^\]]*)\].*|([\d.]+)(?::\d+)?(?:/(?!\d).*)?)$")
 _known: dict = {}                                    # address: (name or "", until)
 _asked: set = set()
 _q: queue.Queue = queue.Queue(WAITING)
@@ -84,9 +85,9 @@ def find(ips) -> dict:
 
 
 def address(s) -> str:
-    """An address of a visitor written the usual way, or "" for a network and anything else."""
+    """An address written the usual way, without a scheme, port and brackets, or "" for a network and anything else."""
     try:
-        s = str(s)
+        s = BARE.sub(r"\1\2", str(s))
         a = ipaddress.ip_address(s[:-3] if s.endswith("/32") else s[:-4] if s.endswith("/128") else s)
         return "" if a.is_loopback or a.is_unspecified or a.is_multicast else str(a)
     except ValueError:
@@ -94,15 +95,15 @@ def address(s) -> str:
 
 
 def among(o, limit: int = 1500) -> dict:
-    """Names of all addresses in an answer: values under ip, net, and k next to a country."""
+    """Names of all addresses in an answer: visitors, networks with one address and servers behind the proxy."""
     ips, todo = {}, [o]
     while todo and len(ips) < limit:
         x = todo.pop()
         if isinstance(x, list):
             todo.extend(y for y in x if isinstance(y, (dict, list)))
         elif isinstance(x, dict):
-            for k in ("ip", "net", "k"):
+            for k in ("ip", "net", "addr", "target", "up", "k"):
                 if isinstance(x.get(k), str) and (k != "k" or "cc" in x):
-                    ips[x[k]] = 1
+                    ips.update(dict.fromkeys(x[k].split(", ") if k == "up" else (x[k],), 1))
             todo.extend(y for y in x.values() if isinstance(y, (dict, list)))
     return find(dict.fromkeys(a for a in map(address, ips) if a))
