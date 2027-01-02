@@ -291,6 +291,12 @@ def test_web_page_of_udp():
     assert m["port"] == 443 and [x.get("port") for x in m["more"]] == [80, "", 8443, None]
 
 
+def test_seen():
+    a = "192.0.2.1:10000"
+    assert monitor.seen(a, {"type": "https", "port": 443}) == "192.0.2.1:443" and monitor.seen(a, {"type": "ping"}) == "192.0.2.1" and monitor.seen(a, {"type": "udp"}) == a
+    assert monitor.seen("[2001:db8::1]:10000", {"type": "https", "port": 443}) == "[2001:db8::1]:443" and monitor.seen("[2001:db8::1]:10000", {"type": "https", "port": 443, "more": [{"type": "ping"}]}) == "2001:db8::1"
+
+
 def test_into():
     """In the test of servers the monitor decides."""
     m, no = {"type": "ping", "act": False}, {"ok": False, "why": "silent", "ms": 9}

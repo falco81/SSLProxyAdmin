@@ -67,6 +67,51 @@ def test_recognise():
         assert name and kind in apps.KINDS and re.compile(marks) and re.compile(names), k
 
 
+def test_more_products():
+    for msg, want in {"ET WEB_SPECIFIC_APPS Apache Tomcat Sort Parameter XSS": "", "ET WEB_SPECIFIC_APPS Apache Struts OGNL Expression Injection": "", "ET WEB_SPECIFIC_APPS Fortinet FortiWeb Path Traversal": "fortinet",
+                      "ET WEB_SPECIFIC_APPS Cisco Unified Operations Manager SQL Injection": "cisco", "ET EXPLOIT D-Link Router Command Injection": "", "ET WEB_SPECIFIC_APPS Unknown Shop SQL Injection": "named",
+                      "ET EXPLOIT Microsoft Exchange Server ProxyShell": "exchange"}.items():
+        assert apps.product(msg) == want, (msg, apps.product(msg))
+    # an ordinary page that only speaks about products must stay unknown, otherwise it would lose signatures
+    for title in ("Cisco training in our school", "Our company", "Siemens partner for your region and much more than that, since 1991", "Harbor restaurant", "Transmission repairs", "Axis consulting", "Outline of the history", "ASUS notebooks"):
+        page = f"<title>{title}</title><p>We sell Cisco, Fortinet, Siemens, Hikvision, Odoo, Splunk, Aruba and IBM. Dynamics, Tableau, DokuWiki.</p><a href='/RDWeb/'>work</a><a href='/adfs/ls/'>sign in</a>"
+        assert apps.recognise("Server: nginx", page) == [], (title, apps.recognise("Server: nginx", page))
+    for head, page, want in (("", "<title>FortiGate</title>", "fortinet"), ("", "<title>Work Resources</title>", "rdweb"), ("", "<script src='/adfs/portal/script/a.js'>", "adfs"), ("", "<title>Login to Cisco ASDM</title>", "cisco"),
+                             ("Set-Cookie: JSESSIONID=1", "<title>OpenWrt - LuCI</title>", "wifi"), ("", "<title>iDRAC9</title>", "bmc"), ("", "<title>Odoo</title>", ""), ("Set-Cookie: _redmine_session=1", "", "redmine")):
+        assert apps.recognise(head, page) == ([want] if want else []), (page, apps.recognise(head, page))
+    assert set(apps.PATHS.values()) <= set(apps.PRODUCTS) and apps.WINDOWS.search("Server: Microsoft-IIS/10.0")
+
+
+def test_services_of_microsoft():
+    import http.server
+    import threading
+    from sslproxyadmin import agent
+    have = {"/RDWeb/Pages/en-US/login.aspx": 200, "/certsrv/": 401, "/reports/": 404}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        every = False
+
+        def do_GET(self):
+            self.send_response(200 if self.every else have.get(self.path, 404))
+            self.send_header("Server", "Microsoft-IIS/10.0")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.server_version = ""
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        assert apps.WINDOWS.search(agent.page(base, "/", "www.example.com", None)[0])
+        assert agent.windows_apps(base, "www.example.com", None) == {"rdweb", "adcs"}
+        H.every = True                                           # answers to everything, so nothing is known
+        assert agent.windows_apps(base, "www.example.com", None) == set()
+    finally:
+        srv.shutdown()
+
+
 def test_settings():
     f = {}
     assert shield.ips_read(f)["scope"] in ("", "all")

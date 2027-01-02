@@ -248,7 +248,7 @@ def into(r: dict, key: str, res: dict, code: str = "monitor") -> dict:
             continue
         one_by_one = list(zip([m, *m.get("more", [])], c.get("checks") or [c]))
         step = [{"k": "ping" if p["type"] == "ping" else "monitor", "state": "ok" if x["ok"] else "warn" if c["ok"] else "bad", "ms": x["ms"], "must": True,
-                 "r": {k: v for k, v in x.items() if k != "checks"}, "m": {k: p.get(k, "") for k in ("type", "method", "host", "path", "expect")}} for p, x in one_by_one]
+                 "r": {k: v for k, v in x.items() if k != "checks"}, "m": {k: p.get(k, "") for k in ("type", "method", "host", "path", "expect", "port")}} for p, x in one_by_one]
         pings = [s for s in step if s["k"] == "ping"]
         old = [s for s in t["steps"] if not (pings and s["k"] == "ping")]
         at = 1 if old and old[0]["k"] == "dns" else 0
@@ -412,10 +412,10 @@ class Monitors:
             x["good"] = x["good"] or now
             if x["ok"] is None and r["ok"]:
                 x.update(ok=True, streak=0, good=0.0, since=int(time.time()))
-                self.keep(*k, "up", r)
+                self._log(k, "up", r)
             elif x["streak"] < (m["rise"] if r["ok"] else m["fall"]) or r["ok"] and now - x["good"] < m.get("wait", 0):
                 if not r["ok"]:
-                    self.keep(*k, "fail", r)
+                    self._log(k, "fail", r)
                 return                                           # not enough yet
             elif r["ok"] and m.get("manual"):
                 if not x["ready"]:
@@ -436,8 +436,13 @@ class Monitors:
             self._turn((group, addr), x, {"ok": True})
         self.next = 0.0
 
+    def _log(self, k, act, r) -> None:
+        """A website or a port is known by its name, so its server is written as it was asked. Servers of a group keep their own address."""
+        m = self.state.get(k, {}).get("m")
+        self.keep(k[0], seen(k[1], m) if m and k[0].startswith(("web:", "port:")) else k[1], act, r)
+
     def _say(self, k, r) -> None:
-        self.keep(*k, "ready" if r.get("why") == "ready" else "up" if r["ok"] else "down", r)
+        self._log(k, "ready" if r.get("why") == "ready" else "up" if r["ok"] else "down", r)
         self.events.append({"t": int(time.time()), "group": k[0], "addr": k[1], **{a: r[a] for a in ("ok", "why", "code", "got") if a in r}})
 
     def apply(self, f: dict) -> None:
@@ -478,6 +483,14 @@ class Monitors:
             for (g, a), x in self.state.items():
                 out.setdefault(g, {})[a] = {"ok": x["ok"], "since": x["since"], "at": x.get("at"), "last": x.get("last"), "ready": x["ready"], "hist": list(x["hist"])}
             return {"state": out, "error": self.error}
+
+
+def seen(addr: str, m: dict) -> str:
+    """The address that the checks really ask: with the port of the check, without a port for a ping or for checks of different ports."""
+    host, port = balance.SERVER.fullmatch(addr).groups()
+    ports = {"" if x.get("type") == "ping" else str(x.get("port") or port) for x in (m, *m.get("more", []))}
+    one = ports.pop() if len(ports) == 1 else ""
+    return f"{host}:{one}" if one else host.strip("[]")
 
 
 def web_ports(m: dict) -> dict:

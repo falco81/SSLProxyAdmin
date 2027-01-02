@@ -723,6 +723,20 @@ def shield_get(r, d):
     return {**s, "names": shield.BOTS, "defaults": shield.DEFAULTS, "traplist": shield.TRAPS, "state": {k: v for k, v in i.items() if k != "secret"}, "ips": {**shield.ips_read(f), "rules": with_rules}, "hosts": [x["names"][0] for x in model.sites(f) if not x["admin"]]}
 
 
+_shield_work: dict = {"at": 0.0, "took": 8.0}
+
+
+@route("GET", "/shield/progress")
+def shield_progress(r, d):
+    """How far the change of signatures is, {step, pct}. Parts of a step are guessed from its last length."""
+    w, now, steps = agent.call("et_progress"), time.monotonic(), {"settings": (0, 30), "choose": (30, 45), "check": (45, 72), "load": (72, 99)}
+    step, secs, took = ("settings", now - _shield_work["at"], _shield_work["took"]) if _shield_work["at"] else (w["step"], w["secs"], w["took"].get(w["step"], 5))
+    if not step:
+        return {"step": "", "pct": None}
+    a, b = steps[step]
+    return {"step": step, "pct": int(a + (b - a) * min(.95, secs / max(took, .5)))}
+
+
 @route("POST", "/shield", "operator")
 def shield_save(r, d):
     f = files()
@@ -732,7 +746,13 @@ def shield_save(r, d):
             new = w(d[k])
             cur.update(new)
             ch.update(new)
-    res = change(r, f, ch, "robots and reputation" if "shield" in d else "signatures of attacks", d)
+    if not d.get("dry"):
+        _shield_work["at"] = time.monotonic()
+    try:
+        res = change(r, f, ch, "robots and reputation" if "shield" in d else "signatures of attacks", d)
+    finally:
+        if _shield_work["at"]:
+            _shield_work.update(took=time.monotonic() - _shield_work["at"], at=0.0)
     if not d.get("dry") and res["changed"]:
         old, new = shield.read(f["files"]), shield.read(cur)
         if set(new["feeds"]) - set(old["feeds"]):
@@ -961,7 +981,7 @@ def waf_rule(r, d):
 def waf_summary(r, d):
     f = files()["files"]
     s, x = shield.read(f), agent.call("waf_summary")
-    return {**x, "ips": shield.ips_read(f), "own": {k: len(l) for k, l in shield.SIGNATURES.items()}, "robots": {"bots": s["bots"], "traps": len(s["traps"] or []), "feeds": len(s["feeds"])}, "products": {k: v[:2] for k, v in apps.PRODUCTS.items()},
+    return {**{k: v for k, v in x.items() if k != "count"}, "ips": shield.ips_read(f), "own": {k: len(l) for k, l in shield.SIGNATURES.items()}, "robots": {"bots": s["bots"], "traps": len(s["traps"] or []), "feeds": len(s["feeds"])}, "products": {k: [*v[:2], x["count"].get(k, 0)] for k, v in apps.PRODUCTS.items()},
             "list": [{"id": x["id"], "name": x["names"][0], "waf": x["waf"], "pl": x["pl"]} for x in model.sites(f) if x["enabled"] and not x["admin"]], "pl": model.waf_global(f)["pl"], "custom": len(re.findall(r"(?m)^\s*Sec(?:Rule|Action)\b", model.waf_custom(f)))}
 
 
@@ -1010,6 +1030,7 @@ proxy("GET", "/traffic/log", "traffic_log", keys=("k", "hours"))
 proxy("GET", "/stats", "stats", keys=(*TIME, "site"))
 proxy("GET", "/suggest", "suggest", keys=(*TIME, "kind", "field", "part", "q"))
 proxy("GET", "/log", "log", keys=(*TIME, "kind", "q", "pages", "sum", "limit"))
+proxy("GET", "/log/sum", "log_sum", keys=(*TIME, "kind", "q"))
 proxy("GET", "/waf/events", "events", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/blocks", "blocks", keys=(*TIME, "q", "limit", "offset"))
 proxy("GET", "/checks", "checks", keys=(*TIME, "q", "limit", "offset"))
@@ -1018,7 +1039,7 @@ proxy("POST", "/apps", "apps", "operator", keys=("look",))
 proxy("GET", "/cache", "cache")
 proxy("POST", "/cache/clear", "cache_clear", "operator", note="cache cleared")
 proxy("GET", "/robots", "robots", keys=(*TIME, "q", "limit", "offset"))
-NAMED = {"/log", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks", "/checks"}      # answers with names of their addresses
+NAMED = {"/log", "/log/sum", "/waf/events", "/robots", "/suggest", "/mikrotik", "/geo", "/access", "/audit", "/balance", "/sites", "/overview", "/users", "/security", "/blocks", "/checks"}      # answers with names of their addresses
 
 
 @route("GET", "/names")

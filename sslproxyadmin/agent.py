@@ -908,6 +908,46 @@ def op_log(a):
     return {"rows": rows, **({"cut": True} if tree and len(rows) < limit and len(lines) >= n else {})}
 
 
+_facets: dict = {}
+
+
+def op_log_sum(a):
+    """What can be chosen in a log and how its rows are spread in time. The choices do not depend on the filter, the chart does."""
+    kind, q = str(a.get("kind")), str(a.get("q") or "")[:query.MAX]
+    need(kind in ("error", "stream", "journal"), "unknown log")
+    (since, until), key = window(a), (kind, str(a.get("hours") or ""), str(a.get("from") or ""), str(a.get("to") or ""))
+    at, rows = _facets.get(key, (0, []))
+    if time.monotonic() - at > 15 or not at:
+        rows = op_log({**{k: v for k, v in a.items() if k in ("hours", "from", "to")}, "kind": kind, "limit": 5001})["rows"]
+        while len(_facets) >= 8:
+            _facets.pop(next(iter(_facets)), None)
+        _facets[key] = time.monotonic(), rows
+
+    def top(of, n=15, **more):
+        c: dict = {}
+        for r in rows:
+            k = of(r)
+            if k not in ("", None):
+                x = c.setdefault(k, {"k": k, "n": 0, "bad": 0, **{m: r.get(f) for m, f in more.items()}})
+                x["n"] += 1
+                x["bad"] += bool(r.get("refused") or kind == "stream" and r["status"] != 200)
+        return sorted(c.values(), key=lambda x: -x["n"])[:n]
+    fits = query.predicate(query.parse(q, collect.LOG_FIELDS[kind]), collect.LOG_FIELDS[kind])
+    shown = [r for r in rows if fits(r, " ".join(str(r.get(k) or "") for k in ("ip", "up", "src", "text")))] if q else rows
+    out = {"n": len(rows), "more": len(rows) > 5000}
+    if kind == "stream":
+        names = {(p["proto"], str(p["listen"])): p["id"] for p in balance.ports(nginx_files())}
+        bad = lambda r: r["refused"] or r["status"] != 200
+        services = top(lambda r: f"{r['proto']} {r['port']}", port="port", proto="proto")
+        for x in services:
+            x["name"] = names.get((x["proto"].lower(), str(x["port"])), "")
+        servers = top(lambda r: "" if r["refused"] or r["up"] == "-" else r["up"].split(",")[0].strip(), 10)
+        return {**out, "services": services, "servers": servers, "ips": top(lambda r: r["ip"], 8, cc="cc"), "count": len(shown), "bad": sum(map(bool, map(bad, shown))), "bytes": sum(r["sent"] + r["got"] for r in shown),
+                "longest": max((r["ms"] for r in shown), default=0), "names": {f"{k[0].upper()} {k[1]}": v for k, v in names.items()}, **collect.over_time(shown, since, until, bad)}
+    bad = (lambda r: r["level"] <= 3) if kind == "journal" else (lambda r: r["level"] in ("emerg", "alert", "crit", "error"))
+    return {**out, "levels": top(lambda r: r["level"]), **({"units": top(lambda r: r["unit"] or r["src"], unit="unit")} if kind == "journal" else {}), "count": len(shown), "bad": sum(map(bool, map(bad, shown))), **collect.over_time(shown, since, until, bad)}
+
+
 @functools.lru_cache(maxsize=4096)
 def clock_of(s: str) -> int:
     return int(time.mktime(time.strptime(s, "%Y/%m/%d %H:%M:%S")))
@@ -1871,7 +1911,10 @@ def op_waf_summary(_):
     f = nginx_files()
     w, et = published(f), _rules.get("et", [])
     apply = [r for r in et if not r[2] or r[2] in w["apps"]]
-    return {"crs": len(_rules["list"]), "et": {**config().get("et", {}), "rows": len(et), "used": sum(r[4] for r in et), "apply": len(apply), "products": len([r for r in apply if r[2]])}, "hits": COL.layer_hits(), "found": config().get("apps", {}), **w}
+    count = {}
+    for r in et:
+        count[r[2]] = count.get(r[2], 0) + 1
+    return {"count": count, "crs": len(_rules["list"]), "et": {**config().get("et", {}), "rows": len(et), "used": sum(r[4] for r in et), "apply": len(apply), "products": len([r for r in apply if r[2]])}, "hits": COL.layer_hits(), "found": config().get("apps", {}), **w}
 
 
 def op_rules(_):
@@ -2659,6 +2702,22 @@ def et_for(f: dict) -> str:
     return json.dumps([ips["et"], apps.choice(ips, published(f)), __version__])
 
 
+# How far the change of signatures is: {step, at} and how long each step took the last time. Only for the window that shows it.
+_et_work: dict = {"step": "", "at": 0.0, "took": {"choose": 4, "check": 8, "load": 10}}
+
+
+def et_step(name: str) -> None:
+    w, now = _et_work, time.monotonic()
+    if w["step"]:
+        w["took"][w["step"]] = max(.5, now - w["at"])
+    w.update(step=name, at=now)
+
+
+def op_et_progress(_):
+    w = _et_work
+    return {"step": w["step"], "secs": round(time.monotonic() - w["at"], 1) if w["step"] else 0, "took": w["took"]}
+
+
 def et_build(raw: str, ips: dict, f: dict) -> tuple[dict, bool]:
     """Writes signatures for the published applications. Returns (its state, was anything changed). The old file stays when nginx refuses the new one."""
     index: list = []
@@ -2666,6 +2725,7 @@ def et_build(raw: str, ips: dict, f: dict) -> tuple[dict, bool]:
     need(len(index) > 100, "the list is empty")
     old = read(shield.ET)
     if t != old:
+        et_step("check")
         with apply_lock:
             write(shield.ET, t, 0o644)
             ok, out = nginx_test({})
@@ -2700,20 +2760,25 @@ def op_et_use(_=None):
         ips = shield.ips_read(f)
         if ips["et"] == "off" or config().get("et", {}).get("for") == et_for(f):
             return {"et": config().get("et", {}), "changed": False}
+        et_step("choose")
         try:
-            with gzip.open(ET_RAW, "rt", encoding="utf-8") as x:
-                raw = x.read()
-        except (OSError, EOFError, zlib.error):
-            return {**_feeds_update("et"), "changed": True}
-        try:
-            et, new = et_build(raw, ips, f)
-        except AgentError as e:
-            config(et={**config().get("et", {}), "error": str(e)[:300], "tried": int(time.time())})
-            raise
-        config(et={**et, "error": ""})
-        if new:
-            with apply_lock:
-                nginx_reload()
+            try:
+                with gzip.open(ET_RAW, "rt", encoding="utf-8") as x:
+                    raw = x.read()
+            except (OSError, EOFError, zlib.error):
+                return {**_feeds_update("et"), "changed": True}
+            try:
+                et, new = et_build(raw, ips, f)
+            except AgentError as e:
+                config(et={**config().get("et", {}), "error": str(e)[:300], "tried": int(time.time())})
+                raise
+            config(et={**et, "error": ""})
+            if new:
+                et_step("load")
+                with apply_lock:
+                    nginx_reload()
+        finally:
+            et_step("")
         return {"et": config()["et"], "changed": new}
 
 
@@ -2735,7 +2800,8 @@ def apps_look(f: dict, only: str | None = None) -> None:
         if s["admin"] or not s["enabled"] or only and s["id"] != only:
             continue
         old = config().get("apps", {}).get(s["id"], {}).get("bases", {})
-        bases, asked, answered = {}, set(), False                # every server of a website is known on its own
+        bases, asked, tried, answered = {}, set(), set(), False                # every server of a website is known on its own
+        bind = leaves({"source": {"vips": s["vips"], "src": s["source"]}}, f)
         for l in s["locations"]:
             if l["kind"] != "proxy" or l["mod"] in ("~", "~*") or len(asked) > 8:
                 continue
@@ -2748,16 +2814,31 @@ def apps_look(f: dict, only: str | None = None) -> None:
                 asked.add(k)
                 bases.setdefault(base, set(old.get(base, [])))
                 with contextlib.suppress(OSError, ValueError, AgentError, http.client.HTTPException):
-                    head, body = page(*k, s["names"][0].replace("*", "www", 1), leaves({"source": {"vips": s["vips"], "src": s["source"]}}, f))
+                    head, body = page(*k, s["names"][0].replace("*", "www", 1), bind)
                     answered = True
                     bases[base] |= set(apps.recognise(head, body))
+                    if apps.WINDOWS.search(head) and path == "/" and base not in tried:
+                        tried.add(base)
+                        bases[base] |= windows_apps(base, s["names"][0].replace("*", "www", 1), bind)
         out[s["id"]] = {"apps": sorted(set().union(*bases.values())), "bases": {k: sorted(v) for k, v in bases.items()}, "rest": [k for k, v in bases.items() if not v], "at": now, "answer": answered}
     have = {s["id"] for s in model.sites(f)}
     config(apps={k: v for k, v in {**config().get("apps", {}), **out}.items() if k in have})
 
 
-def page(base: str, path: str, host: str, bind) -> tuple[str, str]:
-    """The page of a server with its headers. Redirects are followed only on the same server."""
+def windows_apps(base: str, host: str, bind) -> set:
+    """Services of Microsoft have their own addresses, the first page of IIS says nothing. A server that answers to everything is not believed."""
+    def there(path):
+        code: list = []
+        with contextlib.suppress(OSError, ValueError, AgentError, http.client.HTTPException):
+            page(base, path, host, bind, code)
+        return bool(code) and code[0] in (200, 401)
+    if there("/sslproxyadmin-no-such-page/"):
+        return set()
+    return {k for p, k in apps.PATHS.items() if there(p)}
+
+
+def page(base: str, path: str, host: str, bind, code: list | None = None) -> tuple[str, str]:
+    """The page of a server with its headers. code gets the status of the first answer. Redirects are followed only on the same server."""
     u, heads = urlsplit(base), ""
     c = ssl.create_default_context()
     c.check_hostname, c.verify_mode = False, ssl.CERT_NONE       # nothing is sent there, only marks of an application are read
@@ -2775,6 +2856,9 @@ def page(base: str, path: str, host: str, bind) -> tuple[str, str]:
             to = urlsplit(r.getheader("Location") or "")
         finally:
             h.close()
+        if code is not None:
+            code.append(r.status)
+            return str(r.headers), body
         if r.status not in (301, 302, 303, 307, 308) or to.hostname and to.hostname != host or to.path == path and not to.query:
             return heads, body
         path = (to.path if to.path.startswith("/") else path.rsplit("/", 1)[0] + "/" + to.path) + ("?" + to.query if to.query else "")

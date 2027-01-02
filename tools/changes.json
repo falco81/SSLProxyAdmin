@@ -1,4 +1,22 @@
 {
+  "1.29.0": {
+    "en": [
+      "WAF: about 80 more kinds of applications can be chosen and many of them are recognized, among them services of Microsoft (Remote Desktop Web, AD FS, certificate services, Reporting Services, WSUS, Azure DevOps, Dynamics and others), firewalls and VPN, routers, cameras, file transfer, remote support, shops, data and AI. The chooser shows how many signatures each of them has.",
+      "Signatures for the software that applications are built on, such as Tomcat, Struts, JBoss, IIS or Laravel, are now always used.",
+      "A change of signatures asks first and then shows its progress step by step.",
+      "All logs look the same: a column with services, servers, addresses or importance on the left, numbers and a chart at the top.",
+      "Monitors show the address and port that they really ask, on cards, in tests and in their log. Before they showed the port of the service.",
+      "The overview shows also the number of open connections, in total and for every website and port."
+    ],
+    "cs": [
+      "WAF: jde vybrat asi 80 dalších druhů aplikací a mnoho z nich se pozná samo, mimo jiné služby Microsoftu (Remote Desktop Web, AD FS, certifikační služby, Reporting Services, WSUS, Azure DevOps, Dynamics a další), firewally a VPN, routery, kamery, přenos souborů, vzdálená podpora, obchody, data a AI. U každé je vidět, kolik má signatur.",
+      "Signatury pro software, na kterém aplikace stojí, například Tomcat, Struts, JBoss, IIS nebo Laravel, se teď používají vždy.",
+      "Změna signatur se nejdřív zeptá a pak ukazuje průběh krok za krokem.",
+      "Všechny logy vypadají stejně: vlevo sloupec se službami, servery, adresami nebo důležitostí, nahoře čísla a graf.",
+      "Monitory ukazují adresu a port, na které se opravdu ptají, na kartách, v testech i v logu. Dřív ukazovaly port služby.",
+      "Přehled ukazuje i počet otevřených spojení, celkem a u každého webu a portu."
+    ]
+  },
   "1.28.1": {
     "en": [
       "The tables of schedules in Settings and of backups have their columns back. They were broken by 1.28.0.",

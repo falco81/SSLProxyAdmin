@@ -123,6 +123,18 @@ export const askPassword = () => dialog({ kind: "pw" });
 /** A card that can be clicked anywhere, not only on its button. What has its own action inside keeps it. */
 export const hit = fn => fn ? { "data-hit": "", onClick: e => { if (!e.defaultPrevented && !e.target.closest("a,button,input,select,textarea,summary,label,.bt,.veil") && !String(getSelection())) fn(); } } : {};
 export const review = (res, o = {}) => dialog({ kind: "diff", res, ...o });
+/** Runs long work in a window with its steps. It can be closed, the work goes on. steps: {key: text}; look: where the server is; run: the work; say(result): text of the end. */
+export const working = o => dialog({ kind: "work", ...o });
+function Work({ o, close }) {
+  const [x, sx] = useState({ pct: 0, step: Object.keys(o.steps)[0] }), [end, se] = useState(null), on = useRef(true), keys = Object.keys(o.steps), at = end?.ok ? keys.length : keys.indexOf(x.step);
+  useEffect(() => { let go = true; const top = { pct: 0 }; (async () => { while (go) { await new Promise(r => setTimeout(r, 700)); try { const r = await o.look(); if (go && r.step && on.current) { top.pct = Math.max(top.pct, r.pct || 0); sx({ step: r.step, pct: top.pct }); } } catch { /* the next question may pass */ } } })();
+    o.work().then(r => { go = false; on.current && se({ ok: true, text: o.say?.(r) }); o.r(r); }, e => { go = false; on.current ? se({ text: e.message }) : fail(e); o.r(null); });
+    return () => { on.current = false; }; }, []);
+  return html`<${Layer} title=${o.title} width=${560} close=${close} foot=${html`<span class="grow small dim">${!end && t("You can close this window, the work continues.")}</span><${Btn} kind=${end ? "primary" : ""} onClick=${close}>${t("Close")}</${Btn}>`}>
+    <div class="prog"><div class="row"><span class="grow">${end ? end.ok ? t("Done") : t("It was not changed") : o.steps[x.step]}</span><b class="num">${end?.ok ? 100 : x.pct} %</b></div><div class=${"track" + (end && !end.ok ? " bad" : "")} role="progressbar" aria-label=${o.title} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${end?.ok ? 100 : x.pct}><i style=${`width:${end?.ok ? 100 : x.pct}%`}></i></div></div>
+    <ol class="wsteps">${keys.map((k, i) => { const c = i < at ? "ok" : i > at ? "" : end ? "bad" : "now"; return html`<li key=${k} class=${c} aria-current=${c === "now" ? "step" : null}><${Ico} n=${c === "ok" ? "circle-check" : c === "bad" ? "circle-alert" : c === "now" ? "refresh-cw" : "minus"}/>${o.steps[k]}</li>`; })}</ol>
+    ${end && (end.text || end.ok) && html`<${Note} kind=${end.ok ? "good" : "bad"}>${end.text || t("Done")}</${Note}>`}</${Layer}>`;
+}
 function Password({ done }) {
   const [p, sp] = useState(""), [e, se] = useState(""), [b, sb] = useState(false), ok = async ev => { ev.preventDefault(); sb(true); try { await api("/sudo", { password: p }, true); done(true); } catch (x) { se(x.message); sb(false); } };
   return html`<${Layer} title=${t("Enter your password again")} width=${440} close=${() => done(false)}><form class="stack" onSubmit=${ok}><p class="dim">${t("This change could open the server to others or lock you out. The password is then remembered for 15 minutes.")}</p><${Field} label=${t("Password")} hint=${e && html`<span class="bad">${e}</span>`}><input class="in" type="password" autocomplete="current-password" value=${p} onInput=${x => sp(x.target.value)}/></${Field}><div class="row end"><${Btn} onClick=${() => done(false)}>${t("Cancel")}</${Btn}><${Btn} type="submit" kind="primary" busy=${b} disabled=${!p}>${t("Continue")}</${Btn}></div></form></${Layer}>`;
@@ -130,10 +142,11 @@ function Password({ done }) {
 export function Dialogs() {
   const [l, sl] = useState([]); ask = o => sl(x => [...x, { ...o, id: ++uid }]); const o = l[l.length - 1]; if (!o) return null;
   const done = v => { sl(x => x.filter(y => y !== o)); o.r(v); };
+  if (o.kind === "work") return html`<${Work} key=${o.id} o=${o} close=${() => sl(x => x.filter(y => y !== o))}/>`;
   if (o.kind === "pw") return html`<${Password} key=${o.id} done=${done}/>`;
   const foot = html`<span class="grow"></span><${Btn} onClick=${() => done(false)}>${o.no || t("Cancel")}</${Btn}><${Btn} kind=${o.danger ? "danger" : "primary"} data-focus onClick=${() => done(true)}>${o.yes || t("Apply")}</${Btn}>`;
   if (o.kind === "diff") return html`<${Layer} key=${o.id} title=${o.title || t("Check the change")} width=${980} close=${() => done(false)} foot=${foot}><p class="dim">${o.text || t("nginx has already tried this on a copy and accepts it. The sites keep running while it is loaded.")}</p>${o.extra}<${Changes} l=${o.res.changed}/></${Layer}>`;
-  return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><p class="dim any" style="white-space:pre-line">${o.text}</p></${Layer}>`;
+  return html`<${Layer} key=${o.id} title=${o.title} width=${480} close=${() => done(false)} foot=${foot}><div class="dim any stack-s" style="white-space:pre-line">${o.text}</div></${Layer}>`;
 }
 export const Diff = ({ text }) => html`<div class="diff" tabindex="0">${(text || "").split("\n").slice(2).map(l => html`<div class=${l[0] === "+" ? "a" : l[0] === "-" ? "d" : l[0] === "@" ? "h" : ""} style=${`--n:${/^[+ -]( *)/.exec(l)?.[1].length || 0}`}><i>${"+-".includes(l[0]) ? l[0] : ""}</i><span>${(l[0] === "@" ? l : l.slice(1).trimStart()) || " "}</span></div>`)}</div>`;
 export const Changes = ({ l }) => l.map(x => html`<div class="stack-s" key=${x.path}><div class="row"><b class="mono any">${x.path}</b>${x.state !== "changed" && html`<span class=${"tag " + (x.state === "new" ? "good" : "bad")}>${x.state === "new" ? t("new file") : t("deleted file")}</span>`}</div><${Diff} text=${x.diff}/></div>`);

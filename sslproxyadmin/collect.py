@@ -87,6 +87,18 @@ SEARCH = re.compile(r"Googlebot|bingbot|Applebot/|SeznamBot|YandexBot|Baiduspide
 L4 = re.compile(r"(\S+) \[([A-Z-]{2})\] \[([^\]]+)\] (\d+) (\w+) (\d+) (\d+) (\d+) ([\d.]+) up=(.*)")
 
 
+def over_time(rows: list[dict], since: int, until: int, bad) -> dict:
+    """Numbers of rows in equal parts of the time for a chart: stop are those for which bad() is true."""
+    now = until or int(time.time())
+    a = since or min((r["t"] for r in rows), default=now - 3600)
+    step = next((x for x in (60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 604800) if (now - a) / x <= 60), 2592000)
+    a, out = a // step * step, {}
+    for r in rows:
+        x = out.setdefault(r["t"] // step * step, [0, 0])
+        x[0 if bad(r) else 1] += 1
+    return {"since": a, "now": now, "step": step, "series": [{"t": k, "stop": v[0], "pass": v[1]} for k, v in sorted(out.items())]}
+
+
 def parse_l4(line: str) -> dict | None:
     m = L4.match(line)
     if not m:
@@ -577,7 +589,16 @@ class Collector:
         cond, a, step = f"{when} AND {c}", a + p, scale["step"]
         return {"rows": self.q(f"SELECT * FROM mon WHERE {cond} ORDER BY t DESC, id DESC LIMIT {int(limit)} OFFSET {int(offset)}", *a), **scale,
                 **self.q(f"SELECT COUNT(*) total, COALESCE(SUM(act='down'),0) down, COALESCE(SUM(act='up'),0) up, COALESCE(SUM(act='fail'),0) fail, COALESCE(MAX(CASE WHEN act='up' THEN lasted END),0) longest FROM mon WHERE {cond}", *a)[0],
-                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='down') stop, SUM(act='fail') pass FROM mon WHERE {cond} GROUP BY 1 ORDER BY 1", *a)}
+                "series": self.q(f"SELECT t/{step}*{step} t, SUM(act='down') stop, SUM(act='fail') pass FROM mon WHERE {cond} GROUP BY 1 ORDER BY 1", *a),
+                "facets": self._check_facets(when, a[:len(a) - len(p)])}
+
+    def _check_facets(self, when: str, a: list) -> dict:
+        """What can be chosen in the log of monitors, the same for every filter."""
+        now = {(r["kind"], r["service"], r["addr"]): r["act"] for r in self.q("SELECT kind,service,addr,act FROM mon WHERE id IN (SELECT MAX(id) FROM mon WHERE act<>'fail' GROUP BY kind,service,addr)")}
+        bad = {k[:2] for k, v in now.items() if v == "down"}
+        return {"services": [{**r, "now": "down" if (r["kind"], r["k"]) in bad else ""} for r in self.q(f"SELECT kind, service k, COUNT(*) n, SUM(act='down') down FROM mon WHERE {when} GROUP BY 1,2 ORDER BY kind='group', kind='port', service LIMIT 200", *a)],
+                "servers": self.q(f"SELECT addr k, COUNT(*) n FROM mon WHERE {when} GROUP BY 1 ORDER BY n DESC LIMIT 12", *a),
+                "why": self.q(f"SELECT why k, COUNT(*) n FROM mon WHERE {when} AND act IN ('down','fail') AND why<>'' GROUP BY 1 ORDER BY n DESC LIMIT 10", *a)}
 
     def values(self, kind: str, field: str, part: str, span, q: str) -> list[dict]:
         """What one field holds in the chosen time, most frequent first."""
