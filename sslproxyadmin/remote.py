@@ -261,7 +261,7 @@ def build(d: str, s: dict, step=lambda *_: None, logs: int | None = None, safe: 
                 while chunk := base64.b64decode(agent.call("backup_read", path=f["path"], pos=pos)["data"]):
                     o.write(chunk)
                     pos += len(chunk)
-            if safe and f["kind"] != "log" and f["path"] != agent.STATS:
+            if safe and f["kind"] != "log" and f["path"] not in (agent.STATS, agent.SENT):
                 with open(d + "/file", "rb") as o:
                     data = without_secrets(f["path"], f["kind"], o.read())
                 if data is None:

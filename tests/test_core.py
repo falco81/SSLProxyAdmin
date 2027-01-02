@@ -289,6 +289,18 @@ def test_shield():
     assert "waf/ips.conf" in g[model.WAF + "/site-files.conf"] and shield.ips_read(g)["sets"]["java"] == "on"
     a = shield.openapi('{"openapi":"3.0.0","servers":[{"url":"https://x/v1"}],"paths":{"/o/{id}":{"parameters":[{"in":"path","name":"id","schema":{"type":"integer"}}],"get":{}}}}')
     assert a["endpoints"][0]["rx"] == r"/v1/o/-?\d{1,19}"
+    assert a["warn"] == ["nosign"] and a["hosts"] == ["x"] and not a["auth"] and "open" not in a["endpoints"][0]
+    with open(os.path.join(os.path.dirname(shield.__file__), "static/data/api-guide.md")) as g_:       # the example in the guide for developers has to work
+        a = shield.openapi(re.search(r"```json\n(.*?)```", g_.read(), re.S)[1])
+    assert (a["base"], a["hosts"], a["auth"], a["warn"], a["types"]) == ("/api/v1", ["api.example.com"], "bearer", [], ["application/json"])
+    assert [e["path"] for e in a["endpoints"] if e.get("open")] == ["/api/v1/login"]
+    r_ = shield.api_rules([{"path": a["base"], "auth": "bearer", "methods": ["GET", "DELETE"], "types": ["application/json", "application/merge-patch+json"], "endpoints": a["endpoints"]}])
+    assert "api_open_30000=1" in r_ and "|DELETE|'" in r_ and "|application/merge-patch+json|'" in r_ and "api_open" not in shield.api_rules([{"path": "/a", "auth": "bearer", "endpoints": [{**e, "open": False} for e in a["endpoints"]]}])
+    a = shield.openapi('{"swagger":"2.0","host":"b.example.com:8443","basePath":"/v2","schemes":["http"],"securityDefinitions":{"k":{"type":"apiKey","in":"header","name":"X-Key"},"q":{"type":"basic"}},"security":[{"k":[]}],"paths":{"/a":{"get":{}}}}')
+    assert (a["auth"], a["header"], a["hosts"], a["base"], a["warn"]) == ("header", "X-Key", ["b.example.com"], "/v2", ["plain"])
+    a = shield.openapi('{"openapi":"3.1.0","servers":[{"url":"https://{h}.example.com","variables":{"h":{"default":"c"}}}],"components":{"securitySchemes":{"a":{"type":"http","scheme":"basic"}}},"security":[{"a":[]}],"paths":{"/a":{"get":{"security":[]}},"/b":{"get":{}}}}')
+    assert shield.openapi('{"openapi":"3.0.0","paths":{"/api/v2/a":{"get":{}},"/api/v2/b/{id}":{"get":{}}}}')["base"] == "/api/v2"
+    assert a["hosts"] == ["c.example.com"] and a["warn"] == ["whole", "othersign"] and not any(e.get("open") for e in a["endpoints"])
     b = io.BytesIO()
     with tarfile.open(fileobj=b, mode="w:gz") as tar:
         for name, text in (("rules/a.rules", "alert http any any -> any any (msg:\"old\"; sid:2;)\n# alert http any any -> any any (sid:9;)\nalert dns any any -> any any (sid:8;)\n"), ("rules/b.rules", "alert http any any -> any any (msg:\"new\"; sid:30;)\n"), ("rules/x-deleted.rules", "alert http any any -> any any (sid:7;)\n"), ("rules/c.map", "alert http any (sid:6;)\n")):

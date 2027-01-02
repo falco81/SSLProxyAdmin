@@ -2713,9 +2713,9 @@ def backup_kind(p: str) -> str:
         return "certs"
     if p.startswith(model.ETC + "/"):                            # modules are programs and belong to the installed nginx
         return "" if p.startswith(model.ETC + "/modules/") or re.search(r"\.so(\.|$)", p) else "nginx"
-    if p in (STATS, CONFIG) or re.fullmatch(re.escape(HIST) + r"/[\d-]{10,40}\.json", p):
+    if p in (STATS, CONFIG, SENT) or re.fullmatch(re.escape(HIST) + r"/[\d-]{10,40}\.json", p):
         return "app"
-    if p in (JOURNAL, SENT, CHECKS) or LOGS.fullmatch(p):
+    if p in (JOURNAL, CHECKS) or LOGS.fullmatch(p):
         return "log"
     return "system" if any(x.fullmatch(p) for x in SYSTEM) else ""
 
@@ -2741,8 +2741,7 @@ def log_files(days: int) -> set:
     out = {p for p in out if LOGS.fullmatch(p) and os.path.isfile(p) and not os.path.islink(p) and (not days or time.time() - os.path.getmtime(p) < days * 86400)}
     with os.fdopen(os.open(JOURNAL, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f, contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(["journalctl", "--no-pager", "-o", "short-iso", "-n", "300000", "--since", f"-{days or 90}d"], stdout=f, stderr=subprocess.DEVNULL, timeout=240, check=False)
-    write(SENT, json.dumps({"addresses": ROUTER.q("SELECT * FROM ban ORDER BY at")} if ROUTER else {}, ensure_ascii=False, indent=1), 0o600)
-    return out | {JOURNAL, SENT, *([CHECKS] if os.path.isfile(CHECKS) else [])}
+    return out | {JOURNAL, *([CHECKS] if os.path.isfile(CHECKS) else [])}
 
 
 def is_program(p: str) -> bool:
@@ -2755,7 +2754,8 @@ def is_program(p: str) -> bool:
 
 def op_backup_files(a):
     """Every file a whole backup holds. What cannot be stored is listed, so that nobody relies on it."""
-    paths = {CONFIG, *glob.glob(HIST + "/*.json")}
+    write(SENT, json.dumps({"addresses": ROUTER.q("SELECT * FROM ban ORDER BY at")} if ROUTER else {}, ensure_ascii=False, indent=1), 0o600)
+    paths = {CONFIG, SENT, *glob.glob(HIST + "/*.json")}
     for d in SYSTEM_TOPS:
         with contextlib.suppress(OSError):
             paths |= {os.path.join(d, n) for n in os.listdir(d)}
@@ -2909,7 +2909,7 @@ def _restore(a) -> dict:
         elif backup_kind(p) == "app":
             d = jload(staged(p), None)
             need(isinstance(d, dict), "the backup is damaged")
-            need(p == CONFIG or isinstance(d.get("id"), str) and d.get("kind") in ("nginx", "firewall", "system") and all(isinstance(d.get(k), dict) for k in ("before", "after")), "the backup is damaged")
+            need(p == CONFIG or p == SENT and isinstance(d.get("addresses", []), list) or isinstance(d.get("id"), str) and d.get("kind") in ("nginx", "firewall", "system") and all(isinstance(d.get(k), dict) for k in ("before", "after")), "the backup is damaged")
     with apply_lock:
         todo: dict = {}
         before: dict = {}
@@ -2981,6 +2981,8 @@ def _restore(a) -> dict:
                 if re.fullmatch(r"[0-9a-f]{64}", str(d.get("secret"))):
                     config(secret=d["secret"])
                 config(**{k: d[k] for k in ("feeds", "et", "ran") if isinstance(d.get(k), dict)})
+                if isinstance(d.get("apps"), dict) and all(isinstance(x, dict) for x in d["apps"].values()):        # rules against known attacks are chosen by it
+                    config(apps=d["apps"])
                 if isinstance(d.get("plans"), dict):
                     with contextlib.suppress(plan.PlanError, AttributeError):
                         config(plans={k: {**plan.clean(k, x), **({"since": int(time.time())} if k in ("crs", "stack") else {})} for k, x in d["plans"].items()})
@@ -2995,8 +2997,10 @@ def _restore(a) -> dict:
                     login_restore(d["login"])
             elif p == STATS:
                 COL.load(staged(p))
-            elif backup_kind(p) == "app":
+            elif backup_kind(p) == "app" and p != SENT:
                 write(p, read(staged(p)), 0o600)
+        if SENT in files and ROUTER:                             # after the settings, they say what is never sent
+            ROUTER.load(jload(staged(SENT), {}).get("addresses") or [])
         hist = {p for p in todo if EDITABLE.fullmatch(p)}
         if hist:
             s = lambda b: None if b is None else b.decode("utf-8", "replace")

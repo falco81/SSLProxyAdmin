@@ -382,7 +382,7 @@ def sites(r, d):
     for x in l:
         for p in x["locations"]:
             veil(r, p.get("monitor"))
-    return {"sites": l, "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f)}
+    return {"sites": l, "geo": {k: v for k, v in model.geo_read(f).items() if k in ("mode", "countries")}, "waf": model.waf_global(f), "apis": {x["id"]: n for x in l if (n := len(model.waf_site(f, x["id"])["api"]))}}
 
 
 @route("POST", "/cache", "operator")
@@ -937,7 +937,7 @@ def tree(r, d):
 @route("GET", "/waf")
 def waf(r, d):
     f = files()["files"]
-    return {"global": model.waf_global(f), "sites": [{"id": s["id"], "name": s["names"][0], "mode": s["waf"], "enabled": s["enabled"], **{k: v for k, v in model.waf_site(f, s["id"]).items() if k != "mode"}} for s in model.sites(f) if not s["admin"]],
+    return {"global": model.waf_global(f), "sites": [{"id": s["id"], "name": s["names"][0], "names": s["names"], "mode": s["waf"], "enabled": s["enabled"], **{k: v for k, v in model.waf_site(f, s["id"]).items() if k != "mode"}} for s in model.sites(f) if not s["admin"]],
             "off": model.waf_off(f), "custom": model.waf_custom(f)}
 
 

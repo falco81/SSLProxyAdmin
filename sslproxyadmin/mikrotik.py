@@ -397,6 +397,23 @@ class Router:
         self.poke(dirty=True)
         return True
 
+    def load(self, l: list) -> int:
+        """Addresses of a backup that still have time left and may be sent from here. The ones already here stay."""
+        never, now, n = self.never(settings(self.config())), int(time.time()), 0
+        for x in l[:50000]:
+            try:
+                net, until = ipaddress.ip_network(str(x["net"])), int(x["until"])
+                if until <= now or until > now + TOP * 3600 or not self.free(net, never) or str(x["module"]) not in (*MODULES, "hand"):
+                    continue
+                v = (str(net), str(x.get("ip") or "")[:45], str(x.get("cc") or "--")[:2], str(x["module"]), str(x.get("why") or "")[:200], str(x.get("site") or "")[:200], int(x.get("hits") or 0), int(x["at"]), until, int(x.get("times") or 1), str(x.get("by") or "")[:80])
+            except (KeyError, TypeError, ValueError):
+                continue
+            with self.lock:
+                n += self.db.execute("INSERT OR IGNORE INTO ban VALUES(?,?,?,?,?,?,?,?,?,?,?,0)", v).rowcount
+        if n:
+            self.poke(dirty=True)
+        return n
+
     def poke(self, dirty=False, job=None) -> None:
         with self.wake:
             self.dirty, self.called = self.dirty or dirty, True

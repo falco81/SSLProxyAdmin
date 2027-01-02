@@ -4,7 +4,8 @@ import { html, useState, useEffect, useMemo, Ico, Btn, Note, Head, Panel, Field,
 import { Rail, Figure, Columns, Waterfall, program } from "./logs.js";
 import { AllowBtn, BlockBtn, Unblock } from "./geoip.js";
 import { WAF } from "./sites.js";
-import { Ips, Apis, SETS } from "./wafmore.js";
+import { Ips, SETS } from "./wafmore.js";
+import { Apis } from "./apis.js";
 import { Protect, write } from "./protect.js";
 import { t, tn, nf, dt, hm, ago, land } from "../i18n.js";
 import { api, can, go, qs, loc } from "../state.js";

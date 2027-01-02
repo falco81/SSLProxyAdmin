@@ -560,12 +560,16 @@ def openapi(text: str) -> dict:
         need(isinstance(d, dict) and isinstance(d.get("paths"), dict) and ("openapi" in d or "swagger" in d), "this is not a description of an API (OpenAPI) in JSON")
     except ValueError:
         raise ModelError("this is not a description of an API (OpenAPI) in JSON") from None
-    base = str(d.get("basePath") or "")
-    for s in d.get("servers") or []:
-        m = re.match(r"(?:https?://[^/]+)?(/[^?#]*)", str(s.get("url") or ""))
-        if m:
-            base = m.group(1)
-            break
+    base, hosts, plain = str(d.get("basePath") or ""), [str(d["host"])] if d.get("host") else [], d.get("schemes") == ["http"]
+    for n, s in enumerate(x for x in d.get("servers") or [] if isinstance(x, dict)):
+        v = s.get("variables") if isinstance(s.get("variables"), dict) else {}
+        u = re.sub(r"\{([^}]+)\}", lambda m: str((v.get(m[1]) or {}).get("default") or ""), str(s.get("url") or ""))
+        m = re.match(r"(?:(https?)://([^/?#]+))?(/[^?#]*)?", u)
+        if m[2]:
+            hosts.append(m[2])
+        if not n:
+            base, plain = m[3] or "", m[1] == "http"
+    hosts = list(dict.fromkeys(h.rsplit("@", 1)[-1].split(":")[0].lower() for h in hosts))[:20]
     base = "" if base == "/" else base.rstrip("/")
 
     def ref(x):
@@ -576,6 +580,16 @@ def openapi(text: str) -> dict:
                     y = y.get(k.replace("~1", "/").replace("~0", "~"), {}) if isinstance(y, dict) else {}
                 x = y
         return x if isinstance(x, dict) else {}
+    comp = d.get("components") if isinstance(d.get("components"), dict) else {}
+    ways, used = {str(k): ref(v) for k, v in (comp.get("securitySchemes") or d.get("securityDefinitions") or {}).items()}, set()
+
+    def way(k):
+        """How a scheme signs in, as the rules know it: bearer, name of a header, or ? for everything else."""
+        x = ways.get(k) or {}
+        kind, scheme = str(x.get("type")), str(x.get("scheme")).lower()
+        if kind in ("oauth2", "openIdConnect") or kind == "http" and scheme == "bearer":
+            return "bearer"
+        return "header:" + str(x.get("name")) if kind == "apiKey" and x.get("in") == "header" and re.fullmatch(r"[A-Za-z0-9-]{1,60}", str(x.get("name"))) else "?"
     out, types = [], set()
     for p, item in d["paths"].items():
         item = ref(item)
@@ -597,11 +611,45 @@ def openapi(text: str) -> dict:
                 return "(?:" + "|".join(re.escape(e) for e in k["enum"]) + ")" if isinstance(k, dict) else PARAM[k]
             rx = "".join(part(re.fullmatch(r"\{(.+)\}", s)) if re.fullmatch(r"\{.+\}", s) else re.escape(s).replace(r"\-", "-").replace(r"\/", "/") for s in re.split(r"(\{[^}]+\})", base + str(p)))
             need(len(rx) < 1000 and not re.search(r'["\s]', rx), f"wrong path {p}")
-            out.append({"method": m.upper(), "path": base + str(p), "rx": rx, "query": sorted(set(query))})
+            sec = o["security"] if isinstance(o.get("security"), list) else d.get("security") or []
+            free = not sec or {} in sec
+            used |= set() if free else {way(k) for x in sec if isinstance(x, dict) for k in x}
+            out.append({"method": m.upper(), "path": base + str(p), "rx": rx, "query": sorted(set(query)), **({"open": True} if free else {})})
             types |= set(ref(o.get("requestBody")).get("content") or o.get("consumes") or [])
     need(out, "the description has no paths")
     need(len(out) <= 2000, "the description has too many paths")
-    return {"endpoints": out, "types": sorted(t for t in types if re.fullmatch(r"[\w.+/-]+", t)), "base": base or "/", "name": str((d.get("info") or {}).get("title") or "")[:100]}
+    top = base
+    if not top:                                                  # the address has no path, so what all paths have in common
+        for part_ in zip(*(e["path"].split("/")[1:-1] for e in out)):
+            if len(set(part_)) > 1 or not re.fullmatch(r"[\w.~-]+", part_[0]):
+                break
+            top += "/" + part_[0]
+    one = next(iter(used)) if len(used) == 1 else ""
+    auth, header = ("bearer", "") if one == "bearer" else ("header", one[7:]) if one.startswith("header:") else ("", "")
+    if not auth:        # then nothing is checked, so nothing is an exception from it either
+        for e in out:
+            e.pop("open", None)
+    warn = [k for k, x in (("whole", not top), ("plain", plain), ("nosign", not used), ("othersign", bool(used) and not auth), ("nohost", not hosts)) if x]
+    return {"auth": auth, "header": header, "hosts": hosts, "warn": warn, "version": str((d.get("info") or {}).get("version") or "")[:40], "endpoints": out, "types": sorted(t for t in types if re.fullmatch(r"[\w.+/-]+", t)), "base": top or "/", "name": str((d.get("info") or {}).get("title") or "")[:100]}
+
+
+# What the OWASP rules let through when nobody says more. Methods and types of a described API are added to it, but only under its path.
+CRS_ALLOWED = {"allowed_methods": "|GET| |HEAD| |POST| |OPTIONS|", "allowed_request_content_type": "|application/x-www-form-urlencoded| |multipart/form-data| |text/xml| |application/xml| |application/soap+xml| |application/json|"}
+
+
+def _also(name: str, l: list[str], i: int) -> str:
+    l = sorted(x for x in set(l) if f"|{x}|" not in CRS_ALLOWED[name])
+    return (f'SecRule &TX:{name} "@eq 0" "id:{i},phase:1,pass,nolog,t:none,setvar:\'tx.{name}={CRS_ALLOWED[name]}\'"\n'
+            f'SecAction "id:{i + 1},phase:1,pass,nolog,t:none,setvar:\'tx.{name}=%{{tx.{name}}} {" ".join(f"|{x}|" for x in l)}\'"\n') if l else ""
+
+
+def _endpoint(e: dict) -> str:
+    need(re.fullmatch(r"[A-Z]{3,12}", str(e["method"])) and not re.search(r'["\s\x00-\x1f]', e["rx"]) and len(e["rx"]) < 1000, "wrong path " + str(e.get("path")))
+    try:
+        re.compile(e["rx"])
+    except re.error:
+        raise ModelError("wrong path " + str(e.get("path"))) from None
+    return e["rx"]
 
 
 def api_rules(l: list[dict], start=30000) -> str:
@@ -619,20 +667,32 @@ def api_rules(l: list[dict], start=30000) -> str:
         need(all(re.fullmatch(r"[A-Z]{3,12}", m) for m in ms), "unknown method")
         if ms:
             t1 += f'SecRule REQUEST_METHOD "!@within {" ".join(sorted({*ms, "OPTIONS"}))}" "{d(2, 405, "method is not allowed") % 1}"\n'
+            t1 += _also("allowed_methods", ms, b + 9)
         ty = [str(x).lower().strip() for x in a.get("types") or [] if str(x).strip()]
         need(all(re.fullmatch(r"[\w.+*/-]{3,80}", x) for x in ty), "wrong type of data")
         if ty:
             rx = "|".join(re.escape(x).replace(r"\*", ".*").replace(r"\-", "-").replace(r"\/", "/") for x in ty)
             t1 += f'SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "{d(3, 415, "type of data is not allowed") % 1},chain"\n  SecRule REQUEST_HEADERS:Content-Type "!@rx ^(?i:{rx})(?:\\s*;|$)" "t:none"\n'
             t1 += f'SecRule REQUEST_HEADERS:Content-Type "@rx ^(?i:application/[\\w.+-]*json)" "id:{b + 4},phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=JSON"\n'
+            t1 += _also("allowed_request_content_type", [x for x in ty if "*" not in x], b + 11)
         au = a.get("auth") or ""
         need(au in ("", "bearer", "header"), "unknown way of signing in")
         if au:
             h = "Authorization" if au == "bearer" else str(a.get("header") or "")
             need(re.fullmatch(r"[A-Za-z0-9-]{1,60}", h), "the name of a header has letters, digits and dashes")
-            t1 += f'SecRule REQUEST_METHOD "!@streq OPTIONS" "{d(5, 401, "the request is not signed in") % 1},chain"\n  SecRule &REQUEST_HEADERS:{h} "@eq 0" "t:none"\n'
+            # paths for which nobody has to be signed in, for example the sign-in itself
+            op: dict = {}
+            for e in a.get("endpoints") or []:
+                if e.get("open"):
+                    op.setdefault(e["method"], set()).add(_endpoint(e))
+            for m, k in zip(sorted(op), range(10)):
+                l2 = sorted(op[m])
+                for c in range(0, len(l2), 60):
+                    t1 += f'SecRule REQUEST_METHOD "@streq {m}" "id:{b * 1000 + k * 40 + c // 60},phase:1,pass,nolog,t:none,chain"\n  SecRule REQUEST_FILENAME "@rx ^(?:{"|".join(l2[c:c + 60])})/?$" "t:none,setvar:tx.api_open_{b}=1"\n'
+            free = f'\n  SecRule &TX:api_open_{b} "@eq 0" "t:none' if op else ""
+            t1 += f'SecRule REQUEST_METHOD "!@streq OPTIONS" "{d(5, 401, "the request is not signed in") % 1},chain"\n  SecRule &REQUEST_HEADERS:{h} "@eq 0" "t:none{",chain" + chr(34) + free if free else ""}"\n'
             if au == "bearer":
-                t1 += f'SecRule REQUEST_HEADERS:Authorization "!@rx ^Bearer [A-Za-z0-9._~+/=-]{{16,8192}}$" "{d(6, 401, "wrong form of a token") % 1}"\n'
+                t1 += f'SecRule REQUEST_HEADERS:Authorization "!@rx ^Bearer [A-Za-z0-9._~+/=-]{{16,8192}}$" "{d(6, 401, "wrong form of a token") % 1}{",chain" + chr(34) + free if free else ""}"\n'
                 # {"alg":"none"} at any place of the head of a token
                 t1 += f'SecRule REQUEST_HEADERS:Authorization "@rx ^Bearer ([A-Za-z0-9_-]+)\\.[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]*$" "{d(7, 401, "a token without a signature") % 1},capture,chain"\n  SecRule TX:1 "@rx (?i)\\x22alg\\x22\\s*:\\s*\\x22(?:none|)\\x22" "t:none,t:base64DecodeExt"\n'
         if a.get("body"):
@@ -643,15 +703,13 @@ def api_rules(l: list[dict], start=30000) -> str:
             need(len(eps) <= 2000, "the description has too many paths")
             by: dict = {}
             for e in eps:
-                need(re.fullmatch(r"[A-Z]{3,12}", e["method"]) and not re.search(r'["\s\x00-\x1f]', e["rx"]) and len(e["rx"]) < 1000, "wrong path " + str(e.get("path")))
-                re.compile(e["rx"])
-                by.setdefault(e["method"], []).append(e["rx"])
+                by.setdefault(e["method"], []).append(_endpoint(e))
             for m, k in zip(sorted(by), range(10, 20)):
                 l2 = sorted(set(by[m]))
                 # long lists are split: each part only marks the request as known
                 for c in range(0, len(l2), 60):
-                    t1 += f'SecRule REQUEST_METHOD "@streq {m}" "id:{b * 1000 + k * 40 + c // 60},phase:1,pass,nolog,t:none,chain"\n  SecRule REQUEST_FILENAME "@rx ^(?:{"|".join(l2[c:c + 60])})/?$" "t:none,setvar:tx.api_known=1"\n'
-            t1 += f'SecRule REQUEST_METHOD "!@streq OPTIONS" "{d(20, 404, "the path is not in the description") % 1},chain"\n  SecRule &TX:api_known "@eq 0" "t:none"\n'
+                    t1 += f'SecRule REQUEST_METHOD "@streq {m}" "id:{b * 1000 + k * 40 + c // 60},phase:1,pass,nolog,t:none,chain"\n  SecRule REQUEST_FILENAME "@rx ^(?:{"|".join(l2[c:c + 60])})/?$" "t:none,setvar:tx.api_known_{b}=1"\n'
+            t1 += f'SecRule REQUEST_METHOD "!@streq OPTIONS" "{d(20, 404, "the path is not in the description") % 1},chain"\n  SecRule &TX:api_known_{b} "@eq 0" "t:none"\n'
         t2 += f'SecRule REQBODY_ERROR "!@eq 0" "{d(21, 400, "data cannot be read") % 2}"\n' if ty else ""
         if a.get("args"):
             t2 += f'SecRule &ARGS "@gt {_num(a["args"], 1, 100000, "the number of values")}" "{d(22, 400, "too many values") % 2}"\n'

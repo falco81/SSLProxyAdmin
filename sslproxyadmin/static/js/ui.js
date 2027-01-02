@@ -62,6 +62,15 @@ export const logTab = () => ["log", html`<${Ico} n="scroll-text"/>${t("Log")}`];
 export const Choice = ({ v, set, opts }) => html`<div class="choice" role="group">${opts.map(([k, l, h]) => html`<button type="button" aria-pressed=${String(v === k)} onClick=${() => set(k)}><b>${l}</b><span>${h}</span></button>`)}</div>`;
 /** A list: the filters above and the pages below stay in place, only the rows scroll. */
 export const List = ({ bar, foot, split, rail, children }) => html`<section class=${"list" + (split ? " duo" : rail ? " railed" : "")}>${bar && html`<div class="filters">${bar}</div>`}<div class="lb">${children}</div>${foot}</section>`;
+/** One line with the state, the details slide out over the page under it: on hover with a mouse, on click by touch or keyboard. */
+export function Peek({ tone = "", label, line, children }) {
+  const [o, so] = useState(""), tm = useRef(0), mouse = useRef(false), set = (v, ms) => { clearTimeout(tm.current); tm.current = setTimeout(() => { so(v); v === "bye" && (tm.current = setTimeout(() => so(""), 170)); }, ms); };
+  useEffect(() => () => clearTimeout(tm.current), []);
+  return html`<section class="peek" onPointerEnter=${e => { if (e.pointerType === "mouse") { mouse.current = true; set("on", o ? 0 : 160); } }} onPointerLeave=${e => { if (e.pointerType === "mouse") { mouse.current = false; o === "on" ? set("bye", 260) : o || clearTimeout(tm.current); } }} onKeyDown=${e => e.key === "Escape" && o === "on" && set("bye", 0)} onFocusOut=${e => { if (o === "on" && !mouse.current && !e.currentTarget.contains(e.relatedTarget)) set("bye", 0); }}>
+  <button type="button" class="peek-b" aria-expanded=${o === "on"} aria-label=${label} onClick=${() => set(o === "on" && !mouse.current ? "bye" : "on", 0)}><i class=${"peek-d " + tone}></i><span class="peek-l">${line}</span><${Ico} n="chevron-down"/></button>
+  ${o && html`<div class=${"peek-o " + o}><div class="peek-i">${children}</div></div>`}</section>`;
+}
+export const Bit = ({ l, v }) => html`<span class="bit">${l} <b class="num">${v}</b></span>`;
 const SIZES = [25, 50, 100, 200];
 /** State of pages. It returns to the first one when the key (the filters) changes. */
 export function usePages(key) {

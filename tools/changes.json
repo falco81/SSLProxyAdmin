@@ -1,4 +1,20 @@
 {
+  "1.33.0": {
+    "en": [
+      "Blocked addresses: the picture and the chart are hidden behind one line with the numbers. They slide out on hover, or on click by touch, so there is more room for the addresses. The picture is in one row again.",
+      "APIs: a description (OpenAPI) is tied to the website recognized by the address in the file, or to one chosen by hand. The way of signing in and paths that need no sign-in are read from it too, and the website shows that it has a protected API.",
+      "APIs: a guide for developers can be downloaded. It says what an application has to do and what to hand over.",
+      "APIs: the methods PUT, PATCH and DELETE and the types of data that are allowed in the description are no longer refused by the general rules of the WAF.",
+      "Backups and exports: addresses on the MikroTik router and the applications recognized on websites are put back too."
+    ],
+    "cs": [
+      "Blokované adresy: obrázek a graf jsou schované za jedním řádkem s čísly. Vyjedou po najetí myší, na dotyku po klepnutí, takže je víc místa na adresy. Obrázek je zase v jednom řádku.",
+      "API: popis (OpenAPI) se spojí s webem poznaným podle adresy v souboru, nebo s ručně vybraným. Přečte se z něj i způsob přihlášení a cesty, které ho nepotřebují, a u webu je vidět, že má chráněné API.",
+      "API: ke stažení je návod pro vývojáře. Říká, co musí aplikace umět a co mají předat.",
+      "API: metody PUT, PATCH a DELETE a typy dat povolené v popisu už neodmítají obecná pravidla WAF.",
+      "Zálohy a exporty: vrátí se i adresy na routeru MikroTik a aplikace poznané na webech."
+    ]
+  },
   "1.32.0": {
     "en": [
       "Lists of revoked certificates are found by themselves: in certificates that people used on websites with the sign-in, beside the lists of the other certificates of the authority, and in the connected Active Directory. What is found is verified at once.",

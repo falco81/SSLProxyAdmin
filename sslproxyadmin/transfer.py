@@ -17,7 +17,7 @@ from .store import connect, one, rows
 
 OWN = ("rbackup_state", "update.at", "update.new", "update.error", "install.at")      # the state of one server, never imported
 APP = ("users", "settings", "plans", "ban", "mikrotik", "login", "places", "history", "stats")
-CONFIG_KEYS = {"plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "login": ("login",), "settings": ("keep_days",)}
+CONFIG_KEYS = {"waf": ("apps",), "plans": ("plans",), "ban": ("ban",), "mikrotik": ("mikrotik",), "login": ("login",), "settings": ("keep_days",)}
 
 
 def check_password(pw: str) -> str:
@@ -102,6 +102,8 @@ def items(man: dict, x: str) -> dict:
             out.setdefault("certs", []).append(f["path"])
         elif f["path"] == agent.STATS:
             out["stats"] = [f["path"]]
+        elif f["path"] == agent.SENT:
+            out["mikrotik"] = [f["path"]]
         elif f["path"].startswith(agent.HIST + "/"):
             out.setdefault("history", []).append(f["path"])
     return out
@@ -117,6 +119,8 @@ def contents(sid: str) -> dict:
     mine = {s["id"]: s for s in model.sites(here)}
     out = []
     for k, paths in it.items():
+        if k == "mikrotik":                                      # its addresses belong to its settings below
+            continue
         l = [{"path": p, "state": state[p], "edited": "was" in meta[p], "moved": bool(meta[p].get("was")) and state[p] == "changed" and p in here and agent.sha(here[p]) != meta[p]["was"]} for p in paths]
         o = {"id": k, "files": [f for f in l if f["state"] != "same"] if k != "history" else [], "n": len(l), "same": all(f["state"] == "same" for f in l), "edited": any(f["edited"] for f in l), "moved": any(f["moved"] for f in l)}
         if k in names:
@@ -206,7 +210,7 @@ def choose(sid: str, want: list[str], exact: bool) -> dict:
         raise RemoteError("choose what to put back")
     paths = {p for w in want for p in it.get(w, [])}
     ng = {p for p in paths if agent.backup_kind(p) == "nginx"}
-    all_ng = {p for w, l in it.items() if w not in ("certs", "stats", "history") for p in l}
+    all_ng = {p for w, l in it.items() if w not in ("certs", "stats", "history", "mikrotik") for p in l}
     exact = exact and ng == all_ng                               # only a whole configuration may remove what is not in it
     state = agent.call("restore_compare", files={f["path"]: f["sha"] for f in man["files"] if agent.backup_kind(f["path"]) in agent.RESTORED})["files"]
     have = {**here, **{p: "" for p, s in state.items() if s != "new"}}

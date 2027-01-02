@@ -19,7 +19,7 @@
 - **Blocks attacks.** ModSecurity with OWASP CRS, settings and exceptions for each site, an exception from an event with one click, a test of any request, own rules.
 - **Knows particular attacks (IPS).** Signatures of holes in Java, PHP, Microsoft, JavaScript, self-hosted applications and network devices, and optionally thousands of rules of Emerging Threats Open converted for the WAF.
 - **Knows what you publish.** It recognizes applications behind the websites and can use only the signatures that they need. While one website is not recognized, nothing is left out.
-- **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description.
+- **Protects APIs** by what is right: methods, types, sign-in, size and depth of data, and paths read from an OpenAPI description. The file is tied to the published website that has the address written in it, or to one that you choose. The page offers [a guide for developers](sslproxyadmin/static/data/api-guide.md): what an application has to do and what to hand over.
 - **Signs people in before a website**: with an account from Active Directory or LDAP, one-time codes over RADIUS, a certificate, or their combination, and only members of chosen groups.
 - **Filters robots and AI** by kind: let in, slow down, verify in the browser or refuse. Traps, lists of bad addresses, false search engines and automatic blocking by behaviour.
 - **Log of robots and traps**: which programs read the sites, what they opened and how it ended, with charts for a day, a week or a month.
@@ -78,9 +78,9 @@ A site can require a client certificate (page of the site, *Access*). With *Publ
 **From the command line**, also without access to the internet when the package is copied to the server:
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.32.0.tar.gz
-tar xzf sslproxyadmin-1.32.0.tar.gz
-bash sslproxyadmin-1.32.0/install.sh --upgrade
+curl -fLO https://raw.githubusercontent.com/falco81/SSLProxyAdmin/main/release/sslproxyadmin-1.33.0.tar.gz
+tar xzf sslproxyadmin-1.33.0.tar.gz
+bash sslproxyadmin-1.33.0/install.sh --upgrade
 ```
 
 Settings, accounts, statistics and the configuration of nginx stay.
@@ -313,7 +313,7 @@ Next to addresses are their names from DNS (PTR). They are looked up in the back
 | In the backup | Not in the backup |
 |---|---|
 | nginx with the WAF, countries and blocked addresses, certificates with their keys | programs of the system, nginx and ModSecurity |
-| users, settings, history of changes, statistics, the key that opens stored passwords | log files, the database of countries |
+| users, settings, history of changes, statistics, addresses on the MikroTik router with the time they have left, the key that opens stored passwords | log files, the database of countries |
 | settings of the server: network, firewall, name resolution, cron, SSH service, kernel, system services | accounts of the system with their passwords, private keys of the SSH service |
 | the installation package and a list of installed packages, addresses, routes and disks | files over 512 MB, they are named in the result |
 
